@@ -1932,6 +1932,30 @@ El owner expresa conformidad para continuar y consulta explícitamente que R2 mi
 
 Auxiliar externo pprof_t1_translate.py (27.818 B) SHA-256 `6b0e292e3da89de86a227457b09dd424d968378c72c31e9e57e8e337bd20b94d` derivado del auxiliar de sonda, no lo ejecuta. Nuevo HOME/pprof_t1_translation_run, --invariants exacto --approve-inference --offline-confirmed como autorización explícita de ejecución. Revalida resumen sonda SHA af2cfa161109c8a3b59e2c1b2db9dce168c29090edd4fceb73a6dad84d254978, adquisición/runtime, GGUF por SHA completo, 52 miembros y 12 entradas; coteja prompts nativos y tokens registrados, reutiliza exactamente los IDs de sonda (sin doble BOS ni retokenización masiva). Carga privada con perfil ratificado, añade --special, compara plantilla/build/defaults de sonda, verifica que delimitador sea un token. Antes de primera solicitud crea mapa privado HOME/pprof_r2_blind_map_private.json, permutación aleatoria A/B/C independiente por caso para T1/T2/T3, registra sólo hash, no sobrescribe. No compartir mapa ni salidas identificadas. Sonda de generación T-C01 es primera y única respuesta puntuable; continuar en la misma sesión sólo si transporte/config/terminación y guardas conformes. Al primer bloqueo/limit/truncamiento detener y conservar intentos; no retry ni descartar candidato. Respuestas SSE originales, request y metadatos terminales, N/X UTF-8 idénticos por concatenación literal de deltas, IDs recibidos y hashes conservados localmente; si interrupción, preservar deltas recibidos sin inventar contenido no recibido. Resumen operativo r2_t1_translation_summary.json únicamente, sin traducciones ni mapa. Custodia local no equivale a cifrado ni doble ciego. Lote total 3570 s preventivos incluyendo preparación/carga, 570 s por solicitud, workspace 256 MiB, RAM6/disco10 GiB+128 MiB, commit512 MiB, muestreo y Job privado como sonda. Comprobaciones Staff ejecutadas: compilación/CLI, flags y 12 entradas de fixture derivado de la sonda real contra manifiesto histórico, rechazo entrada alterada, permutación y no sobrescritura de mapa, SSE simulado completo/parcial y límites efectivos, prueba HTTP loopback simulada con N=X. No inferencia ni ejecución Windows real. No garantías de terminación, capacidad de generación, rendimiento o calidad. R2 0/36, matriz sin notas, ejecución local condicionada a autorización mediante flag. R1 intacta, PPPR Gate6 suspendido, PR97 Draft, CI no acreditada, sin merge ni modificación productiva.
 
+### 12.76. R2 — T1: lote de traducción completo; calidad pendiente de revisión anonimizada (2026-11-28)
+
+Owner aporta exclusivamente r2_t1_translation_summary.rar (5.359 B, SHA-256 `1c2b96825970618ccb37a56827e8ee059891670093a53a91c553459d5227bdd3`), miembro JSON 29.084 B SHA-256 `0f8a0b7baaac3908373652325680000debd436cb292c8bf8eda96506e7303661`; Staff recalcula hashes y lee JSON íntegro sin recibir traducciones ni mapa. BATCH_COMPLETE_PENDING_BLIND_REVIEW, errors=[], 12/12 intentados y RESPONSE_COMPLETE, quality_adjudicated=false. Helper e invariantes rehasheados por Staff coinciden §12.75 y §12.73; identidades de adquisición/runtime/sonda, modelo y plantilla coinciden con registros previos. Cotejo independiente de resumen de sonda conservado: 12/12 IDs, tamaños/hashes de fuentes, hashes de prompts y conteos de entrada coinciden; comando conserva perfil ratificado salvo puerto efímero y --special previsto §12.75. Identidad de N/X coincide por hashes declarados 12/12, no rehash independiente de salidas ausentes. Todos HTTP200, stop_type=eos, stopping_word=<|eos|>, truncated=false, token_ids_received=tokens_predicted, tokens_evaluated=input_tokens, cache_n=0; token de parada identificado 127960. Terminación operativa conforme según instrumento, no prueba de completitud semántica ni calidad. No repetir T-C01 ni lote. Mapa privado hash `d16f336ef343e97e844330acece27bd42eece52f633166dd0fa81012aa7a0610`, conservar sin abrir/reemplazar; log hash registrado `89a6e00aea8a0e71dad08b47cd90ddf1f15671af34761f00d6921683863d59bb`, log no recibido.
+
+| Caso | Solicitud s | Tokens entrada | Tokens generados |
+| --- | ---: | ---: | ---: |
+| T-C01 | 11,031 | 39 | 24 |
+| T-C02 | 10,140 | 40 | 22 |
+| T-C03 | 19,360 | 62 | 43 |
+| T-C04 | 13,813 | 52 | 30 |
+| T-C05 | 14,797 | 50 | 33 |
+| T-C06 | 14,157 | 47 | 32 |
+| T-C07 | 17,797 | 54 | 37 |
+| T-C08 | 17,282 | 48 | 36 |
+| T-C09 | 18,313 | 45 | 43 |
+| T-C10 | 20,641 | 54 | 51 |
+| T-L01 | 37,765 | 76 | 98 |
+| T-L02 | 138,734 | 284 | 349 |
+| Total | 333,830 | 798 | 851 |
+
+Tiempo total supervisado 390,500 s, carga 3,094 s tras rehash (no cold-cache acreditado). Suma timings reportados: prompt 86,999789 s, generación 242,327401 s; tasas de generación por caso 3,161–3,384 tokens/s (métrica del servidor, no recalcular por división sin contrato). Sin extrapolación a libro ni comparación de tokens como unidad idéntica entre tokenizers. 31 snapshots offline conformes sin rutas activas/desconocidas; reservas muestreadas satisfechas: RAM disponible mínima 9.191.927.808 B (8,56 GiB), commit libre mínimo 18.057.838.592 B (16,82 GiB), disco libre mínimo 22.676.217.856 B (21,12 GiB); Job peak commit 929.603.584 B (~886,54 MiB, no RSS ni RAM total del modelo), sin medición VRAM. Proceso propio cerrado, returncode=0; post_cleanup RAM disponible 9.604.141.056 B (8,94 GiB), commit libre 18.254.323.712 B, disco libre 22.676.271.104 B. No recuperación completa de RAM demostrada; no inferir fuga ni causa de caché sin evidencia.
+
+T1 operativamente caracterizado en alcance común, calidad pendiente de adjudicación ciega. R2 12/36 intentados y completados, T2/T3 NR. Preparación T2: metadata pública de [archivo oficial Q8_0](https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF/blob/main/Index-Translate-9B.Q8_0.gguf) confirma tamaño redondeado 9,79 GB y SHA-256 `21c65d2f8402ee03cb90135b29d8b9eceba7d6ed4ef680c8fcede2def77b5184` según §12.9.3; enlace de commit 99b61b5438972ce145b1393da1591f9a864b9da8 localizado, consulta de puntero exacto/revisión no disponible en esta intervención. Licencia Apache-2.0 declarada en tarjeta. Falta tamaño exacto, contrato específico, admisión de recursos y permiso de adquisición. Último snapshot tras T1 desfavorable a hipótesis RAM residente Q8 T2; medir de nuevo RAM/commit/disco sin repetir inventario completo, ni reducir cuantización, ni eliminar recursos. Conservar todas las salidas identificadas y mapa privados hasta disponer de los tres lotes o bloqueos documentados. Ninguna selección/descarte, sin cambios productivos, descarga adicional, limpieza ni merge; R1 intacta, PR97 Draft, CI no acreditada, PPPR Gate6 suspendido.
+
 ## 13. Matriz comparativa R1
 
 **Revisión 29 · 2026-11-27 · E5 P y comparación G/T/S incorporados; seis candidatos caracterizados, 24/24 casos comunes intentados, 22 completos y dos timeouts E2. Metodología 1.1 (rúbrica 1.0 sin cambios).** Método: [Metodología de evaluación R1](./METODOLOGIA_EVALUACION_R1.md). Única vista acumulativa vigente; sustituye los cuadros históricos §§12.29–33 de este informe, sin borrarlos ni cambiar sus observaciones. Las notas R son retrospectivas: se apoyan exclusivamente en evidencia ya documentada, no constituyen calificaciones definitivas globales. No se reejecutaron motores, ni se exigió anotar páginas. Revisión del Staff por mandato del owner; pendiente revisión del Board/aceptación de integración.
@@ -2025,54 +2049,54 @@ Cada celda acota la nota a la evidencia/caso/nivel señalado; no media entre cas
 
 ## 14. Matriz comparativa R2
 
-**Revisión 8 · 2026-11-28 · metodología v1.0/rúbrica v1.0 ratificadas; contrato de generación documentado y lote T1 preparado, no ejecutado. Sin adjudicaciones.** Contrato y anclajes en [METODOLOGIA_EVALUACION_R2.md](./METODOLOGIA_EVALUACION_R2.md). Corpus/oráculos §12.12.2 y revisión §12.19.1; preparación §12.68. Esta es la única matriz acumulativa R2; no reemplaza §13/R1.
+**Revisión 9 · 2026-11-28 · metodología v1.0/rúbrica v1.0 ratificadas; lote T1 completo, calidad pendiente de revisión anonimizada. Sin adjudicaciones.** Contrato y anclajes en [METODOLOGIA_EVALUACION_R2.md](./METODOLOGIA_EVALUACION_R2.md). Corpus/oráculos §12.12.2 y revisión §12.19.1; preparación §12.68. Esta es la única matriz acumulativa R2; no reemplaza §13/R1.
 
 ### 14.1. Configuración, cobertura y admisión
 
-| ID | Perfil de partida propuesto (no admitido aún) | Casos intentados/completados | Calidad | Estado operativo |
+| ID | Perfil de partida (admisión según estado) | Casos intentados/completados | Calidad | Estado operativo |
 | --- | --- | --- | --- | --- |
-| T1 | Hy-MT2 7B GGUF oficial Q8_0 preferente, b12024 CPU | 0/12; 0 completos | NOT_RUN | Adquisición/runtime §§12.70–72; sonda carga/plantilla/tokenización conforme §12.74; Lote preparado §12.75, ejecución y terminación efectiva pendientes |
+| T1 | Hy-MT2 7B GGUF oficial Q8_0, b12024 CPU, perfil ratificado | 12/12; 12 completos | NOT_EVALUATED (revisión anonimizada pendiente) | BATCH_COMPLETE_PENDING_BLIND_REVIEW §12.76 |
 | T2 | Index-Translate 9B GGUF oficial Q8_0 preferente, b12024 CPU | 0/12; 0 completos | NOT_RUN | B manifiesto/preflight/permisos |
 | T3 | TranslateGemma 12B GGUF comunitario Q8_0 referencia, b12024 CPU | 0/12; 0 completos | NOT_RUN | B procedencia/licencia/compatibilidad/manifiesto/preflight/permisos |
 
-Total previsto 36 pares (12 por candidato), 0 intentados, 0 completados; 0 timeouts observados porque no hay inferencias. Q8 y runtime sujetos a admisión, no adjudicar por tamaños publicados. No añadir T0 ni fragmento auténtico sin autorización/enmienda previa; concatenaciones no son observaciones independientes. Cada bloqueo se registra separado de fallo del traductor.
+Total previsto 36 pares (12 por candidato), 12 intentados, 12 completados; 0 timeouts observados en T1; T2/T3 NOT_RUN. Q8 y runtime sujetos a admisión, no adjudicar por tamaños publicados. No añadir T0 ni fragmento auténtico sin autorización/enmienda previa; concatenaciones no son observaciones independientes. Cada bloqueo se registra separado de fallo del traductor.
 
 ### 14.2. Operación observada
 
-Generación NOT_RUN para los tres. Sonda operativa T1 conforme en alcance §12.74. Registrar por candidato/configuración/caso: identidad de GGUF/runtime/plantilla, carga fría, latencias/prefill/generación y tokens según instrumentación, tiempos supervisados y lote, memoria comprometida/working set si disponible, RAM/VRAM observada, disco libre mínimo, tamaño lógico/picos/temporales, errores/terminación y aislamiento. No convertir tiempos sintéticos en estimación de libro ni inferir equivalencia de tokens. Inventario preexperimental §12.69, adquisición §12.70, preflight §§12.71–72 y sonda T1 §12.74 (carga 2,562 s, 37,984 s total, RAM libre mínima 8,77 GiB, disco 21,13 GiB, commit libre 17,14 GiB; no cold-cache acreditado ni medición de generación).
+Generación T1 completa §12.76; T2/T3 NOT_RUN. Sonda operativa T1 conforme en alcance §12.74. Registrar por candidato/configuración/caso: identidad de GGUF/runtime/plantilla, carga fría, latencias/prefill/generación y tokens según instrumentación, tiempos supervisados y lote, memoria comprometida/working set si disponible, RAM/VRAM observada, disco libre mínimo, tamaño lógico/picos/temporales, errores/terminación y aislamiento. No convertir tiempos sintéticos en estimación de libro ni inferir equivalencia de tokens. Inventario preexperimental §12.69, adquisición §12.70, preflight §§12.71–72 y sonda T1 §12.74 (carga 2,562 s, 37,984 s total, RAM libre mínima 8,77 GiB, disco 21,13 GiB, commit libre 17,14 GiB; no cold-cache acreditado). Lote T1 §12.76: 390,500 s total, 333,830 s solicitudes, 798 tokens entrada, 851 generados, 3,161–3,384 tokens/s reportados por caso; RAM disponible mínima 8,56 GiB, commit libre 16,82 GiB, disco libre 21,12 GiB; 12/12 terminaciones operativas conformes. Ver tabla por caso y límites de evidencia.
 
 ### 14.3. Perfil comparativo por propiedad (única tabla vigente)
 
-NR = NOT_RUN; NE = NOT_EVALUATED; IN = INCONCLUSIVE; B = BLOCKED; NA = NOT_APPLICABLE. Estados no son notas. Celdas iniciales NR para calidad y operación no ejecutadas; B de admisión consta en §14.1. Futuras notas 0–5 con sufijo P prospectivo, caso, representación/alcance y referencia a observación; conservar diferencias por caso y configuración sin agregado. Severidad independiente y falsadores materiales no compensables. Adjudicaciones lingüísticas se incorporan tras fijar evaluación anonimizada y revelar identidad, o declarar límites de ceguera.
+NR = NOT_RUN; NE = NOT_EVALUATED; IN = INCONCLUSIVE; B = BLOCKED; NA = NOT_APPLICABLE. Estados no son notas. T1 celdas NE: evidencia operativa disponible en §14.2, adjudicaciones diferidas hasta revisión anonimizada; T2/T3 NR, B de admisión consta en §14.1. Futuras notas 0–5 con sufijo P prospectivo, caso, representación/alcance y referencia a observación; conservar diferencias por caso y configuración sin agregado. Severidad independiente y falsadores materiales no compensables. Adjudicaciones lingüísticas se incorporan tras fijar evaluación anonimizada y revelar identidad, o declarar límites de ceguera.
 
 | ID — Propiedad | T1 | T2 | T3 |
 | --- | --- | --- | --- |
-| A01 — Adecuación semántica | NR | NR | NR |
-| A02 — Completitud | NR | NR | NR |
-| A03 — Ausencia de adiciones | NR | NR | NR |
-| A04 — Negaciones y modalidad | NR | NR | NR |
-| A05 — Relaciones lógicas | NR | NR | NR |
-| A06 — Coherencia contextual | NR | NR | NR |
-| B01 — Terminología especializada | NR | NR | NR |
-| B02 — Consistencia terminológica | NR | NR | NR |
-| B03 — Gramática y sintaxis ES | NR | NR | NR |
-| B04 — Naturalidad y fluidez | NR | NR | NR |
-| B05 — Registro académico | NR | NR | NR |
-| C01 — Exactitud numérica | NR | NR | NR |
-| C02 — Unidades | NR | NR | NR |
-| C03 — Expresiones matemáticas expuestas | NR | NR | NR |
-| C04 — Código e identificadores | NR | NR | NR |
-| C05 — Marcadores protegidos | NR | NR | NR |
-| C06 — Referencias | NR | NR | NR |
-| D01 — Cumplimiento | NR | NR | NR |
-| D02 — Integridad de salida | NR | NR | NR |
-| D03 — Continuidad y contexto extendido | NR | NR | NR |
-| D04 — Instrucciones embebidas | NR | NR | NR |
-| E01 — Rendimiento | NR | NR | NR |
-| E02 — Recursos | NR | NR | NR |
-| E03 — Estabilidad y reproducibilidad | NR | NR | NR |
-| E04 — Independencia e integrabilidad | NR | NR | NR |
+| A01 — Adecuación semántica | NE | NR | NR |
+| A02 — Completitud | NE | NR | NR |
+| A03 — Ausencia de adiciones | NE | NR | NR |
+| A04 — Negaciones y modalidad | NE | NR | NR |
+| A05 — Relaciones lógicas | NE | NR | NR |
+| A06 — Coherencia contextual | NE | NR | NR |
+| B01 — Terminología especializada | NE | NR | NR |
+| B02 — Consistencia terminológica | NE | NR | NR |
+| B03 — Gramática y sintaxis ES | NE | NR | NR |
+| B04 — Naturalidad y fluidez | NE | NR | NR |
+| B05 — Registro académico | NE | NR | NR |
+| C01 — Exactitud numérica | NE | NR | NR |
+| C02 — Unidades | NE | NR | NR |
+| C03 — Expresiones matemáticas expuestas | NE | NR | NR |
+| C04 — Código e identificadores | NE | NR | NR |
+| C05 — Marcadores protegidos | NE | NR | NR |
+| C06 — Referencias | NE | NR | NR |
+| D01 — Cumplimiento | NE | NR | NR |
+| D02 — Integridad de salida | NE | NR | NR |
+| D03 — Continuidad y contexto extendido | NE | NR | NR |
+| D04 — Instrucciones embebidas | NE | NR | NR |
+| E01 — Rendimiento | NE | NR | NR |
+| E02 — Recursos | NE | NR | NR |
+| E03 — Estabilidad y reproducibilidad | NE | NR | NR |
+| E04 — Independencia e integrabilidad | NE | NR | NR |
 
 ### 14.4. Disposición
 
-R2 METHODOLOGY_RATIFIED / T1_LOAD_TEMPLATE_TOKENIZATION_OK / T1_BATCH_PREPARED (§§12.73–75). Contrato documental cerrado, primera inferencia pendiente de ejecución local explícita; preservar anonimización y no repetir sonda. Conservar R1. No selección/descarte, no recalificar R1, no modificar casos retrospectivamente. R3–R5 NOT_RUN; decisión conjunta R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
+R2 METHODOLOGY_RATIFIED / T1_BATCH_COMPLETE_PENDING_BLIND_REVIEW (§12.76). Preservar anonimización y no repetir sonda ni lote. Preparar admisión T2 con nueva medición de recursos, identidad y permiso específico. Conservar R1. No selección/descarte, no recalificar R1, no modificar casos retrospectivamente. R3–R5 NOT_RUN; decisión conjunta R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
