@@ -13,6 +13,8 @@
 
 ## Resumen ejecutivo
 
+**Actualización de vigencia (29/11/2026):** R0–R2 cerradas con limitaciones; R3 reformulada y ratificada por el owner (§8 y §15), preparación material pendiente. Se preserva el resumen original como antecedente predecisional; no se ha seleccionado tecnología definitiva ni acreditado producto.
+
 El proyecto ha consolidado una arquitectura técnica de extremo a extremo, pero no ha acreditado aún su objetivo funcional: producir de forma repetible un PDF científico íntegro y fielmente traducido del inglés al español. La inversión adicional debe dirigirse primero a demostrar capacidad funcional con tecnologías existentes, en lugar de continuar construyendo infraestructura alrededor de motores cuya suficiencia no está demostrada.
 
 El owner ha precisado tres condiciones determinantes: uso exclusivamente personal, independencia de servicios remotos y hardware fijo. No se busca comercialización, ni ampliar RAM a 64 GB, ni contratar servicios externos. La aplicación deseada podrá exponerse por una API local y utilizarse mediante un ejecutable sencillo.
@@ -296,6 +298,8 @@ Empaquetado hipotético: instalador/lanzador Windows con ejecutable ligero, runt
 
 ## 8. Hoja de ruta experimental propuesta
 
+**Nota de vigencia (29/11/2026):** R0–R2 se cerraron con limitaciones (§§12.67, 12.96, 13–14); sus propuestas iniciales se conservan como antecedentes y no implican ranking ni selección. La definición R3 de esta sección y §15 prevalece prospectivamente sobre la composición originalmente prevista. R4 conserva la decisión conjunta.
+
 El objetivo es **decidir una composición funcional**, no acumular infraestructura experimental. Se permiten dos líneas independientes E y T; su ejecución en este host será secuencial por recursos. No condicionar la investigación de traducción al éxito de extracción ni viceversa. No repetir PPPR ni intentar cerrar DF-01/02 como prerrequisito de una evaluación externa. Las siguientes etapas son deliberadamente acotadas y requieren autorización de aprovisionamiento/ensayo antes de ejecutarse.
 
 ### R0 — Preparación y criba (antes de instalar)
@@ -346,15 +350,24 @@ El objetivo es **decidir una composición funcional**, no acumular infraestructu
 
 **Salida:** traductor principal y, sólo si aporta valor demostrado, alternativa. Si ninguno alcanza calidad suficiente en el host, informar resultado negativo; no elegir el menos malo como si hubiera pasado.
 
-### R3 — Composición mínima y comparación PDF→PDF
+### R3 — Compatibilidad experimental E×T y referencia integral PDF→PDF (alcance vigente)
 
-Con E* y T* elegidos por evidencia, procesar un documento completo representativo y después un documento de confirmación distinto que no haya sido utilizado para elegir ajustes, si es posible. No multiplicar 5 extractores por 3 modelos. Usar como máximo el ganador y una alternativa motivada en la frontera donde aparezca una insuficiencia. Comparar con BabelDOC/PDFMathTranslate-next utilizando el mismo traductor local si admite su protocolo y el mismo PDF, o declarar la diferencia de modelo; no forzar compatibilidad inexistente.
+**Reformulación ratificada por el owner el 29/11/2026; ver §15.** R1 y R2 están cerradas como caracterizaciones con limitaciones, sin selección definitiva. R3 investiga la interacción entre sus candidatos mediante reutilización de las extracciones existentes; no acopla proveedores al pipeline productivo. Las 18 combinaciones E×T son relaciones experimentales, no 18 integraciones. Se mantiene la referencia integral BabelDOC/PDFMathTranslate-next.
 
-Primero validar si una salida nativa puede consumirse por G5 sin perder contenido. Si requiere ajuste, documentar el contrato mínimo y falsador; no implementar un adaptador productivo sin la autorización/gobernanza posterior. Ensayo externo de composición o testigo descartable autorizado no equivale a reabrir dispatch de PPPR. Conservar los PDF resultantes y su identidad, examinar texto extraído de salida, inspección física y linaje, cobertura de páginas, imágenes, regiones, fórmulas, tablas, captions, jerarquía, fuentes, solapamientos, legibilidad, overflow y páginas omitidas. No exigir número de páginas idéntico si el español necesita reflujo; exigir correspondencia y legibilidad.
+- **R3.1 — Preparación experimental:** identidad, unidades de origen y representación, contexto, tokenización efectiva, protección y reutilización; cerrar manifiesto, criterios, recursos y permisos antes de inferir.
+- **R3.2 — Traducción directa:** P, seis extractores × tres traductores (18 pares previstos), conservando TXT/MD original, con segmentación sólo si necesaria y trazable.
+- **R3.3 — Compatibilidad especializada:** contrastes focales sobre G/T/S, unidades discriminantes fijadas antes de cada lote; 45 pares adicionales potenciales, no obligación de traducir documentos completos ni de multiplicar modalidades.
+- **R3.4 — Protección y restauración lógica:** contrastar traducción directa con preparación nativa/protección externa cuando exista una incertidumbre concreta; no reconstrucción física ni AST productivo.
+- **R3.5 — Referencia integral:** investigar contrato, recursos y compatibilidad local de BabelDOC/PDFMathTranslate-next; si admitido, evaluar C-P01 y C-P02 según §12.12.3, con traductor local comparable si su protocolo lo permite o declarar diferencias.
+- **R3.6 — Consolidación:** evidencia atribuible por combinación y frontera, cobertura, falsadores, limitaciones, costes y alternativas para R4.
 
-**Éxito de investigación:** al menos una combinación realiza el recorrido local de PDF completo y satisface los criterios predefinidos en el alcance de prueba. La certificación o ampliación del alcance queda separada. Si no hay combinación viable, aislar la frontera dominante, conservar resultados y emitir decisión negativa/inconclusa antes de ampliar alcance.
+Diferir la composición PDF→PDF propia y la validación efectiva de consumo por G5 salvo necesidad discriminante concreta y autorización separada. La compatibilidad estática no acredita ejecución; si se autoriza un testigo mínimo, usar entorno aislado, no adaptador productivo ni dispatch PPPR. Mantener criterios físicos de §12.12.4 para cualquier PDF integral: cobertura, integridad, asociaciones, fuentes, legibilidad, solapamientos, overflow y ausencia de páginas omitidas; permitir reflujo legítimo.
+
+**Salida de investigación:** evidencia suficiente para orientar R4 o disposición explícita negativa/inconclusa de las fronteras relevantes. Una traducción textual satisfactoria no acredita PDF→PDF, ni un ensayo BabelDOC acredita la composición propia. El éxito funcional integral sólo se declara ante un PDF local completo conforme en el alcance fijado; si no se acredita, registrar la limitación. No imponer reconstrucción propia como condición automática para deliberar R4 ni declarar éxito por falta de prueba. No seleccionar ganadores definitivos en R3.
 
 ### R4 — Decisión arquitectónica
+
+Aplicar la evidencia de §15; distinguir resultados textuales, preservación lógica y evidencia integral realmente disponible. Si una decisión entre A/B/C depende de reconstrucción propia no acreditada, resolver únicamente esa incertidumbre mediante testigo focal autorizado o dejar la decisión condicionada. No asumir equivalencia de resultados completos donde una ruta no fue ejecutada.
 
 Comparar A/B/C por calidad de resultado completo, cobertura admitida, recursos, mantenimiento, capacidad de observar errores y cantidad de código propio estrictamente necesaria. Distinguir qué capacidades se conservan de qué implementación se conserva. Si se justifica B, definir adaptador semántico exacto y dialecto de traducción nativo; si A, decidir qué control propio rodea el motor; si C, establecer contrato sucesor e impacto de persistencia. Revisar cambios requeridos a PROJECT_SCOPE/NADR/ADR sin editar FROZEN de forma retrospectiva. Recuperar de G6 sólo incrementos autónomos justificados.
 
@@ -383,6 +396,8 @@ Entre candidatos que superan los filtros, comparar cobertura e integridad primer
 Aprovisionar sólo recursos autorizados, registrar versión/hash y rutas locales de todos los archivos necesarios. Reiniciar entorno y ejecutar con red externa efectivamente bloqueada (loopback permitido para servicios locales; verificar tráfico con herramienta del host, no sólo variable de entorno). No usar opción -hf, descarga automática, modelo remoto, fallbacks cloud ni URL de entrada durante ejecución. Comprobar positivo completo y negativo al retirar temporalmente un recurso en un workspace aislado: error explícito, ningún intento remoto, ninguna salida conforme parcial. Incluir SDK, OCR, tokenizer, proyector, Tectonic y fuentes. Guardar instrucciones de recuperación offline y condiciones de licencias. Ausencia de red en un ensayo no prueba que toda versión futura sea autosuficiente.
 
 ### 9.4. Condición de parada
+
+Para R3 rige la criba progresiva finita de §15: no repetir R1/R2, no expandir todas las modalidades ni iniciar nuevos lotes sin justificación discriminante y permiso. El siguiente párrafo conserva la formulación inicial; no obliga a elegir un ganador ni a producir un PDF propio antes de R4.
 
 Una ronda de criba, una comparación por línea y una composición focal; sólo repetir una prueba ante incertidumbre discriminante justificada. No iniciar una nueva campaña de heurísticas alrededor de un proveedor que no supera condiciones de integridad. Si todos fallan, publicar la evidencia negativa y pedir decisión de alcance; si un candidato supera a los demás en el conjunto predefinido y confirma una traducción útil, detener la comparación e iniciar decisión arquitectónica. Revisión de nuevas versiones sólo por necesidad real, no porque aparezca un modelo nuevo cada semana.
 
@@ -804,6 +819,8 @@ Se seleccionan diez unidades sintéticas EN→ES originales de esta investigaci�
 Casos adicionales de contexto predefinidos sin texto nuevo: T-L01 = T-C09 + dos LF + T-C10; T-L02 = T-C01,02,03,04,05,06,07,08,09,10 en ese orden, separados por dos LF, una única unidad larga de contraste. Conjunto de 12 entradas (10 atómicas + 2 concatenadas); T-L02 no se cuenta como 10 observaciones independientes adicionales ni como documento largo real. Antes de medir registrar tokenización efectiva y reserva de salida para cada modelo; propuesta contexto inicial 4096 y salida máxima 2048 para T-L02, siempre que plantilla y tokenizer confirmen capacidad; misma entrada sin truncar, si un límite no cabe registrar bloqueo y elegir capacidad común antes de resultados. Para unidades cortas usar el mismo contexto y límites registrados; temperatura 0 (o greedy nativo), sin sampling adicional; seed fija cuando soporte, no determinismo prometido. No obligar al JSON del producto ni al mismo formato de roles. Repetición únicamente de caso material con causa discriminante. Proponer techo 60 min por candidato para 12 entradas, más sonda de carga/plantilla de hasta 15 min; no extrapolar a libro. La revisión de invariantes se hace de modo ciego a identidad del modelo si es posible. No utilizar al mismo modelo evaluado como árbitro. Referencia humana aún no disponible; revisión de referencia y traducciones por persona competente/owner en su alcance antes de adjudicar calidad. No prometer excelencia científica con este conjunto corto/sintético. Para una prueba de unidad real más larga, no inventar corpus externo: se reserva antes de R2 una transcripción humana/legítima autorizada o declarar que el alcance de longitud es insuficiente. No añadir resultados del extractor a este conjunto.
 
 #### 12.12.3. R0.3 — Composición R3: selección distinta y reserva
+
+**Nota de vigencia:** diseño original de R0, preservado como antecedente; desde la ratificación de §15 estos documentos se reservan para la referencia integral BabelDOC y, sólo si se justifica y autoriza, un testigo propio. La matriz textual reutiliza P/G/T/S de R1; no usar C-P02 para ajustar la preparación ni presumir identidad local sin verificar.
 
 | Caso | Documento exacto y fuente | Referencia y rol |
 | --- | --- | --- |
@@ -2316,4 +2333,95 @@ NR = NOT_RUN; NE = NOT_EVALUATED; IN = INCONCLUSIVE; B = BLOCKED; NA = NOT_APPLI
 
 ### 14.4. Disposición
 
-R2 METHODOLOGY_RATIFIED / CLOSED — CHARACTERISATION_COMPLETE_WITH_LIMITATIONS (§12.96), conforme al dictamen favorable del Architecture Board comunicado por el owner, HEAD revisado `e7d568af6f51642edbfc1b3d3dcb16a770a38e3a`. Matriz revisión 28 y notas por caso intactas; 36/36 pares completados, adjudicaciones ciegas fijadas antes de revelar, hashes y correspondencias cotejados §12.95. T1 sin falsador material observado, T2/T3 C08 FAIL_OBSERVED; conservar 7 menores y 2 materiales, equivalencia semántica min/minutos con diferencia histórica de presentación, incidencias de admisión y sondas T3 §§12.81–93, procedencia limitada, E02 0P sonda/5P lote y filtro inicial 20 GiB específico T3. No repetir ensayos, cambiar cuantización/umbrales, ampliar corpus, recalificar ni seleccionar/descartar. Corpus sintético corto, concatenaciones no independientes, revisión IA sin validación bilingüe humana independiente; repetición IN, integrabilidad/escalado NR, guardas muestreadas y offline observado en alcance, objetivos temporales producto no acreditados. Cierre experimental no certificación. R1 intacta; R3–R5 NOT_RUN. Próximo hito: preparar composición R3 mínima PDF→PDF según §12.12.3 y evidencia R1/R2, previa autorización expresa del owner; configuración provisional sólo para investigación, decisión conjunta en R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
+R2 METHODOLOGY_RATIFIED / CLOSED — CHARACTERISATION_COMPLETE_WITH_LIMITATIONS (§12.96), conforme al dictamen favorable del Architecture Board comunicado por el owner, HEAD revisado `e7d568af6f51642edbfc1b3d3dcb16a770a38e3a`. Matriz revisión 28 y notas por caso intactas; 36/36 pares completados, adjudicaciones ciegas fijadas antes de revelar, hashes y correspondencias cotejados §12.95. T1 sin falsador material observado, T2/T3 C08 FAIL_OBSERVED; conservar 7 menores y 2 materiales, equivalencia semántica min/minutos con diferencia histórica de presentación, incidencias de admisión y sondas T3 §§12.81–93, procedencia limitada, E02 0P sonda/5P lote y filtro inicial 20 GiB específico T3. No repetir ensayos, cambiar cuantización/umbrales, ampliar corpus, recalificar ni seleccionar/descartar. Corpus sintético corto, concatenaciones no independientes, revisión IA sin validación bilingüe humana independiente; repetición IN, integrabilidad/escalado NR, guardas muestreadas y offline observado en alcance, objetivos temporales producto no acreditados. Cierre experimental no certificación. R1 intacta; R3–R5 NOT_RUN. Próximo hito histórico al cierre R2: preparar composición R3 mínima PDF→PDF. **Actualización prospectiva:** el owner ratificó la reformulación de §8 y §15 el 29/11/2026; preparación experimental material pendiente, sin inferencias. §12.12.3 conserva casos integrales y antecedentes. Decisión conjunta en R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
+
+## 15. R3 — Preparación documental y reformulación ratificada (2026-11-29)
+
+**Estado vigente:** R3 SCOPE_RATIFIED / PREPARATION_DOCUMENTED; inventario y análisis estático preliminar realizados, preparación material y ensayos NOT_RUN. R0–R2 cerradas con limitaciones, R4–R5 NOT_RUN. El owner ratificó expresamente la reformulación y solicitó al Architecture Board registrar este cambio en el informe para que Staff Engineering prepare la implementación experimental. Baseline documental previa `b88d5e16cbf362a2d95deb471ad575a9bb06cc1a`, PR97 abierto/Draft. No modifica las metodologías, adjudicaciones ni matrices históricas R1/R2; la definición anterior de R3 (composición E*/T* propia focal y contraste integral, sin combinatoria) queda preservada en el historial Git y en §12.12.3/§12.96, supersedida sólo prospectivamente por §8 y esta sección.
+
+### 15.1. Recuperación de evidencia y fundamento
+
+El owner confirmó conservación de archivos y entregó el paquete privado `PPROF_R1_ARTEFACTOS_20261129_125605.zip`, SHA-256 `2d101e47a12d7386fd4500971c3507e7653a2a425e167586c834013637d97c60`. El Board reabrió el ZIP, recalculó su SHA-256, verificó 334/334 archivos por tamaño/hash contra MANIFEST_SHA256.json (335 entradas incluido manifiesto; prueba de lectura CRC sin error), e inspeccionó representaciones nativas y exportadas. El manifiesto acredita integridad de esta copia, no por sí solo autenticidad histórica de todo archivo ni nueva conformidad científica. El cotejo de hashes históricos es atribuible a los registros de R1; no publicar corpus, prosa, imágenes, resultados privados ni el ZIP en GitHub.
+
+| Caso | PDF de entrada (una página) | SHA-256 histórico y observado |
+| --- | --- | --- |
+| P | E-R01_p1.pdf | `745770f95ea64500c4d09dc423d2cfa6ebe8275ed2d12eb3869cd5509377488f` |
+| G | E-R02_p3.pdf | `5b930fd5194134e18881954f44e7318274abbaa98684f8e44886837979ed83ae` |
+| T | E-R04_p2.pdf | `0eabb6eb6fbad7bb206a771ba3a44385cfb4ef28ebda5121d1aa505d151da5c9` |
+| S | E-S03.pdf | `e20d224ab0f4233a19b7cc17c01bba6a9c7181a6805a42e359eab99fc048aa19` |
+
+Las nueve copias PDF incluidas coinciden con esas cuatro identidades; E3–E5 se vinculan por sus resúmenes, no por nuevas ejecuciones. E0–E5: 24 pares históricos intentados, 22 extracciones completas (E0/S TXT vacío), 21 salidas textuales no vacías, dos timeouts E2/G y T (conservar interrupción previa T). No recuperar casos faltantes mediante rerun.
+
+| Motor | P: ruta de exportación relativa al paquete histórico | Representaciones para investigar |
+| --- | --- | --- |
+| E0 | pprof_e1_probe/probe_run/E0_p1.txt | TXT, dict JSON de bloques/líneas/spans |
+| E1 | pprof_e1_probe/probe_run/E-R01_p1.md | MD, native JSON, layout/recortes |
+| E2 | pprof_e2_probe/probe_run/E-R01_p1_0.md | MD, native JSON; S en comparison_resume |
+| E3 | pprof_e3_probe_run/P/official/markdown.md | MiddleJson, structured_content, activos |
+| E4 | pprof_e4_probe_run/P/official/document.md | DoclingDocument, JSON/HTML/MD, activos |
+| E5 | pprof_e5_probe_run/P/official/document.md | OCR result, positioned text, structure elements |
+
+Hallazgos estáticos del Board, revalidados al registrar este cambio:
+
+- T: las cadenas HTML de tabla en E1 y E3 son idénticas (5.925 caracteres, SHA-256 UTF-8 `66eab5f58e56666c9728f411cdcd7935ac2059b67133f9474c6134c33f5bdc84`). No implica equivalencia del documento completo ni de los contextos. Reutilización posible sólo con petición efectiva idéntica.
+- T: exportación MD E4 de 21.341 caracteres Unicode, de los cuales 16.499 son blancos (77,3 %, contando CR/LF originales); no equivale a longitud semántica ni tokenización. Usar celdas nativas para contrastes focales sin enviar padding ni datos numéricos innecesarios.
+- S: E2 conserva la frase principal sobre significación estadística en native JSON, ausente en MD (clasificación footer y exclusión ya documentadas en §12.43). No atribuir la omisión del exportador al traductor; no reparar silenciosamente el orden o la clasificación.
+- P: vista de análisis con CRLF→LF y separación por líneas vacías: 56 unidades no vacías, 30 distintas (26 coincidencias adicionales). No es segmentación ratificada, ni equivalencia contextual, ni ahorro probado de solicitudes. Las seis exportaciones P tienen 2.984–3.054 caracteres Unicode originales. No normalizar los originales.
+- R1 ofrece estructura nativa y activos pero ninguna ruta acredita conformidad integral. E0 ofrece información física, E1/E2 bloques, E3 segmentos y activos, E4 elementos referenciados y celdas, E5 elementos posicionados. Etiqueta/posición no acredita propiedad semántica. No proteger automáticamente toda región gráfica (contraejemplo DF-01); distinguir prosa, captions, texto interno, números, fórmulas y elementos ambiguos.
+
+La revisión estática del Board sobre PR66/main `3aee1bc0a4c1d17f4c668b46fa28745436bd0648` confirmó que [provider_factory.py](../../../../apps/bootstrap/provider_factory.py) sólo resuelve PyMuPDF, [pdf_parser.py](../../../../infra/adapters/pdf_parser.py) requiere DocumentLayout para AST y [CompilationService](../../../../core/compiler/service.py) exige AssemblyExecutionContext, perfil, proyecciones completas y activos/geometría según corresponda. Las fronteras abstractas no acreditan importación genérica de Markdown/JSON ni compatibilidad de prompting nativo de T1–T3. No forzar estas interfaces antes de decidir R4. Reutilizar capacidades, no necesariamente implementación.
+
+### 15.2. Matriz finita y modalidades
+
+| Caso | E con salida textual | T previstos | Pares potenciales |
+| --- | ---: | ---: | ---: |
+| P | 6 | 3 | 18 |
+| G | 5 | 3 | 15 |
+| T | 5 | 3 | 15 |
+| S | 5 | 3 | 15 |
+| Total | 21 | | 63 de 72 teóricos |
+
+Los 18 pares P son la primera comparación común prevista; los 45 restantes delimitan disponibilidad, no compromiso de ejecución completa. No traducir TXT vacío ni crear respuestas para timeouts. Cada par puede requerir varias solicitudes; denominadores de pares, unidades, solicitudes, modalidades y cobertura se registran separadamente.
+
+**A — Traducción directa:** entrada exportada TXT/MD original, sin corregir OCR ni eliminar defectos. Verificar UTF-8, tokenización real por modelo, plantilla, contexto y reserva de salida; si no cabe, fijar estrategia de segmentación por límites y unidades antes del lote, conservar origen/orden y no truncar. No imponer JSON de salida ajeno al contrato nativo.
+
+**B — Preparación/protección externa focal:** seleccionar campos o unidades desde JSON nativo (sin enviar bbox, IDs, metadatos, imágenes ni todo JSON al traductor), conservar asociaciones y valores en sidecar experimental, usar marcadores cuando interrumpan una unidad lingüística, verificar identidad/multiplicidad/asociación antes de restaurar. Comparar A/B cuando una frontera concrete justifique el contraste; no ejecutar ambas en todas las combinaciones. La elección de unidades de G/T/S y B debe quedar fijada antes de sus inferencias, con criterios de inclusión, cobertura y parada. No ocultar unidades ausentes ni confundir selección de campos con corrección del reconocimiento; registrar contenido ambiguo o no representable. No obligar a construir AST, parser universal ni adaptadores de producción. Mantener entrada enviada, respuesta cruda y resultado restaurado como artefactos distintos; nunca reparar una salida cruda para otorgar PASS. Una coincidencia exacta reutiliza respuesta sólo con idéntica entrada efectiva, contexto, modelo, revisión, plantilla/configuración y demás parámetros relevantes; conservar trazas separadas para todos los orígenes y registrar reutilización, no presentarla como observación independiente.
+
+Ejecutar secuencialmente por modelo dentro de cada lote admitido, reutilizando llama.cpp b12024, Q8_0 y plantillas nativas R2 en tanto estén disponibles y admitidas. No asumir que contexto 4096 / salida 2048 bastan para R3; medir con tokenizer y fijar límites prospectivamente. No estimar tiempos de artículo/libro desde este conjunto.
+
+### 15.3. Evaluación y salida para R4
+
+Reutilizar criterios y anclajes aplicables de R1 1.1 y R2 1.0 sin recalificar resultados anteriores. Las siguientes dimensiones de interacción delimitan la metodología de R3; Staff concretará unidad, oráculo, severidad, estado y criterio de parada antes de ejecutar, sin crear rúbricas duplicadas innecesarias.
+
+| ID | Dimensión |
+| --- | --- |
+| I01 | Fidelidad EN extraído→ES |
+| I02 | Fidelidad PDF original→resultado combinado |
+| I03 | Tolerancia al ruido de extracción |
+| I04 | Omisiones/adiciones introducidas |
+| I05 | Matemática, literales y marcadores protegidos |
+| I06 | Asociaciones y procedencia |
+| I07 | Estructura tabular y valores |
+| I08 | Coherencia contextual y terminológica |
+| I09 | Compatibilidad representacional y esfuerzo de preparación |
+| I10 | Coste computacional y viabilidad operacional |
+
+Cotejo bidireccional de entrada extraída y fuente física: distinguir defecto heredado (incluido N→X), introducido, agravado, recuperación comprobada e incertidumbre; no premiar una corrección aparente sin referencia. Separar conformidad, cobertura y operación. Mantener falsadores materiales no compensatorios de §§8–9/12.12.4, estados PASS/FAIL_OBSERVED/INCONCLUSIVE/BLOCKED/NOT_RUN por alcance, no promedio ni ranking definitivo. Un rechazo explícito conserva integridad pero reduce cobertura. Anonimizar identidad del traductor y fijar adjudicaciones antes de revelar cuando sea viable, reconocer que formato puede identificar extractor; revisión IA no certificación humana. No exigir al owner anotaciones nuevas por defecto.
+
+Entregar una única matriz acumulativa R3 en este informe cuando existan resultados, con evidencias y limitaciones por frontera, costes de preparación y alternativas útiles para R4. Diferenciar traducción semántica, preservación lógica, reconstrucción física y viabilidad integral. Si no hay evidencia suficiente para decidir una alternativa, declarar incertidumbre y sólo proponer ensayo adicional discriminante. No seleccionar definitivamente ni descartar proveedor en R3.
+
+### 15.4. Referencia integral y límites de reconstrucción
+
+BabelDOC/PDFMathTranslate-next es candidato histórico de §6.1, investigado documentalmente, instalación/integración/ensayo PDF NOT_RUN. Next usa BabelDOC, no contar dos motores independientes. Investigar primero versión, contrato de traducción real (no equiparar endpoint OpenAI-compatible a compatibilidad de prompting), licencia personal, recursos/manifest, aislamiento offline y disponibilidad local. Si admitido y autorizado, probar C-P01 y luego C-P02 de §12.12.3, mantener identidades, no ajustar con C-P02. Usar traductor comparable local si compatible; si no, declarar diferencia o bloqueo, sin forzar protocolo ni servicio externo. Aplicar criterios integrales originales a PDF y linaje; no inferir éxito de composición propia a partir de herramienta externa. Reconstrucción propia diferida salvo incertidumbre decisiva de R4 y autorización separada. Si ambas rutas integrales quedan sin acreditación, registrar explícitamente PDF→PDF no demostrado; R4 podrá decidir dirección condicionada, no certificar producto. Objetivos 2 h/40 páginas y 16 h/500 páginas permanecen NOT_EVALUATED.
+
+### 15.5. Raíz permanente y admisión operacional
+
+El owner informa traslado de todos los archivos a `C:\Users\Admin\investigacion_traductor_extractor`. Es la raíz configurable y fija para localizar recursos trasladados y organizar nuevos auxiliares, manifiestos, resultados y evidencias de investigación. Preservar la estructura/identidad de origen y no sobrescribir resultados históricos. Las rutas HOME/pprof_* de §§12–14 son antecedentes de ejecución; no asumir que siguen existiendo allí ni que la estructura interna de la nueva raíz es idéntica. Staff inventariará rutas reales, verificará hashes y resolverá referencias antes de operar; no copiar pesos ni trasladar/eliminar recursos por defecto. No se ha accedido directamente al host ni revalidado presencia de pesos/runtime tras traslado. No incorporar artefactos privados al repositorio.
+
+**Decisión del owner:** reducir de 20 a 17 GiB la exigencia inicial solicitada para R3, como objetivo operativo de RAM física disponible (17 GiB = 18.253.611.008 B). El filtro de 20 GiB era refuerzo específico T3 Q8_0 en R2, no condición general de T1/T2. Preservar resultados, incidencias, configuración y filtros históricos de R2. Mantener reserva física mínima 6 GiB, disco 10 GiB, márgenes preventivos 128 MiB y headroom commit 512 MiB; un modelo residente a la vez, ejecución local offline, guardas muestreadas y parada segura. No cerrar aplicaciones del owner automáticamente, alterar pagefile, vaciar cachés o sumar RAM/VRAM. Medir recursos efectivos y fijar cotas por lote antes de inferir.
+
+T3: sonda con 18,289 GiB iniciales llegó a 5,906 GiB (§12.91); lote con 20,086 GiB iniciales llegó a 7,739 GiB (§12.94), caída observada 12,347 GiB (no RSS). Bajo hipótesis de misma caída, 17 GiB dejarían 4,653 GiB, por debajo de reserva; por ello 17 GiB no acreditan admisión de Q8_0 histórico. Investigar compatibilidad del perfil con el objetivo operativo; si no se demuestra admisibilidad manteniendo guardas, dejar BLOCKED_RESOURCE y presentar alternativa focal fundamentada para autorización (sin cambiar cuantización, descargar ni modificar host automáticamente). No exigir 20 GiB globalmente ni relajar reserva para obtener resultados.
+
+### 15.6. Disposición y siguiente intervención
+
+Alcance R3 ratificado por owner, formalización documental autorizada expresamente al Board. Siguiente intervención Staff: verificar raíz y recursos, preparar manifiesto finito de R3.1/R3.2 con entradas exactas, tokenizer/plantilla, segmentación si precisa, invariantes, protocolo de evaluación, límites/guardas y permisos, y presentar propuesta verificable antes de inferir. No instalar BabelDOC ni otros componentes, descargar, ejecutar modelos, repetir R1/R2, limpiar o mover datos ni implementar código productivo por efecto automático de este documento. No abrir campaña de reconstrucción propia. PR97 sigue Draft, sin merge ni aprobación de CI; PPPR Gate 6 suspendido. R4 mantiene decisión conjunta de tecnologías y arquitectura; R5 queda posterior a decisión y autorización.
