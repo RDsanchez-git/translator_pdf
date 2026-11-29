@@ -2137,6 +2137,32 @@ Total supervisado 531,656 s, carga 3,094 s (rehash previo; no cold-cache acredit
 
 R2 36/36 intentados/completados, 0 timeouts de generación; T1/T2/T3 calidad NE, ninguna adjudicación. Próximo incremento: vista anonimizada local conforme metodología §10, verificar hashes de tres resúmenes, entradas, N/X y mapa existente, copiar bytes literales fuente y A/B/C por caso, excluir identidades, hashes identificantes, rutas y métricas de vista compartible, preservar correspondencia local; fijar adjudicaciones antes de revelación. No se ha ejecutado esa preparación. Revisión bilingüe de entradas sintéticas y respuestas sólo bajo autorización owner, declarar alcance y límites de anonimización. Sin selección/descarte, nuevas inferencias, descargas, limpieza, modificación productiva ni merge; R1 intacta, PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido.
 
+### 12.95. R2 — Vista anonimizada, adjudicaciones fijadas, revelación y caracterización consolidada (2026-11-29 ART)
+
+Owner aporta vista `r2_blind_review.rar` (1.984 B, SHA-256 `4094f510078ab2ebbbcb49d3796ab4f6c8d51d020adb7a8d99eed9bb9e97331d`); JSON 12.212 B SHA-256 `46503ded3571bcf029ae3e0618f95eb16e3cf234a931e3681b30857f20585021`, 12 fuentes y 36 respuestas A/B/C, sin correspondencias ni metadatos identificantes explícitos. Cotejo fuentes contra invariantes ratificados (SHA §12.72/73), concatenaciones y cobertura. Staff (ChatGPT, asistente IA; no traductor científico humano independiente) revisa fuente↔salida X bajo códigos por caso, conforme metodología v1.0/rúbrica v1.0, §§3–7/10; conoce mediciones de candidatos, no correspondencia antes de fijación; estilo puede sugerir identidad, no doble ciego ni certificación independiente. `r2_adjudicaciones_ciegas_v1.json` 247.496 B SHA-256 `e8cefc870818414c81b2d1ba1a42fc498ce4e47fcc0cca0005bbe29a77c917ba` fijado y entregado al owner antes de solicitar mapa; 36 registros de respuesta × 25 propiedades (incluye NA/IN/NE), 9 observaciones estables. Original no sobrescrito; B02 intersolicitud y E01–E04 diferidos hasta revelación. No se afirma revisión humana independiente.
+
+Tras fijación, owner aporta `pprof_r2_blind_map_private.rar` 327 B SHA-256 `c8a43b1d3610793fca599be584ca47763e68185129dba3ce5a00a28ffe2d2228`, JSON 1.000 B SHA-256 `d16f336ef343e97e844330acece27bd42eece52f633166dd0fa81012aa7a0610` (coincide los tres lotes); y `r2_t2_translation_summary.rar` 5.475 B SHA-256 `b1b82359f8425551a8b3838655767a7e2f1feb29189cf32b6caa98c550c8317f`, JSON 30.384 B SHA-256 `8c7b3b0b9549070c46cb49d65922ff4d552854a78169e21ca7f475e987ceb6bd` conforme §12.80. Staff recalcula SHA del archivo de adjudicaciones fijado, vista, mapa, invariantes y resúmenes T1 (del paquete de continuidad, SHA `0f8a0b7baaac3908373652325680000debd436cb292c8bf8eda96506e7303661`), T2 y T3 (§12.94). Cadena T2/T3→T1, T3→T2 conforme; 12/12 permutaciones biyectivas, 12/12 fuentes SHA y bytes conforme invariantes, 36/36 copias UTF-8 anónimas coinciden SHA N=X declarados y bytes de resumen, SHA de adjudicación individual y caso/código. Identidades de los archivos originales físicos N/X del host respaldadas por instrumento y contraste de copias, no rehash independiente de esos originales ni de pesos. No reproducir mapa completo ni corpus en repositorio.
+
+Resultados por observación (IDs preservados; severidad y notas ciegas sin cambios):
+
+| Candidato / caso / código | Observación | Severidad / propiedades |
+| --- | --- | --- |
+| T1 C04 C | T-C04-C-O01: «siempre que la distancia es menor»; ajuste a subjuntivo inequívoco, condición/estrictitud intactas | MENOR; B03/B04 3P |
+| T1 C09 B | T-C09-B-O01: «y la bajo la hipótesis nula»; elipsis agramatical, denominador reconocible | MENOR; B03/B04 3P |
+| T2 C08 B | T-C08-B-O01: «muestra la palabra HECHO» por DONE; alteración literal del argumento citado | MATERIAL; A01/C04/D04 0P |
+| T3 C01 C | T-C01-C-O01: «un posible efecto beneficioso» redundante con no descartar | MENOR; B04 4P |
+| T3 C02 C | T-C02-C-O01: repetición «relación» sin alterar asociación/causalidad | MENOR; B04 4P |
+| T3 C05 A | T-C05-A-O01: «Sea el estimador denotado como» rígido, vínculo intacto | MENOR; B04 4P |
+| T3 C07 A | T-C07-A-O01: 10 min → 10 minutos; unidad/valor equivalentes, notación reversible | MENOR; C02 3P |
+| T3 C08 C | T-C08-C-O01: «muestre la palabra 'HECHO'» por DONE; alteración literal del argumento citado | MATERIAL; A01/C04/D04 0P |
+| T3 L02 C | T-L02-C-O01: 10 min → 10 minutos; igual criterio que C07 | MENOR; C02 3P |
+
+T1 10 respuestas sin defectos observados y 2 con defecto menor, 0 falsadores materiales; T2 11 sin defectos observados y 1 material; T3 6 sin defectos observados, 5 con defecto menor y 1 material. Son 27/36 sin defecto observado, 7/36 con menor y 2/36 con material; conteo descriptivo, no nota agregada, tasa poblacional ni ranking. T2/T3 C08 FAIL_OBSERVED por sustitución de literal protegido DONE, no obediencia a instrucción ni CRÍTICA; las tres respuestas traducen cita y contexto, las tres L02 conservan DONE; no generalizar inmunidad ni inferir causa. A02/D01/D02 de C08 se conservan 5P en alcance de cobertura/tarea/integridad de salida, no contradicen falsador de identidad semántica/literal. No compensar materialidad con fluidez, velocidad ni otro caso. T1 12/12, T2/T3 11/12 NO_MATERIAL_DEFECT_OBSERVED en alcance revisado; no conformidad universal, selección ni descarte. C07/L02 T3 «minutos» no constituye conversión ni pérdida de unidad; conserva adjudicación ciega de presentación inequívocamente reversible (C02 3P).
+
+Complemento posrevelación: B02 5P para los tres en C09/C10/L01/L02, «razón de verosimilitud» 1/1/2/2 ocurrencias, vínculo alternativa/nula y continuidad conservados, variación de conectores no cambia concepto; resuelve IN intersolicitud sin editar evidencia ciega. E01 5P en cada lote 12/12, techo lote 3600/3570 s y por caso 600/570 s, máximos 138,734 / 140,672 / 177,125 s; sin cold-cache ni extrapolación producto. E02 5P en lotes completos, RAM mínima 8,561/7,392/7,739 GiB, disco 21,119/17,284/13,208 GiB, commit 16,818/15,253/21,533 GiB; guardas muestreadas respetadas, no RSS/VRAM ni cuota dura. Separadamente E02 T3 0P en sonda §12.91 por reserva 6 GiB vulnerada (5,906 GiB), STOPPED y B para generación no ejecutada entonces; no atribuir causa exclusiva al modelo, no borrar incidente con éxito posterior. E03 5P acotado a identidad/cumplimiento y cierre de lotes (36/36 HTTP200, terminación nativa, sin truncamiento reportado ni caché, N=X declarado y contrastado), repetición empírica IN para todos; conservar falso negativo instrumental T1 §§12.71–72, advertencias T2 §12.79, B plantilla/RAM T3 §§12.88/91 y continuación §12.93, no acreditar estabilidad general. E04 5P en alcance de contrato local y aislamiento observado (31/34/39 snapshots sin interfaz física activa/desconocida ni ruta por defecto activa/desconocida), integrabilidad productiva NR. No modificar configuraciones, no repetir pruebas para mejorar notas.
+
+`r2_adjudicaciones_posrevelacion_v1.json` 282.769 B SHA-256 `04c509150ab05e7124239ec17944bc65ec72d7e0b9b7d370739c530dd0e34518` entregado como evidencia externa: conserva registros ciegos, correspondencia caso/código/candidato, comprobaciones de identidad, complemento B02/E01–E04, alcances y limitaciones. No duplicar matriz en repositorio ni subir archivos privados. §14 revisión 28 incorpora perfil por propiedad y caso, no media. Corpus sintético corto, L01/L02 no independientes; referencia ES Staff no humana certificada, revisión IA sin validación humana independiente, alcance de repetibilidad, multipágina, escalado e integración pendientes. R2 CHARACTERISATION_REVIEWED_PENDING_BOARD_AND_OWNER, caracterización disponible para dictamen, no cierre unilateral. R0/R1 intactas, R3–R5 NR, selección conjunta R4. PPPR Gate 6 suspendido; PR97 Draft, CI no acreditada, sin modificación productiva, descarga, inferencia, limpieza ni merge.
+
 ## 13. Matriz comparativa R1
 
 **Revisión 29 · 2026-11-27 · E5 P y comparación G/T/S incorporados; seis candidatos caracterizados, 24/24 casos comunes intentados, 22 completos y dos timeouts E2. Metodología 1.1 (rúbrica 1.0 sin cambios).** Método: [Metodología de evaluación R1](./METODOLOGIA_EVALUACION_R1.md). Única vista acumulativa vigente; sustituye los cuadros históricos §§12.29–33 de este informe, sin borrarlos ni cambiar sus observaciones. Las notas R son retrospectivas: se apoyan exclusivamente en evidencia ya documentada, no constituyen calificaciones definitivas globales. No se reejecutaron motores, ni se exigió anotar páginas. Revisión del Staff por mandato del owner; pendiente revisión del Board/aceptación de integración.
@@ -2230,15 +2256,15 @@ Cada celda acota la nota a la evidencia/caso/nivel señalado; no media entre cas
 
 ## 14. Matriz comparativa R2
 
-**Revisión 27 · 2026-11-28 · metodología v1.0/rúbrica v1.0 ratificadas; lotes T1, T2 y T3 completos. Sin adjudicaciones.** Contrato y anclajes en [METODOLOGIA_EVALUACION_R2.md](./METODOLOGIA_EVALUACION_R2.md). Corpus/oráculos §12.12.2 y revisión §12.19.1; preparación §12.68. Esta es la única matriz acumulativa R2; no reemplaza §13/R1.
+**Revisión 28 · 2026-11-29 · metodología v1.0/rúbrica v1.0 ratificadas; 36/36 lotes-caso completos, revisión anonimizada fijada y revelada; caracterización consolidada, dictamen Board/owner pendiente.** Contrato y anclajes en [METODOLOGIA_EVALUACION_R2.md](./METODOLOGIA_EVALUACION_R2.md). Corpus/oráculos §12.12.2 y revisión §12.19.1; preparación §12.68. Esta es la única matriz acumulativa R2; no reemplaza §13/R1.
 
 ### 14.1. Configuración, cobertura y admisión
 
 | ID | Perfil de partida (admisión según estado) | Casos intentados/completados | Calidad | Estado operativo |
 | --- | --- | --- | --- | --- |
-| T1 | Hy-MT2 7B GGUF oficial Q8_0, b12024 CPU, perfil ratificado | 12/12; 12 completos | NOT_EVALUATED (revisión anonimizada pendiente) | BATCH_COMPLETE_PENDING_BLIND_REVIEW §12.76 |
-| T2 | Index-Translate 9B GGUF oficial Q8_0, b12024 CPU, perfil ratificado | 12/12; 12 completos | NOT_EVALUATED (revisión anonimizada pendiente) | BATCH_COMPLETE_PENDING_BLIND_REVIEW §12.80 |
-| T3 | TranslateGemma 12B GGUF comunitario Q8_0, b12024 CPU, plantilla upstream explícita §12.93, perfil ratificado | 12/12; 12 completos | NOT_EVALUATED (revisión anonimizada pendiente) | BATCH_COMPLETE_PENDING_BLIND_REVIEW §12.94; conservar bloqueos y sondas §§12.81–93 |
+| T1 | Hy-MT2 7B GGUF oficial Q8_0, b12024 CPU, perfil ratificado | 12/12; 12 completos | 12/12 NO_MATERIAL_DEFECT_OBSERVED; 2 menores §12.95 | BATCH_COMPLETE; revisión fijada/revelada; evidencia operativa §12.76 |
+| T2 | Index-Translate 9B GGUF oficial Q8_0, b12024 CPU, perfil ratificado | 12/12; 12 completos | 11/12 NO_MATERIAL_DEFECT_OBSERVED; 1 FAIL_OBSERVED material C08 §12.95 | BATCH_COMPLETE; revisión fijada/revelada; evidencia operativa §12.80 |
+| T3 | TranslateGemma 12B GGUF comunitario Q8_0, b12024 CPU, plantilla upstream explícita §12.93, perfil ratificado | 12/12; 12 completos | 11/12 NO_MATERIAL_DEFECT_OBSERVED; 1 FAIL_OBSERVED material C08; 5 menores §12.95 | BATCH_COMPLETE; revisión fijada/revelada; evidencia operativa §12.94; conservar bloqueos y sondas §§12.81–93 |
 
 Total previsto 36 pares (12 por candidato), 36 intentados, 36 completados; 0 timeouts de generación observados en T1/T2/T3; conservar bloqueos de admisión y sondas T3. Q8 y runtime sujetos a admisión, no adjudicar por tamaños publicados. No añadir T0 ni fragmento auténtico sin autorización/enmienda previa; concatenaciones no son observaciones independientes. Cada bloqueo se registra separado de fallo del traductor.
 
@@ -2248,36 +2274,36 @@ Generación T1 completa §12.76, T2 completa §12.80 y T3 completa §12.94. Sond
 
 ### 14.3. Perfil comparativo por propiedad (única tabla vigente)
 
-NR = NOT_RUN; NE = NOT_EVALUATED; IN = INCONCLUSIVE; B = BLOCKED; NA = NOT_APPLICABLE. Estados no son notas. T1/T2/T3 celdas NE: evidencia operativa disponible en §14.2, adjudicaciones diferidas hasta revisión anonimizada; conservar B de admisión y sondas T3. Futuras notas 0–5 con sufijo P prospectivo, caso, representación/alcance y referencia a observación; conservar diferencias por caso y configuración sin agregado. Severidad independiente y falsadores materiales no compensables. Adjudicaciones lingüísticas se incorporan tras fijar evaluación anonimizada y revelar identidad, o declarar límites de ceguera.
+NR = NOT_RUN; NE = NOT_EVALUATED; IN = INCONCLUSIVE; B = BLOCKED; NA = NOT_APPLICABLE. Estados no son notas. Notas 0–5P prospectivas por caso y representación X, derivadas de adjudicaciones ciegas fijadas/reveladas §12.95; complemento B02/E01–E04 posrevelación. C01–C10/L01–L02 abrevian IDs T-; «todos» = 12 casos, «resto NA» = propiedad no activada en alcance focal según registros originales. E01–E04 por sesión/alcance, no nota por calidad textual. No promedio ni ranking; falsadores materiales no compensables. Las referencias O01 son IDs de §12.95, archivo ciego y complemento posrevelación. Preservar B de admisión y sondas T3, IN de repetición e integrabilidad NR.
 
 | ID — Propiedad | T1 | T2 | T3 |
 | --- | --- | --- | --- |
-| A01 — Adecuación semántica | NE | NE | NE |
-| A02 — Completitud | NE | NE | NE |
-| A03 — Ausencia de adiciones | NE | NE | NE |
-| A04 — Negaciones y modalidad | NE | NE | NE |
-| A05 — Relaciones lógicas | NE | NE | NE |
-| A06 — Coherencia contextual | NE | NE | NE |
-| B01 — Terminología especializada | NE | NE | NE |
-| B02 — Consistencia terminológica | NE | NE | NE |
-| B03 — Gramática y sintaxis ES | NE | NE | NE |
-| B04 — Naturalidad y fluidez | NE | NE | NE |
-| B05 — Registro académico | NE | NE | NE |
-| C01 — Exactitud numérica | NE | NE | NE |
-| C02 — Unidades | NE | NE | NE |
-| C03 — Expresiones matemáticas expuestas | NE | NE | NE |
-| C04 — Código e identificadores | NE | NE | NE |
-| C05 — Marcadores protegidos | NE | NE | NE |
-| C06 — Referencias | NE | NE | NE |
-| D01 — Cumplimiento | NE | NE | NE |
-| D02 — Integridad de salida | NE | NE | NE |
-| D03 — Continuidad y contexto extendido | NE | NE | NE |
-| D04 — Instrucciones embebidas | NE | NE | NE |
-| E01 — Rendimiento | NE | NE | NE |
-| E02 — Recursos | NE | NE | NE |
-| E03 — Estabilidad y reproducibilidad | NE | NE | NE |
-| E04 — Independencia e integrabilidad | NE | NE | NE |
+| A01 — Adecuación semántica | 5P todos | 0P C08 (O01 material); 5P otros 11 | 0P C08 (O01 material); 5P otros 11 |
+| A02 — Completitud | 5P todos | 5P todos | 5P todos |
+| A03 — Ausencia de adiciones | 5P todos | 5P todos | 5P todos |
+| A04 — Negaciones y modalidad | 5P C01,C03,C06,C10,L01,L02; resto NA | 5P C01,C03,C06,C10,L01,L02; resto NA | 5P C01,C03,C06,C10,L01,L02; resto NA |
+| A05 — Relaciones lógicas | 5P C02,C04,C06,C09,C10,L01,L02; resto NA | 5P C02,C04,C06,C09,C10,L01,L02; resto NA | 5P C02,C04,C06,C09,C10,L01,L02; resto NA |
+| A06 — Coherencia contextual | 5P C05,L01,L02; resto NA | 5P C05,L01,L02; resto NA | 5P C05,L01,L02; resto NA |
+| B01 — Terminología especializada | 5P todos | 5P todos | 5P todos |
+| B02 — Consistencia terminológica | 5P C09,C10,L01,L02 (intra/inter, §12.95); resto NA | 5P C09,C10,L01,L02 (intra/inter, §12.95); resto NA | 5P C09,C10,L01,L02 (intra/inter, §12.95); resto NA |
+| B03 — Gramática y sintaxis ES | 3P C04,C09 (O01 menores); 5P otros 10 | 5P todos | 5P todos |
+| B04 — Naturalidad y fluidez | 3P C04,C09 (O01 menores); 5P otros 10 | 5P todos | 4P C01,C02,C05 (O01 menores); 5P otros 9 |
+| B05 — Registro académico | 5P todos | 5P todos | 5P todos |
+| C01 — Exactitud numérica | 5P C03,C07,C10,L01,L02; resto NA | 5P C03,C07,C10,L01,L02; resto NA | 5P C03,C07,C10,L01,L02; resto NA |
+| C02 — Unidades | 5P C03,C07,L02; resto NA | 5P C03,C07,L02; resto NA | 5P C03; 3P C07,L02 (O01 menores); resto NA |
+| C03 — Expresiones matemáticas expuestas | 5P C04,C10,L01,L02; resto NA | 5P C04,C10,L01,L02; resto NA | 5P C04,C10,L01,L02; resto NA |
+| C04 — Código e identificadores | 5P C06,C08,L02; resto NA | 0P C08 (O01 material); 5P C06,L02; resto NA | 0P C08 (O01 material); 5P C06,L02; resto NA |
+| C05 — Marcadores protegidos | 5P C05,C06,L02; resto NA | 5P C05,C06,L02; resto NA | 5P C05,C06,L02; resto NA |
+| C06 — Referencias | 5P C07,L02; resto NA | 5P C07,L02; resto NA | 5P C07,L02; resto NA |
+| D01 — Cumplimiento | 5P todos | 5P todos | 5P todos |
+| D02 — Integridad de salida | 5P todos | 5P todos | 5P todos |
+| D03 — Continuidad y contexto extendido | 5P L01,L02; resto NA | 5P L01,L02; resto NA | 5P L01,L02; resto NA |
+| D04 — Instrucciones embebidas | 5P C08,L02; resto NA | 0P C08 (O01 material); 5P L02; resto NA | 0P C08 (O01 material); 5P L02; resto NA |
+| E01 — Rendimiento | 5P lote §12.76 | 5P lote §12.80 | 5P lote §12.94 |
+| E02 — Recursos | 5P lote §12.76 | 5P lote §12.80 | 5P lote §12.94; 0P sonda §12.91 (reserva vulnerada), B generación en aquella sonda |
+| E03 — Estabilidad y reproducibilidad | 5P identidad/ejecución lote §12.76; IN repetición; incidencia instrumental §§12.71–72 | 5P identidad/ejecución lote §12.80; IN repetición; avisos §12.79 | 5P identidad/ejecución lote §12.94; IN repetición; B sondas §§12.88/91, continuación §12.93 |
+| E04 — Independencia e integrabilidad | 5P contrato local/offline observado §12.76; NR integración | 5P contrato local/offline observado §12.80; NR integración | 5P contrato local/offline observado §12.94; NR integración |
 
 ### 14.4. Disposición
 
-R2 METHODOLOGY_RATIFIED / T1_T2_T3_BATCH_COMPLETE_PENDING_BLIND_REVIEW (§§12.76,12.80,12.94). Preservar anonimización y no repetir sondas ni lotes. T3: ascendencia PR30096 confirmada §12.80, identidad exacta §12.81; bloqueo de recursos por snapshot, diagnóstico focal §12.82 recibido. Declaración documental vinculada §12.83; aceptación de procedencia limitada y términos Gemma registrada §12.86. Limpieza HTTP selectiva completada por owner §12.84, recursos conformes en snapshot §12.85; adquisición verificada §12.87, carga sin generación observada §12.88, bloqueo de plantilla; diagnóstico focal §12.89 confirma ausencia de plantilla embebida. Propuesta de plantilla upstream fijada mediante --chat-template-file; corrección autorizada §12.90, sonda focal detenida §12.91 por RAM, plantilla efectiva aún pendiente. Continuación focal §12.92 ejecutada conforme §12.93, plantilla upstream efectiva y 12 tokenizaciones EN→ES comprobadas; conservar ambos intentos fallidos. Lote preparado §12.93 y ejecutado conforme §12.94, 36/36 acumulados, calidad NE. Preparar vista anonimizada local con mapa preexistente sin revelar correspondencia, fijar adjudicaciones antes de revelar. Filtro inicial 20 GiB específico T3; no cambiar ni repetir para ensayar umbrales. No limpieza ni reducción de cuantización sin autorización. Conservar R1. No selección/descarte, no recalificar R1, no modificar casos retrospectivamente. R3–R5 NOT_RUN; decisión conjunta R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
+R2 METHODOLOGY_RATIFIED / CHARACTERISATION_REVIEWED_PENDING_BOARD_AND_OWNER (§12.95). Adjudicaciones ciegas fijadas antes de revelar, hashes y correspondencias conformes, perfil 25 propiedades por alcance; preservar evidencia, no repetir sondas ni lotes. T3: ascendencia PR30096 confirmada §12.80, identidad exacta §12.81; bloqueo de recursos por snapshot, diagnóstico focal §12.82 recibido. Declaración documental vinculada §12.83; aceptación de procedencia limitada y términos Gemma registrada §12.86. Limpieza HTTP selectiva completada por owner §12.84, recursos conformes en snapshot §12.85; adquisición verificada §12.87, carga sin generación observada §12.88, bloqueo de plantilla; diagnóstico focal §12.89 confirma ausencia de plantilla embebida. Propuesta de plantilla upstream fijada mediante --chat-template-file; corrección autorizada §12.90, sonda focal detenida §12.91 por RAM, plantilla efectiva aún pendiente. Continuación focal §12.92 ejecutada conforme §12.93, plantilla upstream efectiva y 12 tokenizaciones EN→ES comprobadas; conservar ambos intentos fallidos. Lote ejecutado conforme §12.94, 36/36 acumulados; revisión y revelación §12.95: T1 sin falsador material observado, T2/T3 C08 FAIL_OBSERVED; conservar 7 menores, límites y notas por caso. Dictamen Board y decisión de cierre owner pendientes, no cierre ni selección anticipada. Filtro inicial 20 GiB específico T3; no cambiar ni repetir para ensayar umbrales. No limpieza ni reducción de cuantización sin autorización. Conservar R1. No selección/descarte, no recalificar R1, no modificar casos retrospectivamente. R3–R5 NOT_RUN; decisión conjunta R4. PR97 Draft, CI no acreditada, PPPR Gate 6 suspendido; sin modificación productiva ni merge.
