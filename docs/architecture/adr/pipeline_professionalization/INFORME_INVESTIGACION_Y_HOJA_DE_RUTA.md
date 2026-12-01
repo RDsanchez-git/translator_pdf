@@ -3278,59 +3278,59 @@ Agregado nuevo 153.782 s con preflight 7.953 s; no comparar ese reloj con suma d
 
 **E4R45-OBS-01 P:** N 11→16 textos, 0→1 grupos inline; padre abstract vacío con cinco runs hijos, no omisión. N/HTML distinguen subíndice sus y superíndice 2 en primera relación, MD los aplana; barra sobre K/L sigue separada y raíz con alcance ambiguo, tercera definición conserva barra separada; no detección completa/ancla de tres expresiones. C01/G02 FAIL material persistente, mejora tipográfica focal real no corrección STEM integral. MD R1/nuevo difiere sólo espacio antes de coma en abstract; prosa visible y cortes físicos conservados. HTML conserva script. No exigir LaTeX. **E4R45-OBS-02 G:** N 51→26 textos, 1→4 grupos; notas 4/5 marcadores ahora superscript HTML; ECM subscript 't 1' sin menos físico, Δ y η omitidos en prosa, nota 5 desigualdad/coeficientes degradados; C01/A05 FAIL persistente. Tres ecuaciones display y gráfico con referencias/recortes recuperables; los cuatro PNG coinciden byte a byte con R1; MD marcadores formula-not-decoded, tres warnings MathML, no equivalen a pérdida del activo protegido. Prosa de cuerpo conserva transición de columnas; notas intercaladas y suturas residuales persisten. **E4R45-OBS-03 T:** misma bbox de tabla y PNG exacto R1. N 404 celdas 33×13 pasa a fallback 1×1 con referencia a grupo hijo de 113 textos, no celdas estructuradas. No son 113 párrafos de cuerpo: padre tabla preserva propiedad semántica en N. X MD exporta los 360 decimales en una celda gigante, concordancia 360/360 en secuencia con capa textual original; no acredita asociaciones de celdas ni ahorro de toda lectura. Caption, nota y prosa posterior conservados; N/HTML de nota recuperan R super2 y l sub2, MD los aplana; caption R2 sigue sin superíndice. No enviar X completo a traducción; exigir en selección futura conservar filtro jerárquico y ruta de activo; no implementar ahora. C05 reconocimiento estructural deliberadamente excluido NE, G03 favorable, G04 evidencia parcial: salida y flag confirman ausencia de estructura detallada, no trazas de cada llamada; no afirmar que se evitó toda lectura interna. **E4R45-OBS-04 S:** Markdown byte idéntico R1; nota 'Notes sg s ue ue' corrompida, orden invertido (nota/código/fórmula/prosa), frase principal literal, alfa/menos/valor y código exactos, todos text genérico. OCR no mejoró, E02/E04 FAIL. No inferir desempeño doc_06.
 
-#### 17.13.1. Matriz única de especialización R4.5 — revisión 1 (47 propiedades)
+#### 17.13.1. Matriz única de especialización R4.5 — revisión 2 (47 propiedades)
 
-Metodología R1 v1.2/rúbrica extendida 1.1 §7. P sufijo prospectivo; P/G/T/S caso según contexto; N/X/HTML separados. Observaciones acotadas, IN si cobertura insuficiente, NE si propiedad no inspeccionada o exclusión deliberada, NR si caso no ejecutado, NA si realmente ausente. E4 resultado por propiedad/caso, E3F/E3B/E1S NR en todas las filas hasta evidencia (tres columnas reservadas). R1 E4 referencia §13 rev29 sin copiar ni alterar; comparar sólo misma propiedad/alcance. No media ordinal, no recalificación histórica, no declarar 47 inspecciones independientes.
+Metodología R1 v1.2/rúbrica extendida 1.1 §7. P sufijo prospectivo; P/G/T/S caso según contexto; N/X/HTML separados. Observaciones acotadas, IN si cobertura insuficiente, NE si propiedad no inspeccionada o exclusión deliberada, NR si caso no ejecutado, NA si realmente ausente. E4 resultado por propiedad/caso, E3 Flash incorporado en revisión 2 (§17.15); E3B/E1S NR hasta evidencia. R1 E4 referencia §13 rev29 sin copiar ni alterar; comparar sólo misma propiedad/alcance. No media ordinal, no recalificación histórica, no declarar 47 inspecciones independientes.
 
 | ID | E4 reducido | E3 Flash | E3 Basic | E1 selectivo |
 | --- | --- | --- | --- | --- |
-| A01 | 4P P prosa focal guiones ASCII; G/T favorable, IN global; 0P S nota, frase principal exacta | NR | NR | NR |
-| A02 | 5P P cuerpo cotejado; G/T prosa y notas presentes IN cobertura total; 0P S pérdida sustantiva nota | NR | NR | NR |
-| A03 | 2P G suturas residuales; 5P T momentum/portfolios cotejados; P IN | NR | NR | NR |
-| A04 | 5P P abstract/cuerpo; G/T cuerpo favorable IN global | NR | NR | NR |
-| A05 | 0P G símbolos omitidos; P barra/raíz C01; T HTML mejora focal, MD aplana; S alfa/menos exactos | NR | NR | NR |
-| A06 | 5P G transición cuerpo entre columnas; multipágina NR | NR | NR | NR |
-| B01 | 5P P/T orden macro; 2P G notas intercaladas; 1P S inversión | NR | NR | NR |
-| B02 | 2P P título/secciones mismo nivel, subtítulo genérico | NR | NR | NR |
-| B03 | IN P/G/T tipos y grupos; S texto genérico sin protección semántica | NR | NR | NR |
-| B04 | 5P G transición/separación de cuerpo en alcance cotejado | NR | NR | NR |
-| B05 | IN G marcadores/nota presentes, vínculos no exhaustivos; 0P S nota | NR | NR | NR |
-| B06 | 5P G/T vínculos de caption/activo y recortes; fuente G adyacente | NR | NR | NR |
-| C01 | 0P P/G N/X, T caption/MD; mejora parcial P/T N/HTML no compensa falsadores | NR | NR | NR |
-| C02 | 5P G tres recortes display recuperables; X sin decodificación, NE reconocimiento deliberadamente no exigido; S expresión literal exacta | NR | NR | NR |
-| C03 | 5P T 360/360 valores en secuencia, no asociación; S −0.05 y 5% exactos; P intervalos exactos | NR | NR | NR |
-| C04 | NR tabla simple independiente | NR | NR | NR |
-| C05 | NE reconocimiento estructural EXCLUSION_INTENCIONAL_DEL_RECONOCIMIENTO; recorte completo G03 | NR | NR | NR |
-| C06 | 5P G gráfico/recorte recuperable y caption; no adjudicar datos internos | NR | NR | NR |
-| C07 | 5P S literal x=x+1 conservado (espacios originales); etiqueta/protección IN | NR | NR | NR |
-| C08 | IN G/T propiedad en N favorable, control DF01 específico NR; X requiere selección | NR | NR | NR |
-| D01 | IN favorable hashes/página/regiones y refs; linaje integral no acreditado | NR | NR | NR |
-| D02 | IN favorable bbox/recortes G/T cotejados, transformación integral NE | NR | NR | NR |
-| D03 | 5P G/T cinco recortes idénticos y asociados; P/S activos específicos no emitidos | NR | NR | NR |
-| D04 | IN favorable N grupos inline, tipos, refs, jerarquía; matemática parcial | NR | NR | NR |
-| D05 | N=JSON oficial 4/4; MD conserva texto pero pierde script P/G/T, HTML lo conserva; IN integral | NR | NR | NR |
-| D06 | 0P ruta directa P/G/T/S por falsadores; prosa digital focal favorable | NR | NR | NR |
-| D07 | IN evidencia de activos/refs, protección inline y rutas portables pendientes; PDF final NR | NR | NR | NR |
-| E01 | 0P P/G/T ruta textual STEM, preservación física favorable separada | NR | NR | NR |
-| E02 | 0P S nota materialmente corrompida | NR | NR | NR |
-| E03 | NR caso mixto como tal | NR | NR | NR |
-| E04 | 0P S orden invertido y nota corrupta | NR | NR | NR |
-| E05 | 0P P/G matemática inline, display visual G favorable | NR | NR | NR |
-| E06 | IN alcance reducido, 5P recortes G/T, detalle interno NE | NR | NR | NR |
-| E07 | NR multipágina | NR | NR | NR |
-| F01 | cifras crudas init por caso, sin bandas nuevas; P empeora | NR | NR | NR |
-| F02 | 5P cumplimiento techo por caso, cifras crudas y alcance de reloj arriba | NR | NR | NR |
-| F03 | 5P reservas muestreadas conformes, pico commit Job 1.633 GiB | NR | NR | NR |
-| F04 | 5P disco/workspace dentro de guardas muestreadas, no cota física | NR | NR | NR |
-| F05 | 5P 4/4 completos, 0 timeout/retry, 0 procesos propios finales | NR | NR | NR |
-| F06 | 5P ejecución observada offline en alcance de checks, no certificación universal | NR | NR | NR |
-| F07 | IN identidad y artefactos verificados, repetibilidad NR | NR | NR | NR |
-| F08 | IN contrato N/HTML favorable, selección jerárquica y protección pendientes | NR | NR | NR |
-| G01 | 2P P/T detección tipográfica parcial, no ancla completa de expresiones; G subscript incompleto | NR | NR | NR |
-| G02 | 0P P/G estructura STEM materialmente alterada; T nota HTML recupera dos scripts, caption/MD limitados | NR | NR | NR |
-| G03 | 5P G/T gráfico, 3 display y tabla recuperables con refs; S literal código sin tipo protegido IN | NR | NR | NR |
-| G04 | IN flags/resultado prueban eliminación de estructura detallada T, no traza integral de inferencia; texto tabular sigue en X, ahorro descriptivo no causal | NR | NR | NR |
-| G05 | IN favorable P/G/T prosa, captions y notas presentes en alcance cotejado; S nota falla sin atribución causal a exclusión | NR | NR | NR |
+| A01 | 4P P prosa focal guiones ASCII; G/T favorable, IN global; 0P S nota, frase principal exacta | 4P P prosa focal fiel, subrayado espurio; G/T cuerpo favorable IN integral; 0P S frases irreconocibles | NR | NR |
+| A02 | 5P P cuerpo cotejado; G/T prosa y notas presentes IN cobertura total; 0P S pérdida sustantiva nota | 5P P unidades cotejadas presentes; G/T prosa/notas presentes IN global; 0P S pérdida material de contenido | NR | NR |
+| A03 | 2P G suturas residuales; 5P T momentum/portfolios cotejados; P IN | IN P/G/T, suturas de cuerpo favorables sin adjudicación exhaustiva | NR | NR |
+| A04 | 5P P abstract/cuerpo; G/T cuerpo favorable IN global | 5P P abstract y dos párrafos conservados; G/T IN global | NR | NR |
+| A05 | 0P G símbolos omitidos; P barra/raíz C01; T HTML mejora focal, MD aplana; S alfa/menos exactos | 0P G Δ/η/índices omitidos; P barras sobreviven, raíz p; T scripts nota favorables | NR | NR |
+| A06 | 5P G transición cuerpo entre columnas; multipágina NR | 3P G continuación entre columnas recuperable, intercalado de notas/headers; multipágina NR | NR | NR |
+| B01 | 5P P/T orden macro; 2P G notas intercaladas; 1P S inversión | 5P P/T orden macro; 2P G notas/headers intercalados; 1P S inversión | NR | NR |
+| B02 | 2P P título/secciones mismo nivel, subtítulo genérico | 2P P título separado, fecha/working paper como títulos de sección | NR | NR |
+| B03 | IN P/G/T tipos y grupos; S texto genérico sin protección semántica | 2P G dos display clasificados image; T tabla tipada, S textos genéricos | NR | NR |
+| B04 | 5P G transición/separación de cuerpo en alcance cotejado | 3P G columnas recuperables, flujo interrumpido por notas/headers | NR | NR |
+| B05 | IN G marcadores/nota presentes, vínculos no exhaustivos; 0P S nota | IN G notas y marcadores presentes pero STEM nota 5 alterado; 0P S nota ilegible | NR | NR |
+| B06 | 5P G/T vínculos de caption/activo y recortes; fuente G adyacente | IN G caption/fuente adyacentes sin vínculo formal; 5P T caption/nota como hijos del contenedor | NR | NR |
+| C01 | 0P P/G N/X, T caption/MD; mejora parcial P/T N/HTML no compensa falsadores | 0P P raíz como p, sus plano, barra desplazada potencialmente recuperable; G símbolos perdidos; T nota scripts exactos focales | NR | NR |
+| C02 | 5P G tres recortes display recuperables; X sin decodificación, NE reconocimiento deliberadamente no exigido; S expresión literal exacta | 5P G recorte (3) cotejado, (2)/(4) visualmente recuperables con numeración separada; X texto degradado; 0P S alfa/valor alterados | NR | NR |
+| C03 | 5P T 360/360 valores en secuencia, no asociación; S −0.05 y 5% exactos; P intervalos exactos | 5P T 360/360 valores en secuencia, no exactitud de asociación integral; 0P S valor alterado | NR | NR |
+| C04 | NR tabla simple independiente | NR tabla simple independiente | NR | NR |
+| C05 | NE reconocimiento estructural EXCLUSION_INTENCIONAL_DEL_RECONOCIMIENTO; recorte completo G03 | NE reconocimiento estructural no objetivo; 360 valores texto plano y activo completo G03 | NR | NR |
+| C06 | 5P G gráfico/recorte recuperable y caption; no adjudicar datos internos | 0P G recorte gráfico parcial, faltan región derecha/leyenda, no desaparición de fuente original | NR | NR |
+| C07 | 5P S literal x=x+1 conservado (espacios originales); etiqueta/protección IN | 2P S caracteres del código presentes con orden invertido; preservación literal no acreditada | NR | NR |
+| C08 | IN G/T propiedad en N favorable, control DF01 específico NR; X requiere selección | IN T contenedor tabla favorable; G regiones de ecuación/imagen, control DF01 NR | NR | NR |
+| D01 | IN favorable hashes/página/regiones y refs; linaje integral no acreditado | IN hashes/página y cajas disponibles; G bbox incompleta para gráfico | NR | NR |
+| D02 | IN favorable bbox/recortes G/T cotejados, transformación integral NE | 2P G caja gráfica parcial, T tabla favorable; transformación integral NE | NR | NR |
+| D03 | 5P G/T cinco recortes idénticos y asociados; P/S activos específicos no emitidos | 5P T tabla recuperable; G ecuaciones visuales favorables; 0P G activo gráfico incompleto para uso directo | NR | NR |
+| D04 | IN favorable N grupos inline, tipos, refs, jerarquía; matemática parcial | IN N tipos, estilos y cajas; anclaje inline incompleto, tabla texto plano | NR | NR |
+| D05 | N=JSON oficial 4/4; MD conserva texto pero pierde script P/G/T, HTML lo conserva; IN integral | 5P N/JSON oficial equivalencia salvo image_path; MD conserva contenido focal y scripts T; IN integral | NR | NR |
+| D06 | 0P ruta directa P/G/T/S por falsadores; prosa digital focal favorable | 0P ruta directa P/G/S por falsadores; T prosa/nota favorable, selección pendiente | NR | NR |
+| D07 | IN evidencia de activos/refs, protección inline y rutas portables pendientes; PDF final NR | IN T activo/nota recuperables, G gráfico requiere corregir caja, P inline pendiente, PDF final NR | NR | NR |
+| E01 | 0P P/G/T ruta textual STEM, preservación física favorable separada | 0P P/G falsadores STEM y gráfico; T favorable focal | NR | NR |
+| E02 | 0P S nota materialmente corrompida | 0P S prosa y STEM no recuperados | NR | NR |
+| E03 | NR caso mixto como tal | NR mixto | NR | NR |
+| E04 | 0P S orden invertido y nota corrupta | 0P S orientación no resuelta y texto degradado | NR | NR |
+| E05 | 0P P/G matemática inline, display visual G favorable | 0P P/G inline; display visual G favorable | NR | NR |
+| E06 | IN alcance reducido, 5P recortes G/T, detalle interno NE | IN T tabla/valores favorables; 0P G gráfico incompleto | NR | NR |
+| E07 | NR multipágina | NR multipágina | NR | NR |
+| F01 | cifras crudas init por caso, sin bandas nuevas; P empeora | cifras crudas por caso; constructor 0 s a resolución de reloj, carga diferida no separable | NR | NR |
+| F02 | 5P cumplimiento techo por caso, cifras crudas y alcance de reloj arriba | 5P techo temporal cumplido; cifras crudas §17.15 | NR | NR |
+| F03 | 5P reservas muestreadas conformes, pico commit Job 1.633 GiB | 5P reservas muestreadas conformes; pico Job 1.175 GiB | NR | NR |
+| F04 | 5P disco/workspace dentro de guardas muestreadas, no cota física | 5P disco/workspace conforme por muestreo | NR | NR |
+| F05 | 5P 4/4 completos, 0 timeout/retry, 0 procesos propios finales | 5P 4/4 completos, sin timeout/retry, 0 procesos finales | NR | NR |
+| F06 | 5P ejecución observada offline en alcance de checks, no certificación universal | 5P offline en alcance 11 checks, no certificación universal | NR | NR |
+| F07 | IN identidad y artefactos verificados, repetibilidad NR | IN 45/45 artefactos, 4 PDF, seis pins y 13 modelos reportados; repetibilidad NR | NR | NR |
+| F08 | IN contrato N/HTML favorable, selección jerárquica y protección pendientes | IN contrato N favorable T, faltan anclajes/recorte G y protección inline | NR | NR |
+| G01 | 2P P/T detección tipográfica parcial, no ancla completa de expresiones; G subscript incompleto | 2P P estilos parciales y barra desplazada, sin límites completos de fórmula; G pérdidas | NR | NR |
+| G02 | 0P P/G estructura STEM materialmente alterada; T nota HTML recupera dos scripts, caption/MD limitados | 0P P raíz sustituida y G símbolos perdidos; T nota R²/l₂ correctos en N/MD | NR | NR |
+| G03 | 5P G/T gráfico, 3 display y tabla recuperables con refs; S literal código sin tipo protegido IN | 5P T tabla visual y ancla; G display visual focal favorable, 0P gráfico recortado | NR | NR |
+| G04 | IN flags/resultado prueban eliminación de estructura detallada T, no traza integral de inferencia; texto tabular sigue en X, ahorro descriptivo no causal | IN favorable ruta TXT sin sesiones de modelos observadas en logs, S sí OCR/layout; sin traza exhaustiva ni atribución causal | NR | NR |
+| G05 | IN favorable P/G/T prosa, captions y notas presentes en alcance cotejado; S nota falla sin atribución causal a exclusión | IN P/G/T prosa y captions/notas presentes en alcance cotejado; S 0P prosa ilegible, no atribuir causalidad a exclusión | NR | NR |
 
 Disposición: E4 reducido FAIL_OBSERVED en ruta directa por falsadores STEM persistentes P/G/T y OCR S; no descartar motor ni negar mejora parcial. Conservar N/HTML como vistas útiles, Markdown no suficiente para scripts y separación. No volver a ejecutar E4 ni activar CodeFormulaV2 sin hipótesis y permiso nuevos. Siguiente perfil E3 Flash, preparar instrumento con contrato R1 y recursos existentes antes de autorización. R4.5 E4_REDUCED_REVIEWED_WITH_LIMITATIONS / E3_FLASH_PREPARATION_PENDING, 4/16; R5 NOT_RUN, Gate6 suspendido, doc_06 diferido. Sin nuevos ensayos por Staff, descargas, instalación, eliminación o código productivo.
 
@@ -3341,3 +3341,25 @@ Owner observa que una barra superior representada como macrón separado ante la 
 T conserva contenedor tabla, grupo interno y recorte exacto, anclas y prosa circundante: ventaja positiva de representación N, no pérdida de contexto por omitir reconocimiento estructural. No equiparar grupo interno a texto traducible ni su existencia a passthrough productivo ya implementado. G03 favorable permanece; G04 evidencia parcial, no afirmar exclusión de toda lectura interna. Markdown completo no es entrada selectiva autorizada. No cambiar escala/criterios tras resultados ni diseñar adaptador en R4.5. Owner aprueba avanzar a MinerU Flash.
 
 Auxiliar externo pprof_r45_e3_flash_v1.py, 23928 B, SHA-256 12bbee7c614ec6ce48951515383dba7956b9c929dc0b9f1b851ae82fa363b151. Derivado del supervisor E4 §17.12 que completó cuatro casos, mismo límite de 870 s preventivos/900 s por caso, RAM 6 GiB+128 MiB, disco 10 GiB+128 MiB, commit headroom 512 MiB, workspace incremental 1 GiB (margen 128 MiB), preflight 270 s; Job Windows y red por muestreo, sin cuota rígida. E3 4.2.0 ref 57fd9d073d0b14e3b15d6d203089fc96191ca149, API MinerUParser(tier=flash,parse_mode=txt para P/G/T y ocr para S,image_analysis=True), conservar configuración R1 source=local/ONNX CPU/llm-aided false, configuración aislada nueva por caso, hilos solicitados 6/1 ORT. No invocar VLM Standard deliberadamente, no afirmar exclusión tabular integral. Verificar antes de parse los cuatro PDF originales, 13 payloads ONNX del manifiesto R1 (858205259 B), seis pins principales del worker R1 (mineru, mineru-llama-cpp, mineru-vl-utils, docvortex, onnxruntime-directml, huggingface-hub); inventario completo observado, no igualdad de lock completo. Rutas esperadas bajo raíz migrada pprof_e3_probe_resume/venv y pprof_e3_models_resume/models/MinerU-4_models_onnx; si no coinciden detener, no buscar/descargar sustitutos. Preservar pesos VLM existentes sin rehash de los no requeridos. Captura N ParseResult.to_json, bundle oficial save(FileBasedDataWriter) (MD/middle_json/structured_content/assets), config y tiempos parse incluyendo lazy init, guardas y artefactos, sin reparación. Código upstream exacto parser/base.py, writer.py y config.py cotejado. Sintaxis/--help, 4/4 PDF pins contra ZIP R1, 13/13 pins transcritos del resumen histórico, rechazo de archivo alterado sintético comprobados en contenedor; integración real SDK/Windows pendiente. Sólo lanzamiento local con permiso y red desconectada; salida pprof_r45_e3_flash_v1/r45_e3_flash_summary.json y P/G/T/S, preservar parciales, no retry. E4 4/4 completados con limitaciones, E3 Flash 0/4, global 4/16; E3 Basic/E1 pendientes, doc_06 diferido, R5 NOT_RUN, PPPR suspendido. Sin nuevos ensayos Staff, instalación, descarga, eliminación, cambio productivo ni merge.
+
+### 17.15. R4.5 — E3 Flash: ejecución, cotejo y adjudicación (2026-11-30 ART)
+
+Reconciliación de evaluación Staff comunicada al owner en intervención anterior, no publicada entonces (HEAD seguía 6f4ecac). Owner expresa conformidad con análisis y solicita continuar a Basic. Owner aporta pprof_r45_e3_flash_v1.rar 618352 B SHA-256 73e69da2b9f883154eca04c275cef201568a19e53258320a7db7a082bc6caf9c; agregado 47704 B SHA-256 e6653d472f3ae1957a3f5542620529188b158d88643c638bf0e17ce8ac6aee12. Staff reabre RAR5 (77 entradas incluidos directorios), recoteja 45/45 artefactos por tamaño/SHA, 4/4 logs, 4/4 case_summary y worker_result iguales al agregado. Evaluación previa: N y JSON oficial iguales salvo materialización image_path; cuatro PDF originales del ZIP R1 rehasheados contra entradas 4/4 conformes, inspección visual de originales y cinco recortes JPEG. SHA auxiliar local coincide §17.14. Configuración flash/txt P/G/T, flash/ocr S, image_analysis true, source local ONNX CPU, llm-aided false, seis hilos solicitados. 13 payloads ONNX (858205259 B) y seis pins principales verificados por instrumento, inventario observado, no rehash independiente del host ni igualdad de lock histórico. Cuatro COMPLETE, returncode 0, cero procesos propios activos al retorno y cierre, sin errores de agregado; aviso de cierre PdfBitmap en G sin fallo observado, conservar log. 11 checks offline sin enlaces físicos activos/desconocidos ni rutas default activas/desconocidas reportados, residuales desconectadas. No captura paquetes ni cuota dura. Adjudicación abierta focal, no ciega ni certificación independiente.
+
+| Caso | R1 Standard supervisado s | Flash supervisado s | R1 parse s | Flash parse s |
+| --- | ---: | ---: | ---: | ---: |
+| P | 32.407 | 20.765 | 24.518 | 10.906 |
+| G | 74.687 | 9.938 | 67.090 | 4.391 |
+| T | 293.234 | 9.468 | 286.452 | 3.969 |
+| S | 26.187 | 14.609 | 19.435 | 9.016 |
+| Total | 426.515 | 54.780 | 397.495 | 28.282 |
+
+Agregado 62.140 s, preflight 7.328 s; suma supervisada −87.16%, parse incluyendo lazy init −92.88%; T 30.97 veces en supervisado. Docling reducido 145.814 s supervisados, Flash 54.780 s, no equivalencia funcional. Pico commit Job 1.175 GiB (S), RAM libre mínima 14.810 GiB, disco mínimo 20.540 GiB, workspace máximo muestreado 815321 B; guardas conformes por muestreo. No atribuir ahorro a una bandera aislada, ni extrapolar a producto. Logs TXT P/G/T sin sesiones ONNX registradas, S evidencia sesiones CPU OCR-det/rec/layout y cuatro regiones OCR; no inferir ausencia universal de toda inferencia de falta de log.
+
+**E3F-OBS-01 P:** 13 bloques, título/subtítulo separados, fecha y working paper como paragraph_title, abstract y párrafos de cuerpo presentes. Primera relación κ K¯sus = L¯ con 2 superscript y sus plano, estilo underline espurio abarca parte de prosa; barras sobreviven como sufijo, posible convención recuperable según §17.14, no acreditar reversibilidad general. Standard primera relación LaTeX con barras e índice pero κ fuera del span; Flash pierde ese índice. Raíz sigue p, última barra separada; no atribuir barra superviviente a pérdida material. C01/G02 falsador raíz. Prosa, signos de intervalos cotejados focalmente favorables. **E3F-OBS-02 G:** 21 bloques, gráfico image con bbox normalizada [0.25,0.077,0.491,0.283], recorte 400×456 sólo fracción izquierda del gráfico original (hasta 2009 visible aprox.; faltan región derecha, eje y leyenda), caption y fuente separados como texto; original físico íntegro disponible pero caja/activo insuficientes para passthrough directo. No afirmar pérdida irreversible del PDF. Tres ecuaciones display como dos image y una equation, JPEG de (2)/(4) recuperables visualmente con número en texto separado, (3) con número dentro; texto interno de dos image en details degradado, no usar como fórmula. Δ y η omitidos en prosa, ECM índice sin menos, nota 5 desigualdad y variables degradadas. Continuación de columnas presente pero notas/header y página intercalados. **E3F-OBS-03 T:** contenedor table con caption/body/footnote hijos, JPEG 1300×1171 tabla completa cotejada visualmente, texto plano alineado con 360/360 decimales en secuencia exacta contra capa física (no acreditar asociación integral); sin HTML tabular detallado. MD representa cuerpo de tabla en cerca de código, no confundir con bloque de código del autor; N conserva propiedad de tabla, prosa posterior separada. Nota R superscript 2 y l subscript 2, 3 × 2, sin redundancia R s de Standard: mejora focal frente R1 y MD Docling reducido. Caption R2 plano. No traducir MD completo ni asumir que omitir table descarta nota traducible. **E3F-OBS-04 S:** cuatro bloques, orden invertido, nota y frase principal irreconocibles; x=x+1 como 1+x=x, alfa/valor como 000- = p. Frente Standard ambas frases antes literales y matemática degradada; Flash regresa prosa materialmente. No usar Flash OCR directo ni extrapolar doc_06.
+
+Matriz única §17.13.1 revisión 2 incorpora E3 Flash en 47 propiedades, E4 intacto, E3 Basic/E1 NR. C01/C06/E02/E04/G02 falsadores, G03 ventaja tabla pero gráfico incompleto. FAIL_OBSERVED directo, no descartar ruta digital como componente sin deliberación final. Sin repetir Flash ni corregir salidas.
+
+### 17.16. R4.5 — Preparación E3 Basic (2026-11-30 ART)
+
+Owner conforme con evaluación Flash y solicita siguiente perfil. Auxiliar externo pprof_r45_e3_basic_v1.py, 23947 B, SHA-256 4580e1227f52208df55d6ca2f2c2980cf293eceafca2e4c682a9c621aa4854d6, derivado byte a byte del auxiliar Flash §17.14 verificado por SHA y comparación textual. Siete líneas modificadas: identificación/paths/salida nuevos, tier=basic, effort=medium validado y registrado. API exacta mineru/parser/tier.py ref 57fd9d073d0b14e3b15d6d203089fc96191ca149 confirma basic→medium. §17.9 MFR habilitada por medium en txt/ocr; no presupone calidad ni detección inline universal. Mantener image_analysis=True, CPU ONNX 6/1 solicitados, source local, llm-aided deshabilitado, P/G/T txt y S ocr, seis pins, trece payloads ONNX, contrato N/X y supervisor/guardas idénticos a Flash. Basic reconoce internamente tablas: no simular exclusión inexistente. Hipótesis discriminantes: mejora matemática P/G, región gráfica completa G, preservación de tabla/nota T y OCR S, coste incremental frente Flash y Standard. No nuevas descargas/instalaciones/normalizaciones ni cambio de configuración después de ensayo. Compilación AST y --help, igualdad de pins/entradas/baseline con Flash, hashes/tamaños de cuatro PDF contra ZIP R1 y rechazo sintético de archivo alterado: PASS contenedor. Windows/SDK Basic no ejecutados por Staff, VLM no previsto por tier, guardas muestreadas no cuotas rígidas. Ejecución por owner con --approve-inference --offline-confirmed, nuevo directorio pprof_r45_e3_basic_v1/r45_e3_basic_summary.json, preservar parciales sin retry. R4.5 8/16 completados, Basic 0/4, E1 pendiente, doc_06 diferido, R5 NOT_RUN, PPPR Gate6 suspendido. No código productivo, descargas, instalaciones, eliminación ni merge.
