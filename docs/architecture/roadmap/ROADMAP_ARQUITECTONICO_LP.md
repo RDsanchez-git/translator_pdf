@@ -8,7 +8,7 @@
 
 La finalidad es el producto local EN→ES PDF→PDF descrito en PROJECT_SCOPE: fidelidad científica y utilidad antes que complejidad o velocidad. Reutilizar capacidades existentes y tecnologías especializadas, simplificar lo innecesario y exigir evidencia de toda garantía relevante. No introducir una nueva ruta paralela ni asumir que conservar la arquitectura histórica es un objetivo.
 
-Las fases numeradas 16, 17, 17-BIS y 18 constituyen antecedentes históricos; las fases 19–21 de v3.0 dejan de ser planificación operativa. Su retirada como roadmap no deroga por sí sola las obligaciones normativas compatibles con la ruta existente. La disposición de referencias y la retirada física coordinada se rigen por la [guía de arquitectura](../README.md). El historial permanece recuperable en Git. No se reescriben expedientes FROZEN.
+Las fases numeradas 16, 17, 17-BIS y 18 constituyen antecedentes históricos; sus cuatro carpetas se retiran íntegramente en PR98 y las fases 19–21 de v3.0 dejan de ser planificación operativa. La retirada física no deroga por sí sola obligaciones normativas compatibles con la ruta existente. La [guía de arquitectura](../README.md) fija el checkpoint histórico y las referencias necesarias para consultarlas en Git. No se reescriben expedientes FROZEN.
 
 ## 2. Punto de partida
 
@@ -24,14 +24,14 @@ Las fases numeradas 16, 17, 17-BIS y 18 constituyen antecedentes históricos; la
 | --- | --- |
 | 1 | Integración PR97 completada. |
 | 2 | Cierre PR95 sin merge completado. |
-| 3 | Retirar la planificación histórica como dirección vigente; retirar el contrato transicional de enforcement y su test documental, no los controles reales. |
+| 3 | Retirar físicamente las cuatro carpetas de fases numeradas y el test del contrato transicional; preservar sus referencias en Git y los controles reales. |
 | 4 | Suceder PROJECT_SCOPE, roadmap y guía de arquitectura en el PR de transición. |
 | 5 | Delimitar las normas históricas aplicables por sujeto, referencias directas y dependencias necesarias; no activar obligaciones antiguas por analogía. Inventario focal en la guía, no sucesión normativa completa. |
 | 6 | R5.0: auditoría forense de transición, con autorización separada. |
-| 7 | Sucesión normativa y limpieza física coordinada tras la auditoría y comprobación de consumidores; conservar evidencia histórica en Git. |
+| 7 | Reconciliar y suceder formalmente las obligaciones necesarias tras la auditoría, sin mantener las carpetas antiguas en el árbol activo. Resolver cualquier dependencia residual demostrada. |
 | 8 | Desarrollo R5.1–R5.5, por autorización y evidencia. |
 
-Los pasos 3–5 se preparan en este incremento. La eliminación física general y la sucesión de contratos no están completadas; no se presupone la ausencia de consumidores de documentos históricos. El PR no inicia R5.
+Los pasos 3–5 se materializan en PR98, pendiente de revisión e integración. La retirada física de los 171 archivos históricos no implica sucesión normativa completa; el inventario de consumidores es focal y la verificación técnica del nuevo HEAD debe comprobarse. El PR no inicia R5.
 
 ## 4. R5 — Producto local
 
