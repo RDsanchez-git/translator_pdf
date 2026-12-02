@@ -1,6 +1,7 @@
 # Project Scope & Definition
 
-**Versión:** 2.0.0 | **Estado:** PROPOSED (sucesión de alcance, pendiente de aprobación del PR de transición)
+**Versión:** 2.0.0 | **Estado:** APPROVED
+**Aprobación:** Owner, 2026-12-02 ART, por comunicación expresa en la deliberación de transición y autorización de integración de PR98.
 **Antecedente:** PROJECT_SCOPE.md en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f`.
 **Principios:** [ENGINEERING_PRINCIPLES.md](ENGINEERING_PRINCIPLES.md).
 

@@ -1,7 +1,8 @@
 # ROADMAP ARQUITECTÓNICO Y VISIÓN A LARGO PLAZO: TRADUCTOR PDF
 
-**Versión:** 4.0.0 | **Estado:** PROPOSED — transición R4.5 → R5
-**Sucesión propuesta:** v3.0 en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f`.
+**Versión:** 4.0.0 | **Estado:** APPROVED — transición R4.5 → R5
+**Aprobación:** Owner, 2026-12-02 ART, por ratificación expresa del roadmap y autorización de integración de PR98, tras dictamen favorable del Board.
+**Sucede a:** v3.0 en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f`.
 **Autoridad:** [PROJECT_SCOPE](../PROJECT_SCOPE.md), [ENGINEERING_PRINCIPLES](../ENGINEERING_PRINCIPLES.md) y [metodología oficial](../1_METHODOLOGY_FOR_ORDERED_PIPELINE_CHANGES.md).
 
 ## 1. Dirección
@@ -31,7 +32,7 @@ Las fases numeradas 16, 17, 17-BIS y 18 constituyen antecedentes históricos; su
 | 7 | Reconciliar y suceder formalmente las obligaciones necesarias tras la auditoría, sin mantener las carpetas antiguas en el árbol activo. Resolver cualquier dependencia residual demostrada. |
 | 8 | Desarrollo R5.1–R5.5, por autorización y evidencia. |
 
-Los pasos 3–5 se materializan en PR98, pendiente de revisión e integración. La retirada física de los 171 archivos históricos no implica sucesión normativa completa; el inventario de consumidores es focal y la verificación técnica del nuevo HEAD debe comprobarse. El PR no inicia R5.
+Los pasos 3–5 se materializan en PR98, con revisión favorable y autorización expresa de integración del owner. La retirada física de los 171 archivos históricos no implica sucesión normativa completa; el inventario de consumidores es focal. CI técnico tras la retirada completa pasó en el commit 2b11af86899daa867b04de8582be2acb659e2377 (run 46982437572); la evidencia del commit de aprobación se registra en PR98. El PR no inicia R5.
 
 ## 4. R5 — Producto local
 

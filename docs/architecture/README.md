@@ -1,12 +1,13 @@
 # Guía de Documentación de Arquitectura
 
-**Versión:** 2.0.0 | **Estado:** PROPOSED | **Alcance:** `docs/architecture/`
-**Sucesión propuesta:** v1.0.0 FROZEN en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f` (se preserva en Git).
+**Versión:** 2.0.0 | **Estado:** FROZEN | **Alcance:** `docs/architecture/`
+**Aprobación y congelamiento:** Owner, 2026-12-02 ART, por comunicación expresa en la deliberación de transición y autorización de integración de PR98.
+**Sucede a:** v1.0.0 FROZEN en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f` (se preserva en Git).
 **Metodología canónica:** [1_METHODOLOGY_FOR_ORDERED_PIPELINE_CHANGES.md](1_METHODOLOGY_FOR_ORDERED_PIPELINE_CHANGES.md), v1.3.0 FROZEN.
 
 ## 1. Propósito y autoridad
 
-Esta guía organiza la documentación conforme al alcance personal EN→ES PDF→PDF y la transición R4.5 → R5. No crea una metodología alternativa ni deroga normas por ubicación. La dirección vigente tras aprobar la sucesión será [PROJECT_SCOPE](PROJECT_SCOPE.md) y [ROADMAP_ARQUITECTONICO_LP](roadmap/ROADMAP_ARQUITECTONICO_LP.md), subordinados a [ENGINEERING_PRINCIPLES](ENGINEERING_PRINCIPLES.md). La metodología FROZEN permanece intacta.
+Esta guía organiza la documentación conforme al alcance personal EN→ES PDF→PDF y la transición R4.5 → R5. No crea una metodología alternativa ni deroga normas por ubicación. La dirección aprobada es [PROJECT_SCOPE](PROJECT_SCOPE.md) y [ROADMAP_ARQUITECTONICO_LP](roadmap/ROADMAP_ARQUITECTONICO_LP.md), subordinados a [ENGINEERING_PRINCIPLES](ENGINEERING_PRINCIPLES.md). La metodología FROZEN permanece intacta.
 
 ## 2. Espacio de trabajo y disposición
 
@@ -36,7 +37,7 @@ No se conserva autoridad por antigüedad, ni se elimina una garantía porque con
 
 Las referencias de influencia o contraste no equivalen a dependencias de autoridad. Hay una discrepancia de versión pendiente de reconciliar: el archivo F18-03 declara 1.1.0, mientras F18-04/05 citan 1.2.0. No se corrige por inferencia ni se declara vigente una versión ausente. Los documentos históricos se consultan en el commit fijado arriba; no son planificación vigente ni instrucciones nuevas. R5.0 debe auditar contratos y evidencia, y R5.1 suceder formalmente las obligaciones necesarias. La retirada física no equivale a sucesión normativa ni a resolución de hallazgos. El inventario de consumidores ejecutables es focal, no exhaustivo: no se presume ausencia de dependencias; cualquier fallo demostrado se resolverá específicamente sin debilitar los controles.
 
-El contrato transicional `phase-17-bis/plans/FASE_6_ENFORCEMENT_CONTRACT.md` y `tests/unit/test_enforcement_contract.py` se retiran coordinadamente en este incremento: el test verifica declaraciones del Markdown, no el comportamiento funcional ni el estado server-side. Sin sustituto artificial. CI técnico incorpora pipeline-professionalization a sus destinos de PR, sin alterar sus controles. La ejecución 46979652917 del commit f105946736413c5cbfe03f34cae1e8affd9ec951 terminó con los tres jobs técnicos SUCCESS antes de retirar los otros 170 archivos; no acredita el nuevo HEAD. No se modifican branch protection, reglas de merge, corpus, tests funcionales ni semántica de resultados CV. Las referencias históricas al contrato se interpretan contra la baseline fijada; no se habilita bypass. Issue #34 y limitaciones CV conservan su disposición.
+El contrato transicional `phase-17-bis/plans/FASE_6_ENFORCEMENT_CONTRACT.md` y `tests/unit/test_enforcement_contract.py` se retiran coordinadamente en este incremento: el test verifica declaraciones del Markdown, no el comportamiento funcional ni el estado server-side. Sin sustituto artificial. CI técnico incorpora pipeline-professionalization a sus destinos de PR, sin alterar sus controles. La ejecución 46979652917 del commit f105946736413c5cbfe03f34cae1e8affd9ec951 y la ejecución 46982437572 del commit 2b11af86899daa867b04de8582be2acb659e2377 terminaron con los tres jobs técnicos SUCCESS, esta última tras la retirada completa. La verificación del commit de aprobación se registra en PR98; CI técnico no acredita conformidad científica ni aceptación del producto. No se modifican branch protection, reglas de merge, corpus, tests funcionales ni semántica de resultados CV. Las referencias históricas al contrato se interpretan contra la baseline fijada; no se habilita bypass. Issue #34 y limitaciones CV conservan su disposición.
 
 ## 4. Jerarquía y estructura
 
