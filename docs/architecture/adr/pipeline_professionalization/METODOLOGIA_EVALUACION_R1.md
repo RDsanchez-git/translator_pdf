@@ -1,5 +1,7 @@
 # Metodología de evaluación R1 — extracción documental
 
+**Vigencia de cierre (2026-12-02 ART):** R1 cerrada con limitaciones (§§13 y 15.59 del informe); R4.5 cerrada con limitaciones y prioridad tecnológica condicionada ratificada (§17.43). Se conserva la metodología v1.1/rúbrica v1.0 para R1 y su extensión prospectiva §7 v1.2/rúbrica extendida v1.1 (47 propiedades) para R4.5. Las matrices únicas del informe (§13 rev29 y §17.13.1 rev4) y las adjudicaciones históricas no se modifican ni recalifican. Los estados pendientes y disposiciones prospectivas anteriores reflejan su momento histórico; no se reabre experimentación ni se acredita adopción productiva. R5 NOT_RUN y condicionado a autorización separada. Esta nota de cierre no altera reglas, anclajes, corpus, criterios ni versiones de la metodología.
+
 **Versión 1.1 · adoptada por el Staff conforme al mandato del owner de 2026-11-27; revisión del Board/aceptación de integración pendientes.** Aplicable a la siguiente comparación desde E2; la aplicación a E0/E1 es retrospectiva. Complementa [el informe de investigación](./INFORME_INVESTIGACION_Y_HOJA_DE_RUTA.md) §§8–9, 12.12–13 y 12.20. No es ADR de arquitectura, cambio de normas FROZEN, ni permiso de ejecución. La única matriz viva es [Matriz comparativa R1](./INFORME_INVESTIGACION_Y_HOJA_DE_RUTA.md#13-matriz-comparativa-r1).
 
 ## 1. Alcance y método práctico

@@ -2,16 +2,21 @@
 
 | Metadato | Valor |
 | --- | --- |
-| Versión | 0.1.0 |
-| Fecha de corte | 2026-11-26 |
-| Naturaleza | Informe consolidado de investigación predecisional; propuesta de hoja de ruta |
-| Estado | DRAFT — pendiente de revisión y autorización experimental del owner |
+| Versión | 1.0.0 |
+| Fecha de cierre experimental | 2026-12-02 (ART) |
+| Naturaleza | Informe consolidado de investigación tecnológica y decisión preproductiva |
+| Estado | CLOSED_WITH_LIMITATIONS — R0–R4.5 |
+| Alcance experimental | R0–R4.5 |
+| Adopción productiva | PRODUCT_ADOPTION_NOT_ACCREDITED |
+| R5 | NOT_RUN — autorización separada pendiente |
 | Baseline de contraste | `main@3aee1bc0a4c1d17f4c668b46fa28745436bd0648` |
 | Alcance | Traductor científico PDF→PDF, EN→ES, uso personal, un host, ejecución local |
 | Autoridad | No es ADR Maestro, NADR, Execution Plan, Exit Review ni certificación; no autoriza implementación |
 | Ubicación | `docs/architecture/adr/pipeline_professionalization/` |
 
 ## Resumen ejecutivo
+
+**Vigencia de cierre (2026-12-02 ART; §17.43):** R0–R4.5 cerradas con limitaciones. Staff, Board y owner ratificaron la dirección B+C y la prioridad condicionada de MinerU 4.2.0 Basic/medium, CPU ONNX local, perfiles `txt` (capa digital fiable) y `ocr` (capa degradada), e Index-Translate 9B Q8_0 con llama.cpp b12024. MiniCPM selectivo, Docling reducido e Hy-MT2 se conservan como alternativas según las disposiciones de cierre; sin ensemble ni fallback automático. Las condiciones no compensatorias de adopción y no adopción, falsadores y límites de generalización de §§17.30–31 y 17.42–43 permanecen vigentes. No se acredita conformidad productiva ni PDF→PDF, ni se autoriza R5. PPPR Gate6 continúa suspendido; la selección tecnológica no resuelve sus hallazgos pendientes. El owner ratificó una transición arquitectónica R4.5→R5 antes de desarrollar, con documentación de implementación separada y auditoría de capacidades y contratos existentes. Este informe conserva las propuestas iniciales, la evidencia, las matrices y decisiones sucesivas como historia de investigación; las notas anteriores de vigencia y estados pendientes deben interpretarse según su fecha y las disposiciones posteriores, en particular §17.43. La cabecera original (v0.1.0, corte 2026-11-26, DRAFT predecisional) queda como antecedente histórico, no estado operativo.
 
 **Actualización de vigencia (29/11/2026):** R0–R2 cerradas con limitaciones; R3 reformulada y ratificada por el owner (§8 y §15), preparación material pendiente. Se preserva el resumen original como antecedente predecisional; no se ha seleccionado tecnología definitiva ni acreditado producto.
 
@@ -299,6 +304,8 @@ Evitar estados paralelos que contradigan la FSM real: mapear la vista API a esta
 Empaquetado hipotético: instalador/lanzador Windows con ejecutable ligero, runtime, directorio de modelos y recursos, workspace separado y licencias. No incrustar gigabytes en un único .exe por principio. Definir forma de empaquetado sólo cuando el núcleo PDF→PDF funcione. El usuario abre la herramienta, elige PDF, traduce y obtiene salida legible y diagnóstico claro; la complejidad de los motores queda encapsulada.
 
 ## 8. Hoja de ruta experimental propuesta
+
+**Vigencia de cierre y transición (2026-12-02 ART):** R0–R4.5 CLOSED_WITH_LIMITATIONS conforme §17.43. No repetir la selección ni iniciar R5 por inferencia. Por decisión expresa del owner y Board, R5 se abordará en documentación propia de desarrollo, después de resolver la transición arquitectónica, conforme a la metodología oficial y a ENGINEERING_PRINCIPLES. La subdivisión preliminar acordada comprende R5.0 auditoría de transición, R5.1 fundación arquitectónica y normativa, R5.2 integración y refinamiento, R5.3 validación integral PDF→PDF, R5.4 API/CLI sobre una única frontera y R5.5 ejecutable/empaquetado local. Es una orientación, no Execution Plan aprobado ni autorización de inicio. R5 NOT_RUN; las definiciones de §8 se conservan como antecedentes y alcance general.
 
 **Nota de vigencia (29/11/2026):** R0–R2 se cerraron con limitaciones (§§12.67, 12.96, 13–14); sus propuestas iniciales se conservan como antecedentes y no implican ranking ni selección. La definición R3 de esta sección y §15 prevalece prospectivamente sobre la composición originalmente prevista. R4 conserva la decisión conjunta.
 
