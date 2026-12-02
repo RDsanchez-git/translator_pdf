@@ -1,126 +1,53 @@
 # ROADMAP ARQUITECTÓNICO Y VISIÓN A LARGO PLAZO: TRADUCTOR PDF
-**Versión:** 3.0
-**Estado:** Post Fase 16 (Estabilización del Core)
 
-> **PREÁMBULO ARQUITECTÓNICO**
-> Este roadmap describe la evolución de una herramienta local de alto rendimiento. La incorporación de infraestructura distribuida (Redis, Message Brokers, Kubernetes, microservicios) se considera explícitamente fuera del alcance de esta visión y sólo deberá evaluarse si los requisitos funcionales del proyecto cambian hacia un escenario multiusuario o de procesamiento distribuido.
+**Versión:** 4.0.0 | **Estado:** PROPOSED — transición R4.5 → R5
+**Sucesión propuesta:** v3.0 en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f`.
+**Autoridad:** [PROJECT_SCOPE](../PROJECT_SCOPE.md), [ENGINEERING_PRINCIPLES](../ENGINEERING_PRINCIPLES.md) y [metodología oficial](../1_METHODOLOGY_FOR_ORDERED_PIPELINE_CHANGES.md).
 
----
+## 1. Dirección
 
-## I. PRINCIPIOS ARQUITECTÓNICOS
+La finalidad es el producto local EN→ES PDF→PDF descrito en PROJECT_SCOPE: fidelidad científica y utilidad antes que complejidad o velocidad. Reutilizar capacidades existentes y tecnologías especializadas, simplificar lo innecesario y exigir evidencia de toda garantía relevante. No introducir una nueva ruta paralela ni asumir que conservar la arquitectura histórica es un objetivo.
 
-Este documento y toda decisión técnica futura se rigen estrictamente por los siguientes principios de ingeniería.
+Las fases numeradas 16, 17, 17-BIS y 18 constituyen antecedentes históricos; las fases 19–21 de v3.0 dejan de ser planificación operativa. Su retirada como roadmap no deroga por sí sola las obligaciones normativas compatibles con la ruta existente. La disposición de referencias y la retirada física coordinada se rigen por la [guía de arquitectura](../README.md). El historial permanece recuperable en Git. No se reescriben expedientes FROZEN.
 
-1. **Domain-Driven Design (DDD) & Hexagonal Architecture:** El dominio es sagrado y agnóstico a la tecnología. Toda interacción con el exterior se realiza exclusivamente mediante *Ports & Adapters*.
-2. **Inmutabilidad Estricta (Immutable DTOs):** Las estructuras de datos en tránsito están congeladas (`frozen=True`). No existe mutación *in-place*.
-3. **FinOps First:** Ninguna petición de red se ejecuta sin un presupuesto pre-calculado. El costo es una métrica de primer orden.
-4. **Fail-Fast & Tolerancia a Fallos Parciales:** Las invariantes lógicas abortan de inmediato. Los errores de infraestructura o formato aíslan el bloque afectado, permitiendo que el resto del documento se ensamble.
-5. **Idempotencia & Determinismo:** Ante la misma entrada y el mismo estado, el pipeline debe producir exactamente el mismo resultado criptográfico (SHA-256).
-6. **Golden Corpus Driven Development:** La calidad de la traducción se demuestra algorítmicamente contra una línea de base científica inmutable.
-7. **Benchmark Before Optimization:** Ningún componente estructural se reemplaza sin evidencia estadística empírica.
-8. **Optimize Before Distribution:** Los cuellos de botella se resuelven exprimiendo la eficiencia del hardware local (I/O, memoria, asincronía) antes de considerar sistemas distribuidos.
+## 2. Punto de partida
 
----
+- PR66 integrado en main (`3aee1bc0a4c1d17f4c668b46fa28745436bd0648`): PPPR G1–G5, garantías técnicas delimitadas; sin acreditación científica integral.
+- PPPR Gate 6 suspendido; PR95 cerrado sin merge, preservado en `00b27caa6b3d35a3a42808298646efe93bcc2b93`. DF01, DF02, issue #34 y demás limitaciones no se dan por resueltos. No reapertura ni integración masiva de la rama.
+- R0–R4.5 cerradas con limitaciones; PR97 integrado en `54a6a1f7bf2acc97bb5e8e95ce6b872dd7df7e9f` sobre `pipeline-professionalization`. [Informe de investigación y hoja de ruta](../adr/pipeline_professionalization/INFORME_INVESTIGACION_Y_HOJA_DE_RUTA.md) y metodologías R1/R2 preservados; no repetir caracterización ni alterar matrices.
+- Dirección B con simplificación sustantiva C. Prioridad condicionada: MinerU 4.2.0 Basic/medium, CPU ONNX local, image_analysis=true, llm_aided=false, perfiles explícitos txt para capa fiable y ocr para capa degradada; Index-Translate 9B Q8_0, llama.cpp b12024. E1 MiniCPM selectivo y T1 Hy-MT2 alternativas condicionadas en sus ámbitos, sin promoción automática. No se acredita detector de modalidad, ruta OCR general, integración ni composición propia PDF→PDF. El informe §§16.11, 17.31, 17.42–43 conserva condiciones y falsadores no compensatorios, no adopción y limitaciones; no sustituirlos por este resumen.
+- PRODUCT_DISPATCH BLOCKED; PRODUCT_READINESS NOT_CERTIFIED; SCIENTIFIC_AUTHORITY NOT_ACCREDITED; SCIENTIFIC_APPROVAL ABSENT; PERSONAL_ACCEPTANCE NOT_EVALUATED. R5 NOT_RUN.
 
-## II. EL EJE CONCEPTUAL
+## 3. Transición previa al desarrollo
 
-La evolución del sistema se divide en dos etapas ortogonales que separan la creación del traductor de la maduración de la herramienta.
+| Paso | Disposición |
+| --- | --- |
+| 1 | Integración PR97 completada. |
+| 2 | Cierre PR95 sin merge completado. |
+| 3 | Retirar la planificación histórica como dirección vigente; retirar el contrato transicional de enforcement y su test documental, no los controles reales. |
+| 4 | Suceder PROJECT_SCOPE, roadmap y guía de arquitectura en el PR de transición. |
+| 5 | Delimitar las normas históricas aplicables por sujeto, referencias directas y dependencias necesarias; no activar obligaciones antiguas por analogía. Inventario focal en la guía, no sucesión normativa completa. |
+| 6 | R5.0: auditoría forense de transición, con autorización separada. |
+| 7 | Sucesión normativa y limpieza física coordinada tras la auditoría y comprobación de consumidores; conservar evidencia histórica en Git. |
+| 8 | Desarrollo R5.1–R5.5, por autorización y evidencia. |
 
-| Etapa | Fases | Objetivo Principal | Hito Final |
-| :--- | :--- | :--- | :--- |
-| **ETAPA I: Core Engine** | 16, 17, 17.5, 18 | Construir el mejor traductor científico posible, priorizando exactitud y rendimiento en un solo nodo. | **El Producto Nace.** Traduce *papers* y libros con ecuaciones y topología intacta en la máquina local. |
-| **ETAPA II: Product Maturity** | 19, 20, 21 | Transformar el motor en una herramienta operable, empaquetada, auditable y autoadaptativa. | **El Producto Madura.** Se opera vía CLI/Docker, autogestiona presupuestos y posee observabilidad local profunda. |
+Los pasos 3–5 se preparan en este incremento. La eliminación física general y la sucesión de contratos no están completadas; no se presupone la ausencia de consumidores de documentos históricos. El PR no inicia R5.
 
----
+## 4. R5 — Producto local
 
-## III. ESTADO ACTUAL (FASE 16 COMPLETADA)
+La subdivisión siguiente desarrolla a nivel de roadmap la dirección preliminar acordada en §8 del informe de investigación v1.0.0. No es un Execution Plan, no fija nuevos módulos ni contratos y no autoriza tareas.
 
-El núcleo del sistema ha superado la etapa de MVP y se considera una arquitectura estabilizada de grado de producción.
+| Etapa | Objetivo y resultado esperado | Estado |
+| --- | --- | --- |
+| R5.0 — Auditoría de transición | Examinar baseline real, ruta única, fronteras, capacidades, contratos, tests y evidencias. Determinar qué conservar, adaptar, sustituir o retirar; comprobar dependencias de documentos y consumidores, viabilidad de adaptación proporcionada y límites de N/fuente física. HITOs según metodología; sin implementar soluciones. | NOT_RUN |
+| R5.1 — Fundación arquitectónica y normativa | Deliberar el ADR Maestro y, sólo si se justifican, ADR de subfase; identificar y suceder obligaciones normativas por ámbito, sin duplicar reglas. Aprobar criterios de adopción/no adopción y el plan trazable antes de cambios de código. | NOT_RUN |
+| R5.2 — Integración y refinamiento | Materializar únicamente capacidades aprobadas: extracción, representación, traducción, protección, reconstrucción y operación necesarias; preservar una sola autoridad lógica. Evidencia por gates, compatibilidad efectiva, offline y recursos; detener si adaptación o control científico no son proporcionados. | NOT_RUN |
+| R5.3 — Validación integral PDF→PDF | Demostrar el recorrido real conforme al alcance, cobertura, fidelidad STEM/lingüística, asociaciones, utilidad, coste integral, recursos, licencias y offline. Criterios y testigos fijados antes de ejecutar. Sin compensar defectos críticos mediante promedios, ni confundir rechazo con éxito. | NOT_RUN |
+| R5.4 — API y CLI | Exponer la misma frontera productiva acreditada; no crear segunda orquestación. Operabilidad y contratos verificables. | NOT_RUN |
+| R5.5 — Ejecutable y empaquetado local | Distribución/instalación local y reproducible en el host objetivo, con dependencias e identidades verificadas y aceptación personal explícita. | NOT_RUN |
 
-* **Componentes Congelados (Core Estructural):**
-  * **AST V2 & Payload Registry:** Representación de árbol abstracta con factoría polimórfica.
-  * **Segmenter V2 / Semantic Classifier:** Aislamiento lógico de bloques en O(n).
-  * **Validation & Healing Pipeline:** Saneamiento perimetral, estructural y semántico en modo *Fail-Safe*.
-  * **Dispatcher & FinOps Engine:** Estrangulamiento matemático de peticiones y estimación `ExactBPE`.
-  * **CQRS, FSM & Telemetry:** Trazabilidad transaccional en SQLite (modo WAL).
+Si no se logra una adaptación proporcionada que preserve integridad y utilidad, elevar no adopción, alcance limitado o alternativa fundada al Board/owner. No inventar detectores ni trasladar la reparación científica al traductor. R5 no se declara cerrada sin evidencia y aceptación acordadas.
 
----
+## 5. Gobernanza
 
-## IV. ROADMAP EVOLUTIVO
-
-### ETAPA I: CORE ENGINE
-
-#### FASE 17: Extraction Engine Integration
-* **Objetivo:** Alimentar el *Benchmark Framework* existente con motores SOTA de visión computacional para descubrir empíricamente el mejor extractor topológico.
-* **Principales Entregables:**
-  * Patrones *Adapter* para Marker, Docling, Nougat, PyMuPDF, etc.
-  * Ejecución del `SequentialBenchmarkOrchestrator` contra los nuevos adaptadores.
-  * Leaderboard de métricas estructurales (`Equation Recall`, `Tree Edit Distance`).
-* **Criterios de Finalización:** Selección del motor de extracción definitivo sustentada en significancia estadística.
-
-#### FASE 17_BIS: Scientific Baseline (Canonical Corpus)
-* **Objetivo:** Establecer la "verdad absoluta" del sistema y blindar la arquitectura contra regresiones.
-* **Principales Entregables:**
-  * *Golden Corpus*: 20-30 documentos de alta varianza (papers IEEE, doble columna, libros densos).
-  * *Ground Truth*: Congelamiento criptográfico del AST perfecto en disco.
-  * *Regression Gates*: Aserción estricta en CI que impida el *merge* de alteraciones a nodos críticos.
-* **Criterios de Finalización:** Cobertura de regresión automatizada sobre el corpus canónico.
-
-#### FASE 18: Advanced Local Runtime (Hito de Madurez)
-* **Objetivo:** Exprimir el rendimiento computacional local eliminando bloqueos I/O y optimizando el ciclo de CPU y memoria.
-* **Principales Entregables:**
-  * Asincronía pura top-to-bottom (elisión de `SyncProviderBridge`).
-  * *Memory Efficiency*: Object Pools, buffers *Zero-copy*, y *lazy loading*.
-  * *Pipeline Backpressure*: Prevención de *Out-Of-Memory* (OOM) en procesamiento masivo.
-  * *Adaptive Batching & Scheduling*: Agrupación dinámica de *chunks* según presupuesto (8k, 32k, 1M).
-  * *Cache Multinivel*: Memoria $\rightarrow$ SQLite $\rightarrow$ Semantic/Embedding Cache.
-* **HITO CRÍTICO:** Al concluir esta fase, el Traductor PDF se considera funcionalmente completo para el procesamiento de documentos científicos reales.
-
----
-
-### ETAPA II: PRODUCT MATURITY
-
-#### FASE 19: Packaging & UX
-* **Objetivo:** Transformar el repositorio en una herramienta de software profesional, instalable y amigable.
-* **Principales Entregables:**
-  * CLI (*Command Line Interface*) de grado industrial.
-  * *Packaging*: Imagen Docker *standalone* garantizando el aislamiento de dependencias de *Computer Vision*.
-  * Gestión centralizada de archivos de configuración (`.yaml`/`.env`) y perfiles de usuario.
-  * Exportación simplificada y manejo de artefactos compilados.
-
-#### FASE 20: Local Observability
-* **Objetivo:** Instrumentar el sistema para depuración forense, auditoría de costos y análisis de rendimiento sin dependencias *Cloud*.
-* **Principales Entregables:**
-  * Trazabilidad estructurada y *logs* en formato JSON vinculados por `execution_id`.
-  * Reportes de ejecución post-procesamiento: tiempo de CPU, *tokens* consumidos, costo exacto en USD, tasa de fallos de validación.
-  * Interfaz o scripts forenses para consultas directas sobre la base de datos de telemetría SQLite.
-
-#### FASE 21: Adaptive Intelligence
-* **Objetivo:** Dotar a la herramienta de heurísticas que automaticen decisiones operativas en tiempo de ejecución.
-* **Principales Entregables:**
-  * *Smart Model Routing*: Delegación dinámica a LLMs según complejidad (ej. modelos rápidos para texto plano, razonamiento profundo para fórmulas matemáticas).
-  * *Adaptive Healing*: Auto-ajuste de estrategias de sanación basado en el perfil del documento.
-  * *Parser Routing*: Selección heurística del motor de extracción según la firma visual o editorial del PDF.
-
----
-
-## V. MATRIZ DE DECISIONES DE INFRAESTRUCTURA
-
-| Tecnología | Decisión Arquitectónica | Justificación |
-| :--- | :--- | :--- |
-| **SQLite (WAL)** | **Core Engine** | Soporta alta concurrencia asíncrona local y respeta la simplicidad de la herramienta. |
-| **Docker** | **Core Packaging** | Aísla de forma segura las dependencias de modelos de IA (PyTorch, CUDA). |
-| **Redis / Message Brokers** | No requerido para el alcance actual | Las colas asíncronas en memoria (`asyncio.Queue`) saturan el rendimiento local sin el costo de serialización en red. |
-| **Microservicios** | Fuera del alcance arquitectónico del proyecto actual | El monolito asíncrono actual carece de los fallos transitorios de red que justifican el IPC. |
-| **Kubernetes** | No requerido para el alcance actual | Orquestación inútil y excesiva para un entorno de ejecución de nodo único. |
-
----
-
-## VI. VISIÓN A LARGO PLAZO (ESTADO OBJETIVO)
-
-Cuando las Fases 16 a 21 concluyan, el Traductor PDF operará como una herramienta de precisión extrema, capaz de:
-1. Traducir libros y *papers* científicos complejos de forma autónoma.
-2. Preservar intacta la topología bidimensional original, resolviendo columnas, tablas y referencias.
-3. Exprimir el hardware local con eficiencia SOTA mediante concurrencia asíncrona pura.
-4. Auto-gestionar los presupuestos de inferencia LLM decidiendo qué modelo usar por cada fragmento.
-5. Proveer al usuario una experiencia empaquetada profesional (CLI/Docker) con observabilidad profunda de los costos y tiempos de ejecución.
+Aplicar la metodología oficial en su orden: auditoría → HITOs → ADR Maestro → ADR de subfase si necesario → NADR → Execution Plan → implementación → tests/evidencia/revisión → handoff. Reutilizar antes de inventar; el roadmap no impone tecnologías internas ni arquitectura de empaquetado. Separar evidencia histórica, hipótesis y acreditación efectiva. Owner conserva las autorizaciones operativas y de integración; Board delibera y audita; Staff materializa tareas aprobadas.
