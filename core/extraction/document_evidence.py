@@ -47,6 +47,7 @@ class ObservedBlock:
     spans: tuple[ObservedSpan, ...]
     literal: str | None
     asset_path: str | None
+    reported_anchor: str | None
 
 
 @dataclass(frozen=True, slots=True)

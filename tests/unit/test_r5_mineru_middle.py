@@ -142,3 +142,23 @@ def test_reject_unfaithful_materialization(mutation):
 def test_reject_unadmitted_reported_configuration(mutation):
     with pytest.raises(EvidenceError):
         adapt_mineru_middle(**_kwargs(*_fixture(), mutate_receipt=mutation))
+
+
+def test_reported_anchor_and_link_are_preserved_without_resolution():
+    pdf, middle = _fixture()
+    block = middle["pages"][0]["blocks"][0]
+    block["anchor"] = "sec-methods"
+    block["content"].append({"type": "hyperlink", "url": "#sec-methods",
+                             "content": [{"type": "text", "content": "Methods"}]})
+    out = adapt_mineru_middle(**_kwargs(pdf, middle))
+    assert out.blocks[0].reported_anchor == "sec-methods"
+    assert out.blocks[0].spans[-1].link_target == "#sec-methods"
+    assert out.blocks[0].spans[-1].text == "Methods"
+    assert out.blocks[1].reported_anchor is None
+
+
+def test_reject_nonstring_anchor():
+    pdf, middle = _fixture()
+    middle["pages"][0]["blocks"][0]["anchor"] = 1
+    with pytest.raises(EvidenceError):
+        adapt_mineru_middle(**_kwargs(pdf, middle))

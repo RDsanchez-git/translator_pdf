@@ -126,7 +126,8 @@ def _physical_pages(data: bytes) -> tuple[ObservedPage, ...]:
             _require(doc.is_pdf and not doc.is_encrypted and doc.page_count > 0,
                      "PDF must be readable and unencrypted")
             pages = []
-            for i, page in enumerate(doc):
+            for i in range(doc.page_count):
+                page = doc.load_page(i)
                 _require(page.rotation == 0, "rotated pages outside first increment")
                 width, height = float(page.rect.width), float(page.rect.height)
                 _require(math.isfinite(width) and math.isfinite(height) and
@@ -240,6 +241,7 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
             _require(level == 1, f"invalid document title level {loc}")
         if kind == "paragraph_title":
             _require(level is not None and 2 <= level <= 6, f"invalid heading level {loc}")
+        anchor = None if row.get("anchor") is None else _string(row["anchor"], loc)
         continuation = row.get("continues_prev")
         _require(continuation is None or isinstance(continuation, bool), f"invalid continuation {loc}")
         _require(parent is None or "continues_prev" not in row, f"nested continuation {loc}")
@@ -264,7 +266,7 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
             spans = _spans(raw, f"{loc}/content")
         result.append(ObservedBlock(loc, parent, page, index, kind, role, box, level,
                                     continuation if isinstance(continuation, bool) else None,
-                                    spans, literal, refs.get(loc)))
+                                    spans, literal, refs.get(loc), anchor))
         result.extend(children)
     return result
 
