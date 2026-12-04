@@ -18,16 +18,19 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _fixture():
+def _fixture(*, page_count=1, rotation=0):
     with fitz.open() as doc:
         page = doc.new_page(width=612, height=792)
         page.insert_text((72, 72), "Scientific development witness")
+        page.set_rotation(rotation)
+        for _ in range(1, page_count):
+            doc.new_page(width=612, height=792)
         pdf = doc.tobytes()
     bbox = [0.1, 0.1, 0.8, 0.2]
     middle = {
         "schema": "docvortex.middle", "schema_version": "2.0", "is_full_document": True,
         "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.2.0"},
-                     "document": {"page_count": 1, "page_count_kind": "physical"}},
+                     "document": {"page_count": page_count, "page_count_kind": "physical"}},
         "extensions": {"mineru": {"tier": "basic", "parse_mode": "txt"},
                        "docvortex_layout": {"version": 1, "pages": [
                            {"page_idx": 0, "width_pt": 612, "height_pt": 792}]}},
@@ -41,6 +44,10 @@ def _fixture():
                  "content": [{"type": "text", "content": "Caption"}]},
                 {"type": "image_body", "index": 2, "bbox": bbox, "content": ""}]}]}],
     }
+    for i in range(1, page_count):
+        middle["pages"].append({"page_idx": i, "blocks": []})
+        middle["extensions"]["docvortex_layout"]["pages"].append(
+            {"page_idx": i, "width_pt": 612, "height_pt": 792})
     return pdf, middle
 
 
@@ -53,7 +60,7 @@ def _kwargs(pdf, middle, *, mutate_official=None, mutate_receipt=None):
     native_json, official_json = _encode(middle), _encode(official)
     files = {"native_middle.json": native_json, "official/middle_json.json": official_json,
              "official/images/figure.jpg": assets["images/figure.jpg"]}
-    receipt = {"complete": True, "input_sha256": _sha(pdf), "pages": 1,
+    receipt = {"complete": True, "input_sha256": _sha(pdf), "pages": middle["metadata"]["document"]["page_count"],
                "native_schema": "docvortex.middle", "native_schema_version": "2.0",
                "installed_versions": {"mineru": "4.2.0", "docvortex": "0.6.21"},
                "effective": {"tier": "basic", "effort": "medium", "parse_mode": "txt",
@@ -91,57 +98,74 @@ def test_observations_preserve_spans_relationships_and_evidence():
     assert out.assets[0].evidence.data == args["assets"]["images/figure.jpg"]
 
 
-@pytest.mark.parametrize("key,value", [
-    ("profile", "auto"), ("digital_layer_declared_reliable", False),
-    ("expected_receipt_sha256", "wrong"), ("source_pdf", b"wrong"),
-    ("native_json", b"wrong"), ("official_json", b"wrong"),
-    ("assets", {}), ("assets", {"images/figure.jpg": b"corrupt"}),
+@pytest.mark.parametrize("key,value,reason", [
+    ("profile", "auto", "explicit eligible digital profile required"),
+    ("digital_layer_declared_reliable", False, "explicit eligible digital profile required"),
+    ("expected_receipt_sha256", "wrong", "receipt digest mismatch"),
+    ("source_pdf", b"wrong", "source/receipt binding mismatch"),
+    ("native_json", b"wrong", "artifact identity mismatch native_middle.json"),
+    ("official_json", b"wrong", "artifact identity mismatch official/middle_json.json"),
+    ("assets", {}, "asset set differs from materialization"),
+    ("assets", {"images/figure.jpg": b"corrupt"},
+     "artifact identity mismatch official/images/figure.jpg"),
 ])
-def test_reject_unadmitted_or_unbound_evidence(key, value):
+def test_reject_unadmitted_or_unbound_evidence(key, value, reason):
     args = _kwargs(*_fixture())
     args[key] = value
-    with pytest.raises(EvidenceError):
+    with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**args)
+    assert str(error.value) == "[R5-EXTRACT-001] " + reason
 
 
-@pytest.mark.parametrize("mutation", [
-    lambda d: d["pages"][0].update(page_idx=1),
-    lambda d: d["pages"].append(d["pages"][0]),
-    lambda d: d.update(is_full_document=False),
-    lambda d: d.update(schema_version="other"),
-    lambda d: d["extensions"]["mineru"].update(parse_mode="ocr"),
-    lambda d: d["pages"][0]["blocks"][0].update(type="unsupported"),
-    lambda d: d["pages"][0]["blocks"][0].update(bbox=[0.9, 0, 0.1, 1]),
-    lambda d: d["pages"][0]["blocks"][0].update(unknown_field=True),
-    lambda d: d["pages"][0]["blocks"][0]["content"][1].update(bbox=[0, 0, 1, 1]),
-    lambda d: d["extensions"]["docvortex_layout"]["pages"][0].update(width_pt=999),
+@pytest.mark.parametrize("page_count,mutation,reason", [
+    (1, lambda d: d["pages"][0].update(page_idx=1), "page order mismatch"),
+    (2, lambda d: d["pages"][1].update(page_idx=0), "page order mismatch"),
+    (1, lambda d: d.update(is_full_document=False), "unsupported native document"),
+    (1, lambda d: d.update(schema_version="other"), "unsupported native document"),
+    (1, lambda d: d["extensions"]["mineru"].update(parse_mode="ocr"), "native profile mismatch"),
+    (1, lambda d: d["pages"][0]["blocks"][0].update(type="unsupported"),
+     "unsupported block type unsupported at /pages/0/blocks/0"),
+    (1, lambda d: d["pages"][0]["blocks"][0].update(bbox=[0.9, 0, 0.1, 1]),
+     "invalid bbox /pages/0/blocks/0"),
+    (1, lambda d: d["pages"][0]["blocks"][0].update(unknown_field=True),
+     "unsupported block field /pages/0/blocks/0"),
+    (1, lambda d: d["pages"][0]["blocks"][0]["content"][1].update(bbox=[0, 0, 1, 1]),
+     "unsupported span field /pages/0/blocks/0/content/1"),
+    (1, lambda d: d["extensions"]["docvortex_layout"]["pages"][0].update(width_pt=999),
+     "native/physical dimensions mismatch"),
 ])
-def test_reject_invalid_native_contract(mutation):
-    pdf, middle = _fixture()
+def test_reject_invalid_native_contract(page_count, mutation, reason):
+    pdf, middle = _fixture(page_count=page_count)
     mutation(middle)
-    with pytest.raises(EvidenceError):
+    with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**_kwargs(pdf, middle))
+    assert str(error.value) == "[R5-EXTRACT-001] " + reason
 
 
-@pytest.mark.parametrize("mutation", [
-    lambda d: d["pages"][0]["blocks"][0]["content"][1].update(content="changed"),
-    lambda d: d["pages"][0]["blocks"][1]["content"][1].update(image_path="images/../escape"),
-    lambda d: d["pages"][0]["blocks"][0].update(image_path="images/figure.jpg"),
+@pytest.mark.parametrize("mutation,reason", [
+    (lambda d: d["pages"][0]["blocks"][0]["content"][1].update(content="changed"),
+     "materialization changed native value /pages/0/blocks/0/content/1/content"),
+    (lambda d: d["pages"][0]["blocks"][1]["content"][1].update(image_path="images/../escape"),
+     "unsafe asset path /pages/0/blocks/1/content/1"),
+    (lambda d: d["pages"][0]["blocks"][0].update(image_path="images/figure.jpg"),
+     "unexpected materialization fields /pages/0/blocks/0"),
 ])
-def test_reject_unfaithful_materialization(mutation):
-    with pytest.raises(EvidenceError):
+def test_reject_unfaithful_materialization(mutation, reason):
+    with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**_kwargs(*_fixture(), mutate_official=mutation))
+    assert str(error.value) == "[R5-EXTRACT-001] " + reason
 
 
-@pytest.mark.parametrize("mutation", [
-    lambda r: r["effective"].update(parse_mode="ocr"),
-    lambda r: r["effective"].update(image_analysis=1),
-    lambda r: r["installed_versions"].update(docvortex="0.7.0"),
-    lambda r: r.update(complete=False),
+@pytest.mark.parametrize("mutation,reason", [
+    (lambda r: r["effective"].update(parse_mode="ocr"), "unsupported effective profile"),
+    (lambda r: r["effective"].update(image_analysis=1), "unsupported effective profile"),
+    (lambda r: r["installed_versions"].update(docvortex="0.7.0"), "unsupported reported version"),
+    (lambda r: r.update(complete=False), "source/receipt binding mismatch"),
 ])
-def test_reject_unadmitted_reported_configuration(mutation):
-    with pytest.raises(EvidenceError):
+def test_reject_unadmitted_reported_configuration(mutation, reason):
+    with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**_kwargs(*_fixture(), mutate_receipt=mutation))
+    assert str(error.value) == "[R5-EXTRACT-001] " + reason
 
 
 def test_reported_anchor_and_link_are_preserved_without_resolution():
@@ -160,5 +184,28 @@ def test_reported_anchor_and_link_are_preserved_without_resolution():
 def test_reject_nonstring_anchor():
     pdf, middle = _fixture()
     middle["pages"][0]["blocks"][0]["anchor"] = 1
-    with pytest.raises(EvidenceError):
+    with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**_kwargs(pdf, middle))
+    assert str(error.value) == "[R5-EXTRACT-001] expected string at /pages/0/blocks/0"
+
+
+
+def test_reject_unreadable_pdf_with_bound_identity():
+    _, middle = _fixture()
+    with pytest.raises(EvidenceError) as error:
+        adapt_mineru_middle(**_kwargs(b"not a PDF", middle))
+    assert str(error.value) == "[R5-EXTRACT-001] cannot inspect source PDF"
+
+
+def test_reject_rotated_physical_page():
+    with pytest.raises(EvidenceError) as error:
+        adapt_mineru_middle(**_kwargs(*_fixture(rotation=90)))
+    assert str(error.value) == "[R5-EXTRACT-001] rotated pages outside first increment"
+
+
+def test_reject_omitted_native_page_despite_matching_physical_count():
+    pdf, middle = _fixture(page_count=2)
+    middle["pages"].pop()
+    with pytest.raises(EvidenceError) as error:
+        adapt_mineru_middle(**_kwargs(pdf, middle))
+    assert str(error.value) == "[R5-EXTRACT-001] incomplete page coverage"

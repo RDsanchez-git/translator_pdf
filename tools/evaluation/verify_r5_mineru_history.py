@@ -22,6 +22,18 @@ CASES = {
     "S": ("358f92e3fc1cadd4735898acf0579eb21115aa5492045c0275609335a9ab0a9a", 1, 4, 0, 0),
 }
 INLINE = {"text", "equation_inline", "code_inline", "hyperlink"}
+# Expected projection, independent of the adapter's mapping; no scientific
+# adjudication of the role reported by the native producer.
+ROLE_EXPECTATIONS = {
+    "text": "text", "doc_title": "document_title", "paragraph_title": "heading",
+    "ref_text": "reference", "header": "header", "footer": "footer",
+    "page_number": "page_number", "aside_text": "aside", "page_footnote": "footnote",
+    "image": "figure", "chart": "chart", "table": "table",
+    "image_caption": "caption", "chart_caption": "caption", "table_caption": "caption",
+    "image_footnote": "footnote", "chart_footnote": "footnote", "table_footnote": "footnote",
+    "image_body": "visual_body", "chart_body": "visual_body", "table_body": "visual_body",
+    "equation": "equation",
+}
 
 
 def sha(data):
@@ -49,7 +61,7 @@ def blocks(items, path, page, parent=None):
         content = row["content"]
         nested = isinstance(content, list) and any(x["type"] not in INLINE for x in content)
         span_rows = tuple(leaves(content, loc + "/content")) if isinstance(content, list) and not nested else ()
-        yield (loc, parent, page, row.get("index"), row["type"],
+        yield (loc, parent, page, row.get("index"), row["type"], ROLE_EXPECTATIONS[row["type"]],
                tuple(row["bbox"]) if row.get("bbox") is not None else None,
                row.get("level"), row.get("continues_prev"), row.get("anchor"),
                span_rows, content if isinstance(content, str) else None)
@@ -90,7 +102,7 @@ def verify(root, case):
     require(case != "S", "OCR unexpectedly admitted")
     doc, exported = json.loads(native), json.loads(official)
     expected = [b for i, p in enumerate(doc["pages"]) for b in blocks(p["blocks"], f"/pages/{i}/blocks", i + 1)]
-    actual = [(b.locator, b.parent, b.page_number, b.native_index, b.native_kind, b.bbox,
+    actual = [(b.locator, b.parent, b.page_number, b.native_index, b.native_kind, b.role, b.bbox,
                b.reported_level, b.reported_continuation, b.reported_anchor,
                tuple((s.locator, s.kind, s.text, s.styles, s.link_target, s.bbox) for s in b.spans), b.literal)
               for b in out.blocks]
@@ -111,7 +123,7 @@ def verify(root, case):
               sum(s.kind == "math" for b in out.blocks for s in b.spans), len(out.assets))
     require(counts == (page_count, top_count, math_count, asset_count), f"{case}: counts")
     return {"case": case, "status": "PASS", "pages": counts[0], "top_blocks": counts[1],
-            "all_blocks": len(out.blocks), "math_spans": counts[2], "assets": counts[3],
+            "all_blocks": len(out.blocks), "roles_checked": len(out.blocks), "math_spans": counts[2], "assets": counts[3],
             "all_spans": sum(len(b.spans) for b in out.blocks),
             "continuations": sum(b.reported_continuation is True for b in out.blocks),
             "anchors": sum(b.reported_anchor is not None for b in out.blocks),
