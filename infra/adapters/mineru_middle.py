@@ -1,0 +1,346 @@
+"""Adapt the fixed MinerU Basic/txt evidence contract without invoking the SDK."""
+import hashlib
+import json
+import math
+import re
+from collections.abc import Mapping
+
+import fitz
+
+from core.extraction.document_evidence import (
+    BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
+    ObservedBlock, ObservedPage, ObservedSpan,
+)
+
+PROFILE = "mineru-basic-medium-txt"
+_ROLES: Mapping[str, BlockRole] = {
+    "text": "text", "doc_title": "document_title", "paragraph_title": "heading",
+    "ref_text": "reference", "header": "header", "footer": "footer",
+    "page_number": "page_number", "aside_text": "aside", "page_footnote": "footnote",
+    "image": "figure", "chart": "chart", "table": "table",
+    "image_caption": "caption", "chart_caption": "caption", "table_caption": "caption",
+    "image_footnote": "footnote", "chart_footnote": "footnote", "table_footnote": "footnote",
+    "image_body": "visual_body", "chart_body": "visual_body", "table_body": "visual_body",
+    "equation": "equation",
+}
+_GROUPS = {
+    "image": ("image_body", "image_caption", "image_footnote"),
+    "chart": ("chart_body", "chart_caption", "chart_footnote"),
+    "table": ("table_body", "table_caption", "table_footnote"),
+}
+_ASSET_KINDS = frozenset(("image_body", "chart_body", "table_body", "equation"))
+_STYLES = frozenset(("bold", "italic", "underline", "emphasis", "strikethrough",
+                     "superscript", "subscript"))
+_EFFECTIVE = {
+    "tier": "basic", "effort": "medium", "parse_mode": "txt",
+    "image_analysis": True, "model_source": "local", "small_backend": "onnx",
+    "onnx_device": "cpu", "llm_aided_title_leveling": False,
+    "llm_aided_table_merge": False,
+}
+
+
+class EvidenceError(ValueError):
+    """Unadmitted or inconsistent evidence, never an automatic fallback."""
+
+
+def _require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise EvidenceError(f"[R5-EXTRACT-001] {reason}")
+
+
+def _object(value: object, where: str) -> dict[str, object]:
+    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+        raise EvidenceError(f"[R5-EXTRACT-001] expected object at {where}")
+    return {k: v for k, v in value.items()}
+
+
+def _array(value: object, where: str) -> list[object]:
+    if not isinstance(value, list):
+        raise EvidenceError(f"[R5-EXTRACT-001] expected array at {where}")
+    return list(value)
+
+
+def _string(value: object, where: str) -> str:
+    if not isinstance(value, str):
+        raise EvidenceError(f"[R5-EXTRACT-001] expected string at {where}")
+    return value
+
+
+def _integer(value: object, where: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise EvidenceError(f"[R5-EXTRACT-001] expected integer at {where}")
+    return value
+
+
+def _number(value: object, where: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise EvidenceError(f"[R5-EXTRACT-001] expected number at {where}")
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise EvidenceError(f"[R5-EXTRACT-001] number overflow at {where}") from exc
+    _require(math.isfinite(result), f"nonfinite number at {where}")
+    return result
+
+
+def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        _require(key not in result, f"duplicate JSON key {key}")
+        result[key] = value
+    return result
+
+
+def _bad_constant(value: str) -> object:
+    raise EvidenceError(f"[R5-EXTRACT-001] invalid JSON constant {value}")
+
+
+def _json(data: bytes) -> dict[str, object]:
+    try:
+        value: object = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs,
+                                   parse_constant=_bad_constant)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise EvidenceError("[R5-EXTRACT-001] invalid UTF-8 JSON") from exc
+    return _object(value, "/")
+
+
+def _blob(data: bytes) -> EvidenceBlob:
+    _require(isinstance(data, bytes), "evidence must be immutable bytes")
+    return EvidenceBlob(hashlib.sha256(data).hexdigest(), data)
+
+
+def _artifact(records: Mapping[str, dict[str, object]], path: str, data: bytes) -> EvidenceBlob:
+    blob = _blob(data)
+    row = records.get(path)
+    _require(row is not None, f"undeclared artifact {path}")
+    if row is None:
+        raise EvidenceError(f"[R5-EXTRACT-001] missing artifact {path}")
+    _require(row.get("sha256") == blob.sha256 and
+             _integer(row.get("bytes"), path) == len(data), f"artifact identity mismatch {path}")
+    return blob
+
+
+def _physical_pages(data: bytes) -> tuple[ObservedPage, ...]:
+    try:
+        with fitz.open(stream=data, filetype="pdf") as doc:
+            _require(doc.is_pdf and not doc.is_encrypted and doc.page_count > 0,
+                     "PDF must be readable and unencrypted")
+            pages = []
+            for i in range(doc.page_count):
+                page = doc.load_page(i)
+                _require(page.rotation == 0, "rotated pages outside first increment")
+                width, height = float(page.rect.width), float(page.rect.height)
+                _require(math.isfinite(width) and math.isfinite(height) and
+                         width > 0 and height > 0, "invalid physical dimensions")
+                pages.append(ObservedPage(i + 1, width, height))
+            return tuple(pages)
+    except EvidenceError:
+        raise
+    except Exception as exc:
+        raise EvidenceError("[R5-EXTRACT-001] cannot inspect source PDF") from exc
+
+
+def _compare(native: object, official: object, where: str, refs: dict[str, str]) -> None:
+    """Only materialization of an asset path may differ from native evidence."""
+    _require(type(native) is type(official), f"materialization type mismatch {where}")
+    if isinstance(native, dict):
+        n, x = _object(native, where), _object(official, where)
+        added = x.keys() - n.keys()
+        if added:
+            _require(added == {"image_path"} and where.startswith("/pages/") and
+                     isinstance(n.get("type"), str) and n.get("type") in _ASSET_KINDS,
+                     f"unexpected materialization fields {where}")
+        _require(n.keys() <= x.keys(), f"materialization removed fields {where}")
+        if "image_path" in x and where.startswith("/pages/"):
+            _require(isinstance(n.get("type"), str) and n.get("type") in _ASSET_KINDS,
+                     f"asset path on unsupported element {where}")
+            path = _string(x["image_path"], where)
+            _require(re.fullmatch(r"images/[A-Za-z0-9_.-]+", path) is not None and
+                     path.split("/")[-1] not in {".", ".."}, f"unsafe asset path {where}")
+            refs[where] = path
+        for key, value in n.items():
+            _compare(value, x[key], f"{where}/{key}", refs)
+    elif isinstance(native, list):
+        right = _array(official, where)
+        _require(len(native) == len(right), f"materialization length mismatch {where}")
+        for i, (left, value) in enumerate(zip(native, right)):
+            _compare(left, value, f"{where}/{i}", refs)
+    else:
+        _require(native == official, f"materialization changed native value {where}")
+
+
+def _bbox(value: object, where: str) -> Box | None:
+    if value is None:
+        return None
+    items = _array(value, where)
+    _require(len(items) == 4, f"invalid bbox length {where}")
+    x0, y0, x1, y1 = (_number(item, where) for item in items)
+    _require(0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, f"invalid bbox {where}")
+    return (x0, y0, x1, y1)
+
+
+def _spans(value: object, where: str, link: str | None = None) -> tuple[ObservedSpan, ...]:
+    result: list[ObservedSpan] = []
+    for i, item in enumerate(_array(value, where)):
+        loc = f"{where}/{i}"
+        row = _object(item, loc)
+        kind = row.get("type")
+        if kind == "hyperlink":
+            _require(link is None and row.keys() == {"type", "url", "content"},
+                     f"unsupported hyperlink {loc}")
+            target = _string(row["url"], loc)
+            _require(bool(target), f"empty hyperlink {loc}")
+            children = _spans(row["content"], f"{loc}/content", target)
+            _require(bool(children), f"empty hyperlink content {loc}")
+            result.extend(children)
+            continue
+        _require(kind in ("text", "equation_inline", "code_inline"), f"unsupported span {loc}")
+        allowed = {"type", "content", "styles"} if kind == "text" else {"type", "content"}
+        _require(row.keys() <= allowed, f"unsupported span field {loc}")
+        text = _string(row.get("content"), loc)
+        _require(bool(text) and (kind != "equation_inline" or bool(text.strip())),
+                 f"empty span {loc}")
+        styles = tuple(_string(s, loc) for s in _array(row.get("styles", []), loc))
+        _require(all(s in _STYLES for s in styles) and
+                 not {"subscript", "superscript"} <= set(styles), f"invalid styles {loc}")
+        span_kind = "math" if kind == "equation_inline" else "code" if kind == "code_inline" else "text"
+        result.append(ObservedSpan(loc, span_kind, text, styles, link))
+    return tuple(result)
+
+
+def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
+            parent: str | None = None) -> list[ObservedBlock]:
+    result: list[ObservedBlock] = []
+    previous = -1
+    for i, item in enumerate(_array(value, where)):
+        loc = f"{where}/{i}"
+        row = _object(item, loc)
+        kind = _string(row.get("type"), loc)
+        role = _ROLES.get(kind)
+        if role is None:
+            raise EvidenceError(f"[R5-EXTRACT-001] unsupported block type {kind} at {loc}")
+        allowed = {"type", "index", "bbox", "content"}
+        if kind in ("text", "ref_text"):
+            allowed.add("continues_prev")
+        if kind in ("text", "doc_title", "paragraph_title"):
+            allowed.add("anchor")
+        if kind in ("doc_title", "paragraph_title"):
+            allowed.add("level")
+        if kind in _ASSET_KINDS:
+            allowed.add("image_path")
+        _require(row.keys() <= allowed, f"unsupported block field {loc}")
+        index = None if row.get("index") is None else _integer(row["index"], loc)
+        _require(index is None or index >= 0, f"invalid index {loc}")
+        box = _bbox(row.get("bbox"), loc)
+        if parent is None:
+            if index is None or index <= previous or box is None:
+                raise EvidenceError(f"[R5-EXTRACT-001] invalid top-level order/region {loc}")
+            previous = index
+        level = None if row.get("level") is None else _integer(row["level"], loc)
+        if kind == "doc_title":
+            _require(level == 1, f"invalid document title level {loc}")
+        if kind == "paragraph_title":
+            _require(level is not None and 2 <= level <= 6, f"invalid heading level {loc}")
+        anchor = None if row.get("anchor") is None else _string(row["anchor"], loc)
+        continuation = row.get("continues_prev")
+        _require(continuation is None or isinstance(continuation, bool), f"invalid continuation {loc}")
+        _require(parent is None or "continues_prev" not in row, f"nested continuation {loc}")
+        raw = row.get("content")
+        children: list[ObservedBlock] = []
+        spans: tuple[ObservedSpan, ...] = ()
+        literal = None
+        if kind in _GROUPS:
+            children = _blocks(raw, f"{loc}/content", page, refs, loc)
+            direct = [c for c in children if c.parent == loc]
+            body_kind, *annotations = _GROUPS[kind]
+            bodies = [c for c in direct if c.native_kind == body_kind]
+            _require(len(bodies) == 1 and all(c.native_kind in (body_kind, *annotations)
+                     for c in direct), f"unsupported visual group {loc}")
+            body = bodies[0]
+            _require(body.native_index == index and body.bbox == box,
+                     f"visual body differs from parent {loc}")
+        elif kind in _ASSET_KINDS:
+            literal = _string(raw, loc)
+            _require(loc in refs, f"missing materialized asset {loc}")
+        else:
+            spans = _spans(raw, f"{loc}/content")
+        result.append(ObservedBlock(loc, parent, page, index, kind, role, box, level,
+                                    continuation if isinstance(continuation, bool) else None,
+                                    spans, literal, refs.get(loc), anchor))
+        result.extend(children)
+    return result
+
+
+def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
+                        source_pdf: bytes, receipt_json: bytes, expected_receipt_sha256: str,
+                        native_json: bytes, official_json: bytes,
+                        assets: Mapping[str, bytes]) -> ExtractionEvidence:
+    """Adapt a recorded extraction; caller supplies its trusted receipt digest.
+
+    The declaration is a development eligibility assertion, not a detector.
+    The receipt binds bytes as reported, not authenticity or scientific fidelity.
+    No filesystem writes, provider invocation, or publication occur.
+    """
+    _require(profile == PROFILE and digital_layer_declared_reliable is True,
+             "explicit eligible digital profile required")
+    source, receipt = _blob(source_pdf), _blob(receipt_json)
+    _require(receipt.sha256 == expected_receipt_sha256, "receipt digest mismatch")
+    report = _json(receipt_json)
+    _require(report.get("complete") is True and report.get("input_sha256") == source.sha256,
+             "source/receipt binding mismatch")
+    effective = _object(report.get("effective"), "/effective")
+    _require(all(type(effective.get(k)) is type(v) and effective.get(k) == v
+                 for k, v in _EFFECTIVE.items()), "unsupported effective profile")
+    versions = _object(report.get("installed_versions"), "/installed_versions")
+    _require(versions.get("mineru") == "4.2.0" and versions.get("docvortex") == "0.6.21",
+             "unsupported reported version")
+    _require(report.get("native_schema") == "docvortex.middle" and
+             report.get("native_schema_version") == "2.0", "unsupported receipt schema")
+    records: dict[str, dict[str, object]] = {}
+    for entry in _array(report.get("artifacts"), "/artifacts"):
+        row = _object(entry, "/artifacts")
+        path = _string(row.get("path"), "/artifacts")
+        _require(path not in records, f"duplicate artifact {path}")
+        records[path] = row
+    native = _artifact(records, "native_middle.json", native_json)
+    official = _artifact(records, "official/middle_json.json", official_json)
+    doc, exported = _json(native_json), _json(official_json)
+    _require(doc.get("schema") == "docvortex.middle" and doc.get("schema_version") == "2.0"
+             and doc.get("is_full_document") is True, "unsupported native document")
+    meta = _object(doc.get("metadata"), "/metadata")
+    producer = _object(meta.get("producer"), "/metadata/producer")
+    _require(meta.get("file_suffix") == "pdf" and producer.get("name") == "mineru" and
+             producer.get("version") == "4.2.0", "native producer mismatch")
+    extensions = _object(doc.get("extensions"), "/extensions")
+    ext = _object(extensions.get("mineru"), "/extensions/mineru")
+    _require(ext.get("tier") == "basic" and ext.get("parse_mode") == "txt", "native profile mismatch")
+    pages = _physical_pages(source_pdf)
+    info = _object(meta.get("document"), "/metadata/document")
+    _require(info.get("page_count_kind") == "physical" and
+             _integer(info.get("page_count"), "metadata page_count") == len(pages) and
+             _integer(report.get("pages"), "receipt pages") == len(pages), "page count mismatch")
+    layout = _object(extensions.get("docvortex_layout"), "/extensions/docvortex_layout")
+    _require(_integer(layout.get("version"), "layout version") == 1, "unsupported layout version")
+    native_pages = _array(doc.get("pages"), "/pages")
+    dimensions = _array(layout.get("pages"), "/layout/pages")
+    _require(len(native_pages) == len(dimensions) == len(pages), "incomplete page coverage")
+    refs: dict[str, str] = {}
+    _compare(doc, exported, "", refs)
+    _require(set(assets) == set(refs.values()), "asset set differs from materialization")
+    materialized = tuple(DerivedAsset(path, _artifact(records, "official/" + path, assets[path]))
+                         for path in sorted(set(refs.values())))
+    observations: list[ObservedBlock] = []
+    for i, (physical, raw, dims) in enumerate(zip(pages, native_pages, dimensions)):
+        row, dim = _object(raw, "/pages"), _object(dims, "/layout/pages")
+        _require(row.keys() == {"page_idx", "blocks"} and
+                 _integer(row.get("page_idx"), "page_idx") == i and
+                 _integer(dim.get("page_idx"), "layout page_idx") == i, "page order mismatch")
+        _require(abs(_number(dim.get("width_pt"), "width") - physical.width_pt) <= 0.01 and
+                 abs(_number(dim.get("height_pt"), "height") - physical.height_pt) <= 0.01,
+                 "native/physical dimensions mismatch")
+        observations.extend(_blocks(row["blocks"], f"/pages/{i}/blocks", physical.number, refs))
+    _require(bool(observations), "empty document observations")
+    _require({b.locator for b in observations if b.asset_path is not None} == set(refs),
+             "unassociated asset references")
+    return ExtractionEvidence(profile, source, receipt, native, official, pages,
+                              tuple(observations), materialized)
