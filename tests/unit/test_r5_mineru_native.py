@@ -103,3 +103,47 @@ def test_writer_rejects_escape_and_overwrite(tmp_path):
     with pytest.raises(FileExistsError):
         writer.write("images/a.jpg", b"y")
     assert (tmp_path / "official/images/a.jpg").read_bytes() == b"x"
+
+
+def test_export_failure_preserves_native_and_closes(tmp_path):
+    class FailedExport(Result):
+        def save(self, writer):
+            writer.write_string("middle_json.json", self.to_json())
+            raise RuntimeError("export failed")
+
+    parser = Parser(FailedExport())
+    with pytest.raises(RuntimeError, match="export failed"):
+        run(tmp_path, parser)
+    assert parser.closed and (tmp_path / "capture/native_middle.json").exists()
+    assert (tmp_path / "capture/official/middle_json.json").exists()
+
+
+def test_review_rejects_wrong_aggregate_digest(tmp_path):
+    from tools.evaluation.review_r5_native_capture import review, EvidenceError
+
+    aggregate = tmp_path / "aggregate.json"
+    aggregate.write_text('{}', encoding="utf-8")
+    with pytest.raises(EvidenceError, match="aggregate identity mismatch"):
+        review(tmp_path, SOURCE, PIN, aggregate, "wrong")
+
+
+def test_review_rejects_unconfirmed_supervisor(tmp_path):
+    from tools.evaluation.review_r5_native_capture import review, EvidenceError
+
+    aggregate = tmp_path / "aggregate.json"
+    aggregate.write_text('{"status":"STOPPED","errors":[]}', encoding="utf-8")
+    pin = hashlib.sha256(aggregate.read_bytes()).hexdigest()
+    with pytest.raises(EvidenceError, match="supervisor not complete"):
+        review(tmp_path, SOURCE, PIN, aggregate, pin)
+
+
+def test_physical_reader_rejects_empty_password_encryption():
+    import fitz
+    from infra.adapters.mineru_middle import EvidenceError, _physical_pages
+
+    with fitz.open() as doc:
+        doc.new_page()
+        source = doc.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256,
+                            owner_pw="owner-password", user_pw="")
+    with pytest.raises(EvidenceError, match="PDF must be readable and unencrypted"):
+        _physical_pages(source)
