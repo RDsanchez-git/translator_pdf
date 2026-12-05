@@ -28,7 +28,7 @@ def read_regular(path):
     return path.read_bytes()
 
 
-def review(case_dir, source, expected_receipt, aggregate_path, expected_aggregate, *, historical=False):
+def review(case_dir, source, expected_receipt, aggregate_path, expected_aggregate, *, historical=False, physical_coverage=False):
     aggregate_bytes = read_regular(aggregate_path)
     require(sha(aggregate_bytes) == expected_aggregate, "aggregate identity mismatch")
     aggregate = json.loads(aggregate_bytes)
@@ -68,7 +68,7 @@ def review(case_dir, source, expected_receipt, aggregate_path, expected_aggregat
         receipt_json=receipt, expected_receipt_sha256=expected_receipt,
         native_json=files["native_middle.json"],
         official_json=files["official/middle_json.json"], assets=assets)
-    return {
+    report = {
         "status": "OBSERVATIONS_ONLY", "historical": historical,
         "source_sha256": evidence.source.sha256, "receipt_sha256": evidence.receipt.sha256,
         "aggregate_sha256": expected_aggregate, "native_sha256": evidence.native.sha256,
@@ -77,6 +77,12 @@ def review(case_dir, source, expected_receipt, aggregate_path, expected_aggregat
         "assets": [{"path": a.path, "sha256": a.evidence.sha256} for a in evidence.assets],
         "scientific_admission": "NOT_EVALUATED",
     }
+
+    if physical_coverage:
+        from tools.evaluation.physical_coverage import observe_coverage
+
+        report["physical_coverage"] = observe_coverage(evidence)
+    return report
 
 
 if __name__ == "__main__":
@@ -88,8 +94,10 @@ if __name__ == "__main__":
     ap.add_argument("aggregate_sha256")
     ap.add_argument("output", type=Path)
     ap.add_argument("--historical", action="store_true")
+    ap.add_argument("--physical-coverage", action="store_true")
     args = ap.parse_args()
     report = review(args.case_dir.absolute(), read_regular(args.source.absolute()), args.receipt_sha256,
-                    args.aggregate.absolute(), args.aggregate_sha256, historical=args.historical)
+                    args.aggregate.absolute(), args.aggregate_sha256, historical=args.historical,
+                    physical_coverage=args.physical_coverage)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
