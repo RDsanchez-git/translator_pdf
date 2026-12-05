@@ -1,0 +1,200 @@
+"""Independent synthetic geometry witnesses, no provider invocation."""
+import hashlib
+import json
+from dataclasses import replace
+
+import fitz
+import pytest
+
+from core.extraction.document_evidence import (
+    EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage,
+)
+from infra.adapters.mineru_middle import PROFILE, EvidenceError
+from tools.evaluation.physical_coverage import observe_coverage
+from tools.evaluation.review_r5_native_capture import review
+
+pytestmark = pytest.mark.unit
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _blob(data):
+    return EvidenceBlob(_sha(data), data)
+
+
+def _pdf(*, blank=False, rotation=0, shifted=False):
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=200)
+        if not blank:
+            page.insert_text((50, 50), "ALPHA")
+            page.insert_text((150, 100), "BETA")
+            page.insert_text((50, 150), "HIDDEN", render_mode=3)
+        if shifted:
+            page.set_cropbox(fitz.Rect(20, 20, 280, 180))
+        page.set_rotation(rotation)
+        return doc.tobytes()
+
+
+def _block(name, box, parent=None):
+    return ObservedBlock(name, parent, 1, None, "text", "text", box, None,
+                         None, (), None, None, None)
+
+
+def _evidence(*, blank=False, rotation=0, shifted=False):
+    source = _blob(_pdf(blank=blank, rotation=rotation, shifted=shifted))
+    alpha = (0.1, 0.15, 0.4, 0.3) if not shifted else (0.08, 0.1, 0.35, 0.25)
+    beta = (0.45, 0.4, 0.7, 0.55) if not shifted else (0.45, 0.4, 0.7, 0.55)
+    w, h = (260, 160) if shifted else (300, 200)
+    return ExtractionEvidence(PROFILE, source, _blob(b"receipt"), _blob(b"native"),
+                              _blob(b"official"), (ObservedPage(1, w, h),),
+                              (_block("alpha", alpha), _block("beta", beta)), ())
+
+
+def _page(evidence):
+    report = observe_coverage(evidence)
+    assert report["scientific_admission"] == "NOT_EVALUATED"
+    assert report["source_sha256"] == evidence.source.sha256
+    assert report["native_sha256"] == evidence.native.sha256
+    page = report["pages"][0]
+    if "eligible" in page:
+        assert page["total_indices"] == page["eligible"] + sum(page["excluded"].values())
+    return page
+
+
+def test_real_characters_covered_and_invisible_excluded():
+    page = _page(_evidence())
+    assert page["counts"] == {"zero": 0, "one": 9, "multiple": 0}
+    assert page["excluded"]["not_painted_or_unknown_mode"] == 6
+    assert page["anomalies"] == []
+
+
+def test_missing_and_duplicate_spatial_regions_are_localized():
+    evidence = _evidence()
+    alpha, beta = evidence.blocks
+    page = _page(replace(evidence, blocks=(alpha,)))
+    assert page["counts"] == {"zero": 4, "one": 5, "multiple": 0}
+    assert "".join(a["character"] for a in page["anomalies"]) == "BETA"
+    assert all(a["locators"] == [] for a in page["anomalies"])
+    page = _page(replace(evidence, blocks=(alpha, beta, replace(alpha, locator="copy"))))
+    assert page["counts"] == {"zero": 0, "one": 4, "multiple": 5}
+    assert "".join(a["character"] for a in page["anomalies"]) == "ALPHA"
+    assert all(a["locators"] == ["alpha", "copy"] for a in page["anomalies"])
+
+
+def test_parent_not_counted_and_content_not_adjudicated():
+    evidence = _evidence()
+    alpha, beta = evidence.blocks
+    parent = _block("group", alpha.bbox)
+    grouped = replace(evidence, blocks=(parent, replace(alpha, parent="group"), beta))
+    assert _page(grouped) == _page(evidence)
+    changed = replace(evidence, blocks=(replace(alpha, literal="invented formula"), beta))
+    assert _page(changed) == _page(evidence)
+
+
+def test_no_eligible_characters_and_missing_boxes_not_pass():
+    assert _page(_evidence(blank=True))["status"] == "NO_ELIGIBLE_CHARACTERS"
+    evidence = _evidence()
+    alpha, beta = evidence.blocks
+    page = _page(replace(evidence, blocks=(alpha, replace(beta, bbox=None))))
+    assert page["status"] == "NOT_EVALUATED_MISSING_BOXES"
+    assert page["missing_leaf_boxes"] == ["beta"]
+    assert "counts" not in page
+    assert _page(replace(evidence, blocks=()))["counts"]["zero"] == 9
+
+
+def test_nonzero_page_origin():
+    page = _page(_evidence(shifted=True))
+    assert page["page_bbox_pt"] == (20, 20, 280, 180)
+    assert page["counts"] == {"zero": 0, "one": 9, "multiple": 0}
+
+
+def test_reject_rotation_and_dimension_mismatch():
+    with pytest.raises(EvidenceError, match="rotation"):
+        _page(_evidence(rotation=90))
+    with pytest.raises(EvidenceError, match="dimension"):
+        _page(replace(_evidence(), pages=(ObservedPage(1, 301, 200),)))
+
+
+def _capture(tmp_path):
+    source = _pdf()
+    case = tmp_path / "case"
+    folder = case / "capture"
+    folder.mkdir(parents=True)
+    doc = {"schema": "docvortex.middle", "schema_version": "2.0", "is_full_document": True,
+           "metadata": {"file_suffix": "pdf", "producer": {"name": "mineru", "version": "4.2.0"},
+                        "document": {"page_count": 1, "page_count_kind": "physical"}},
+           "extensions": {"mineru": {"tier": "basic", "parse_mode": "txt"},
+                          "docvortex_layout": {"version": 1, "pages": [
+                              {"page_idx": 0, "width_pt": 300, "height_pt": 200}]}},
+           "pages": [{"page_idx": 0, "blocks": [
+               {"type": "text", "index": 0, "bbox": [0.1, 0.15, 0.4, 0.3],
+                "content": [{"type": "text", "content": "ALPHA"}]}]}]}
+    native = json.dumps(doc).encode()
+    files = {"source.pdf": source, "native_middle.json": native,
+             "official/middle_json.json": native, "official/markdown.md": b"ALPHA",
+             "official/structured_content.json": b"[]"}
+    for name, data in files.items():
+        target = folder / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        target.write_bytes(data)
+    pins = {"synthetic": _sha(b"synthetic")}
+    helper = _sha(b"helper")
+    row = {"complete": True, "input_sha256": _sha(source), "pages": 1,
+           "native_schema": "docvortex.middle", "native_schema_version": "2.0",
+           "installed_versions": {"mineru": "4.2.0", "docvortex": "0.6.21"},
+           "effective": {"tier": "basic", "effort": "medium", "parse_mode": "txt",
+                         "image_analysis": True, "model_source": "local", "small_backend": "onnx",
+                         "onnx_device": "cpu", "llm_aided_title_leveling": False,
+                         "llm_aided_table_merge": False},
+           "package_pins": pins, "helper_sha256": helper,
+           "artifacts": [{"path": p, "bytes": len(d), "sha256": _sha(d)} for p, d in files.items()]}
+    receipt = json.dumps(row).encode()
+    (folder / "worker_result.json").write_bytes(receipt)
+    log = b"Synthetic"
+    (case / "worker.log").write_bytes(log)
+    summary = {"case": "synthetic", "status": "COMPLETE", "returncode": 0,
+               "active_processes_at_return": 0, "normal_zero_active_verified": True,
+               "log_sha256": _sha(log), "input_sha256": _sha(source), "result": row}
+    (case / "case_summary.json").write_text(json.dumps(summary))
+    aggregate = tmp_path / "aggregate.json"
+    data = json.dumps({"status": "CASES_COMPLETE_PENDING_REVIEW", "errors": [], "cases": [summary],
+                       "package_pins": pins, "helper_sha256": helper}).encode()
+    aggregate.write_bytes(data)
+    return case, source, _sha(receipt), aggregate, _sha(data)
+
+
+def test_review_opt_in_retains_original_report(tmp_path):
+    args = _capture(tmp_path.resolve())
+    old = review(*args)
+    new = review(*args, physical_coverage=True)
+    physical = new.pop("physical_coverage")
+    assert new == old
+    assert old["scientific_admission"] == "NOT_EVALUATED"
+    assert physical["pages"][0]["counts"] == {"zero": 4, "one": 5, "multiple": 0}
+
+
+def test_review_rejects_tampered_capture(tmp_path):
+    args = _capture(tmp_path.resolve())
+    target = args[0] / "capture/source.pdf"
+    target.write_bytes(b"changed")
+    with pytest.raises(EvidenceError, match="artifact identity mismatch"):
+        review(*args, physical_coverage=True)
+
+
+def test_cli_coverage_and_exclusive_output(tmp_path):
+    import subprocess
+    import sys
+
+    case, source, receipt, aggregate, digest = _capture(tmp_path.resolve())
+    output = tmp_path / "report.json"
+    command = [sys.executable, "-m", "tools.evaluation.review_r5_native_capture",
+               str(case), str(case / "capture/source.pdf"), receipt, str(aggregate),
+               digest, str(output), "--physical-coverage"]
+    subprocess.run(command, check=True, capture_output=True)
+    data = output.read_bytes()
+    assert json.loads(data)["physical_coverage"]["pages"][0]["counts"]["zero"] == 4
+    second = subprocess.run(command, check=False, capture_output=True)
+    assert second.returncode != 0
+    assert output.read_bytes() == data
