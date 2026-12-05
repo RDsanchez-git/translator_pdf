@@ -379,7 +379,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 
 | Grupo / control | DC primarios (§6.3) | Estado de ejecución | Resultado acreditado / residual inmediato | Documentos DC y PR / último checkpoint |
 |---|---|---|---|---|
-| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | IN_PROGRESS | PR105/106 integrados; PARTIAL alcanzado, D14 nativo real/consumo diagnóstico y DC-16 v1 aceptados, FAIL_OBSERVED científico. Incremento 3 DC-04/05/06 autorizado: evidencia física focal y necesidades consumidores, sin segunda extracción. | [DC-04](../DC/DC-04.md), [DC-05](../DC/DC-05.md), [DC-06](../DC/DC-06.md), [DC-03](../DC/DC-03.md), [DC-16](../DC/DC-16.md) |
+| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | IN_PROGRESS | PR105/106 integrados; PARTIAL alcanzado, D14 nativo real/consumo diagnóstico y DC-16 v1 aceptados, FAIL_OBSERVED científico. Incremento 3 DC-04/05/06: prueba física D14 completa, confirma conflictos y descarta corrección automática por cajas/cadenas; evaluar ModelJson previo a agrupación como evidencia, sin nueva inferencia; DC-04 §§2.1–2.3. | [DC-04](../DC/DC-04.md), [DC-05](../DC/DC-05.md), [DC-06](../DC/DC-06.md), [DC-03](../DC/DC-03.md), [DC-16](../DC/DC-16.md) |
 | G-R5-02 | DC-08, 09, 10 | NOT_STARTED | Requiere representación suficiente y garantías mínimas de ejecución; ninguna traducción integrada acreditada. | — |
 | G-R5-03 | DC-11, 12, 13, 14 | NOT_STARTED | Garantías mínimas pueden adelantarse cuando sean dependencia de G01/G02; mecanismo sucesor no acreditado. | — |
 | G-R5-04 | DC-15 | NOT_STARTED | Requiere representación, inferencia y publicación suficientes; anticipar porción vertical necesaria; ningún PDF español integrado acreditado. | — |
@@ -409,6 +409,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 | 2026-12-05 | G-R5-01 / DC-02/03/16 | PR106 Board favorable operacional condicionado; a0700477 dos ADD PASS, 470 unitarios; DC-16 baseline D14 v1 según §6.5.1. | IN_REVIEW, CI definitivo y auditoría final de tests/benchmark pendientes; no merge ni cierre DC/GAP. |
 | 2026-12-05 | G-R5-01 / DC-02/03/16 | PR106 FAVORABLE Board, CI 47483149332 3/3, merge owner autorizado `61bc4017530e3d1a71d0cdd0c1cee65dece7b83e`. | PARTIAL alcanzado, DC/GAP OPEN, FAIL_OBSERVED científico; benchmark v1 aceptado. |
 | 2026-12-05 | G-R5-01 / DC-04/05/06 | Owner autoriza incremento 3 sobre nueva baseline; contrato y prueba discriminante física focal en DC-04. | IN_PROGRESS, no nueva inferencia ni cambio de pipeline sin contrato operativo concreto. |
+| 2026-12-05 | G-R5-01 / DC-04/05/06 | Contraste físico real D14 y testigos históricos focales; no corrección por texto/caja, evidencia ModelJson anterior a agrupación candidata, DC-04 §§2.1–2.3. | IN_PROGRESS de investigación; sin cambio productivo ni benchmark, no nuevo efecto material autorizado. |
 
 ---
 
