@@ -209,3 +209,94 @@ def test_reject_omitted_native_page_despite_matching_physical_count():
     with pytest.raises(EvidenceError) as error:
         adapt_mineru_middle(**_kwargs(pdf, middle))
     assert str(error.value) == "[R5-EXTRACT-001] incomplete page coverage"
+
+
+def _supervised_capture(tmp_path):
+    pdf, middle = _fixture()
+    args = _kwargs(pdf, middle)
+    case_dir = tmp_path / "D14"
+    capture = case_dir / "capture"
+    files = {
+        "source.pdf": pdf,
+        "native_middle.json": args["native_json"],
+        "official/middle_json.json": args["official_json"],
+        "official/markdown.md": b"Synthetic development witness",
+        "official/structured_content.json": b"[]",
+        "official/images/figure.jpg": args["assets"]["images/figure.jpg"],
+    }
+    for path, data in files.items():
+        target = capture / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    receipt = json.loads(args["receipt_json"])
+    pins = {"capture.py": _sha(b"synthetic capture code")}
+    helper = _sha(b"synthetic supervisor code")
+    receipt.update(package_pins=pins, helper_sha256=helper,
+                   artifacts=[{"path": p, "sha256": _sha(b), "bytes": len(b)}
+                              for p, b in files.items()])
+    receipt_bytes = _encode(receipt)
+    (capture / "worker_result.json").write_bytes(receipt_bytes)
+    log = b"Synthetic supervised capture complete"
+    (case_dir / "worker.log").write_bytes(log)
+    case = {
+        "case": "synthetic", "status": "COMPLETE", "returncode": 0,
+        "active_processes_at_return": 0, "normal_zero_active_verified": True,
+        "cleanup_errors": [], "log_sha256": _sha(log),
+        "input_sha256": _sha(pdf), "result": receipt,
+    }
+    (case_dir / "case_summary.json").write_bytes(_encode(case))
+    aggregate = tmp_path / "aggregate.json"
+    aggregate_bytes = _encode({
+        "status": "CASES_COMPLETE_PENDING_REVIEW", "errors": [],
+        "cases": [case], "package_pins": pins, "helper_sha256": helper,
+    })
+    aggregate.write_bytes(aggregate_bytes)
+    return case_dir, pdf, _sha(receipt_bytes), aggregate, _sha(aggregate_bytes)
+
+
+def test_review_complete_supervised_capture(tmp_path):
+    # The filesystem, receipt and projection are real; the provider payload is synthetic.
+    from tools.evaluation.review_r5_native_capture import review
+
+    args = _supervised_capture(tmp_path.resolve())
+    out = review(*args)
+    case_dir, source, receipt_pin, _, aggregate_pin = args
+    assert out["status"] == "OBSERVATIONS_ONLY"
+    assert out["scientific_admission"] == "NOT_EVALUATED"
+    assert out["historical"] is False
+    assert out["source_sha256"] == _sha(source)
+    assert out["receipt_sha256"] == receipt_pin
+    assert out["aggregate_sha256"] == aggregate_pin
+    assert out["native_sha256"] == _sha(
+        (case_dir / "capture/native_middle.json").read_bytes())
+    assert out["pages"] == [{"number": 1, "width_pt": 612.0, "height_pt": 792.0}]
+    paragraph, group, caption, body = out["blocks"]
+    assert [b["role"] for b in out["blocks"]] == [
+        "text", "figure", "caption", "visual_body"]
+    assert paragraph["reported_continuation"] is True
+    assert [s["text"] for s in paragraph["spans"]] == [
+        "x", r"\mu_p=", r"(\sqrt{n-1}+\sqrt p)^2"]
+    assert caption["parent"] == body["parent"] == group["locator"]
+    assert body["literal"] == ""
+    assert body["asset_path"] == "images/figure.jpg"
+    assert out["assets"] == [{"path": "images/figure.jpg",
+                             "sha256": _sha(b"synthetic asset bytes")}]
+
+
+def test_review_rejects_tampered_snapshot(tmp_path):
+    from tools.evaluation.review_r5_native_capture import review
+
+    args = _supervised_capture(tmp_path.resolve())
+    case_dir, source, _, aggregate, _ = args
+    snapshot = case_dir / "capture/source.pdf"
+    receipt = case_dir / "capture/worker_result.json"
+    original_receipt = receipt.read_bytes()
+    original_aggregate = aggregate.read_bytes()
+    tampered = bytes([source[0] ^ 1]) + source[1:]
+    snapshot.write_bytes(tampered)
+    with pytest.raises(EvidenceError) as error:
+        review(*args)
+    assert str(error.value) == "artifact identity mismatch"
+    assert snapshot.read_bytes() == tampered
+    assert receipt.read_bytes() == original_receipt
+    assert aggregate.read_bytes() == original_aggregate

@@ -5,7 +5,8 @@ import math
 import re
 from collections.abc import Mapping
 
-import fitz
+import pypdfium2 as pdfium
+from pypdfium2 import raw as pdfium_raw
 
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
@@ -122,17 +123,20 @@ def _artifact(records: Mapping[str, dict[str, object]], path: str, data: bytes) 
 
 def _physical_pages(data: bytes) -> tuple[ObservedPage, ...]:
     try:
-        with fitz.open(stream=data, filetype="pdf") as doc:
-            _require(doc.is_pdf and not doc.is_encrypted and doc.page_count > 0,
+        with pdfium.PdfDocument(data) as doc:
+            _require(pdfium_raw.FPDF_GetSecurityHandlerRevision(doc.raw) == -1 and len(doc) > 0,
                      "PDF must be readable and unencrypted")
             pages = []
-            for i in range(doc.page_count):
-                page = doc.load_page(i)
-                _require(page.rotation == 0, "rotated pages outside first increment")
-                width, height = float(page.rect.width), float(page.rect.height)
-                _require(math.isfinite(width) and math.isfinite(height) and
-                         width > 0 and height > 0, "invalid physical dimensions")
-                pages.append(ObservedPage(i + 1, width, height))
+            for i in range(len(doc)):
+                page = doc[i]
+                try:
+                    _require(page.get_rotation() == 0, "rotated pages outside first increment")
+                    width, height = page.get_size()
+                    _require(math.isfinite(width) and math.isfinite(height) and
+                             width > 0 and height > 0, "invalid physical dimensions")
+                    pages.append(ObservedPage(i + 1, width, height))
+                finally:
+                    page.close()
             return tuple(pages)
     except EvidenceError:
         raise
