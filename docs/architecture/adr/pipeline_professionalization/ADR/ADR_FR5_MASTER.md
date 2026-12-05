@@ -359,7 +359,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 
 | Grupo / control | DC primarios (§6.3) | Estado de ejecución | Resultado acreditado / residual inmediato | Documentos DC y PR / último checkpoint |
 |---|---|---|---|---|
-| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | BLOCKED | PR105 integrado (PARTIAL alcanzado); segundo incremento captura/consumo preparados, 41/41 focales, históricos 5/5 + S rechazo; preflight v1 conforme; lanzamiento STOPPED antes de init/parse (gate PID/Job); gate v2 preparado, 8/8 sintéticos; probe real Windows pendiente, DC-03 incremento 2 §§6.1–6.2. | [DC-03](../DC/DC-03.md), [DC-02](../DC/DC-02.md) |
+| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | IN_PROGRESS | PR105 integrado (PARTIAL alcanzado); segundo incremento captura/consumo preparados, 41/41 focales, históricos 5/5 + S rechazo; preflight v1 conforme; lanzamiento STOPPED antes de init/parse (gate PID/Job); probe real v2 conforme, pertenencia exacta y zero activos; lanzamiento D14 pendiente de confirmación material y revalidación, DC-03 incremento 2 §6.3. | [DC-03](../DC/DC-03.md), [DC-02](../DC/DC-02.md) |
 | G-R5-02 | DC-08, 09, 10 | NOT_STARTED | Requiere representación suficiente y garantías mínimas de ejecución; ninguna traducción integrada acreditada. | — |
 | G-R5-03 | DC-11, 12, 13, 14 | NOT_STARTED | Garantías mínimas pueden adelantarse cuando sean dependencia de G01/G02; mecanismo sucesor no acreditado. | — |
 | G-R5-04 | DC-15 | NOT_STARTED | Requiere representación, inferencia y publicación suficientes; anticipar porción vertical necesaria; ningún PDF español integrado acreditado. | — |
@@ -384,6 +384,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 | 2026-12-04 | G-R5-01 / incremento 2 | Captura/consumo y sustitución PDFium implementados; DC-03 incremento 2 §§4–6, testigos focales 41/41 y 5/5 históricos. | BLOCKED para ejecución material: preflight privado preparado, host/licencia pendientes; no extracción nueva ni merge. |
 | 2026-12-05 | G-R5-01 / incremento 2 | PR106 CI 47456897748 3/3; preflight v1 conforme, D14 STOPPED antes de init/parse por gate Job; DC-03 §6.1. | BLOCKED, corregir gate y verificar probe sin modelo, preservar v1. |
 | 2026-12-05 | G-R5-01 / incremento 2 | Instrumento privado v2 con Job exacto, 8/8 testigos sintéticos, DC-03 §6.2. | BLOCKED, entregar preflight v2 sin modelos; validar pertenencia real y autorizar nueva ejecución. |
+| 2026-12-05 | G-R5-01 / incremento 2 | PR106 CI 47473183842 3/3; preflight v2 real conforme, Job exacto y PID distinto, DC-03 §6.3. | IN_PROGRESS condicionado a autorización material y revalidación; D14 NOT_RUN, sin merge. |
 
 ---
 
