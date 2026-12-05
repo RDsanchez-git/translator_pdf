@@ -359,7 +359,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 
 | Grupo / control | DC primarios (§6.3) | Estado de ejecución | Resultado acreditado / residual inmediato | Documentos DC y PR / último checkpoint |
 |---|---|---|---|---|
-| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | IN_PROGRESS | PR105 integrado (PARTIAL alcanzado); segundo incremento autorizado, ejecución nativa D14 y consumo focal; preflight material pendiente. | [DC-03](../DC/DC-03.md), [DC-02](../DC/DC-02.md) |
+| G-R5-01 | DC-02, 03, 04, 05, 06, 07 | BLOCKED | PR105 integrado (PARTIAL alcanzado); segundo incremento captura/consumo preparados, 41/41 focales, históricos 5/5 + S rechazo; preflight host/licencia y ejecución real pendientes. | [DC-03](../DC/DC-03.md), [DC-02](../DC/DC-02.md) |
 | G-R5-02 | DC-08, 09, 10 | NOT_STARTED | Requiere representación suficiente y garantías mínimas de ejecución; ninguna traducción integrada acreditada. | — |
 | G-R5-03 | DC-11, 12, 13, 14 | NOT_STARTED | Garantías mínimas pueden adelantarse cuando sean dependencia de G01/G02; mecanismo sucesor no acreditado. | — |
 | G-R5-04 | DC-15 | NOT_STARTED | Requiere representación, inferencia y publicación suficientes; anticipar porción vertical necesaria; ningún PDF español integrado acreditado. | — |
@@ -381,6 +381,7 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 | 2026-12-04 | G-R5-01 / DC-02/03 | PR105: segunda revisión Board, tests `93877c6451d8d2e526e17da8c2c73a28b9423e32`; expediente DC-03 §§4–6 reconciliado. | 31/31 focales; 5/5 históricos + S rechazo, 120/120 roles. DC/GAP OPEN, CI final y merge pendientes. |
 | 2026-12-04 | G-R5-01 / DC-02/03 | PR105 dictamen favorable Board, CI 47446392594 3/3, owner autoriza merge; nueva baseline `c6b4774a821ffc7f10510923148149516288bb82`. | PARTIAL alcanzado, DC/GAP OPEN; no adopción productiva. |
 | 2026-12-04 | G-R5-01 / incremento 2 | Owner autoriza siguiente incremento; contrato previo D14 y ejecución nativa en DC-03. | IN_PROGRESS, preflight host y licencia pendientes; no efecto material. |
+| 2026-12-04 | G-R5-01 / incremento 2 | Captura/consumo y sustitución PDFium implementados; DC-03 incremento 2 §§4–6, testigos focales 41/41 y 5/5 históricos. | BLOCKED para ejecución material: preflight privado preparado, host/licencia pendientes; no extracción nueva ni merge. |
 
 ---
 
