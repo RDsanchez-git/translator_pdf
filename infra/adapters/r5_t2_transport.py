@@ -104,8 +104,9 @@ def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
             require(event.get("content") == "" and event.get("tokens") == [], "terminal payload")
             continue
         delta, tokens = event.get("content"), event.get("tokens")
-        require(event.get("stop") is False and isinstance(delta, str)
-                and isinstance(tokens, list) and len(tokens) == 1
+        if not isinstance(delta, str) or not isinstance(tokens, list):
+            raise ValueError("[R5-T2-TRANSPORT] invalid delta")
+        require(event.get("stop") is False and len(tokens) == 1
                 and type(tokens[0]) is int and 0 <= tokens[0] < 248320,
                 "invalid delta")
         ids.extend(tokens)
