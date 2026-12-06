@@ -184,5 +184,10 @@ def test_reserved_inventory_inconsistency(candidate, monkeypatch):
     data["reserved_ids"].pop()
     changed = encode(data)
     monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(changed))
+    # A changed vocabulary also changes the profile identity. First verify
+    # that the stale record is rejected, then isolate the inventory check.
+    with pytest.raises(ProtectedUnitError, match="tokenization binding mismatch"):
+        prepare((obj, prompt, record, changed))
+    record["profile_digest"] = prep.profile_digest()
     with pytest.raises(ProtectedUnitError, match="reserved inventory"):
         prepare((obj, prompt, record, changed))
