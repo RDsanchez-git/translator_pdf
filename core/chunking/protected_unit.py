@@ -1,0 +1,134 @@
+"""Focal preparation from admitted evidence and an explicit adjudicated selection.
+
+This is not a document planner or a scientific admission mechanism.
+"""
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
+import re
+from typing import Literal
+import unicodedata
+
+from core.extraction.document_evidence import ExtractionEvidence
+
+
+class ProtectedUnitError(ValueError):
+    """Selection or protected content outside the supported contract."""
+
+
+def require(condition: bool, reason: str) -> None:
+    if not condition:
+        raise ProtectedUnitError(f"[R5-UNIT-001] {reason}")
+
+
+def validate_text(value: str, *, prose: bool) -> None:
+    require(isinstance(value, str) and bool(value), "empty or invalid content")
+    require(not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} or c == "\ufffd"
+                    for c in value), "unsupported control or invalid character")
+    require(not prose or ("{" not in value and "}" not in value), "reserved marker namespace")
+
+
+def identity(value: object) -> str:
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedPiece:
+    locator: str
+    start: int
+    end: int
+    adjudicated: str
+
+
+@dataclass(frozen=True, slots=True)
+class UnitPiece:
+    selection: SelectedPiece
+    kind: Literal["text", "math"]
+    raw: str
+    occurrence: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedUnit:
+    source_sha256: str
+    native_sha256: str
+    reference_sha256: str
+    block_locator: str
+    pieces: tuple[UnitPiece, ...]
+
+    @property
+    def digest(self) -> str:
+        return identity({"contract": "r5.protected-unit.v1", "languages": ["en", "es"],
+                         **asdict(self)})
+
+
+@dataclass(frozen=True, slots=True)
+class RestoredSpan:
+    kind: Literal["text", "math"]
+    text: str
+    locator: str | None = None
+    occurrence: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RestoredUnit:
+    unit_digest: str
+    objective_digest: str
+    spans: tuple[RestoredSpan, ...]
+    scientific_admission: Literal["NOT_EVALUATED"] = "NOT_EVALUATED"
+
+
+def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha256: str,
+                 reference_sha256: str, block_locator: str,
+                 selection: tuple[SelectedPiece, ...]) -> ProtectedUnit:
+    """Caller supplies admitted evidence and a separately verified adjudication.
+
+    Character offsets refer to native Unicode strings. No normalization or
+    semantic completeness inference is performed here.
+    """
+    require(all(re.fullmatch(r"[0-9a-f]{64}", value) is not None
+                for value in (source_sha256, native_sha256, reference_sha256)), "invalid identity")
+    require(source_sha256 == evidence.source.sha256 and native_sha256 == evidence.native.sha256,
+            "source/native identity mismatch")
+    blocks = tuple(block for block in evidence.blocks if block.locator == block_locator)
+    require(len(blocks) == 1, "unknown or ambiguous block")
+    block = blocks[0]
+    require(block.role == "text" and not any(b.parent == block_locator for b in evidence.blocks)
+            and block.literal is None and block.asset_path is None, "unsupported block")
+    require(bool(selection), "empty selection")
+    locators = {span.locator: i for i, span in enumerate(block.spans)}
+    require(len(locators) == len(block.spans), "ambiguous span locator")
+    selected = {piece.locator for piece in selection}
+    require(not any(span.locator in selected for other in evidence.blocks if other is not block
+                    for span in other.spans), "ambiguous document span locator")
+    pieces: list[UnitPiece] = []
+    previous: int | None = None
+    occurrence = 0
+    for i, piece in enumerate(selection):
+        index = locators.get(piece.locator)
+        if index is None:
+            raise ProtectedUnitError("[R5-UNIT-001] unknown span locator")
+        require(previous is None or index == previous + 1, "nonconsecutive selection")
+        previous = index
+        span = block.spans[index]
+        require(not span.styles and span.link_target is None, "unsupported style or link")
+        if span.kind not in ("text", "math"):
+            raise ProtectedUnitError("[R5-UNIT-001] unsupported span kind")
+        require(type(piece.start) is int and type(piece.end) is int
+                and 0 <= piece.start < piece.end <= len(span.text), "invalid character range")
+        require((i == 0 or piece.start == 0)
+                and (i == len(selection) - 1 or piece.end == len(span.text)), "incomplete interval")
+        raw = span.text[piece.start:piece.end]
+        validate_text(raw, prose=span.kind == "text")
+        validate_text(piece.adjudicated, prose=span.kind == "text")
+        if span.kind == "math":
+            require(piece.start == 0 and piece.end == len(span.text)
+                    and bool(raw.strip()) and bool(piece.adjudicated.strip()), "incomplete mathematics")
+            pieces.append(UnitPiece(piece, "math", raw, occurrence))
+            occurrence += 1
+        else:
+            pieces.append(UnitPiece(piece, "text", raw, None))
+    require(occurrence > 0 and any(p.kind == "text" and p.selection.adjudicated.strip()
+                                   for p in pieces), "mixed unit required")
+    return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block_locator, tuple(pieces))
