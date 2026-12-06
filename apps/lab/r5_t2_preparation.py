@@ -163,7 +163,7 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
     body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
             "top_k": 0, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
             "presence_penalty": 0.0, "frequency_penalty": 0.0, "dry_multiplier": 0.0,
-            "ignore_eos": False, "stop": [], "cache_prompt": False, "stream": True,
+            "ignore_eos": False, "stop": ["<|im_end|>"], "cache_prompt": False, "stream": True,
             "return_tokens": True, "n_cmpl": 1, "id_slot": 0, "n_probs": 0}
     encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return PreparedRequest(objective.digest, profile_digest(), sha(prompt),

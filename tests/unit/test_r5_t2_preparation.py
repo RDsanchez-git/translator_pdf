@@ -124,7 +124,7 @@ def test_request_exact_bytes_and_binding(candidate):
     assert body == {"prompt": record["token_ids"], "n_predict": 2048, "temperature": 0.0,
                     "seed": 42, "top_k": 0, "top_p": 1.0, "min_p": 0.0,
                     "repeat_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0,
-                    "dry_multiplier": 0.0, "ignore_eos": False, "stop": [],
+                    "dry_multiplier": 0.0, "ignore_eos": False, "stop": ["<|im_end|>"],
                     "cache_prompt": False, "stream": True, "return_tokens": True,
                     "n_cmpl": 1, "id_slot": 0, "n_probs": 0}
     assert request.request_sha256 == prep.sha(request.body)
