@@ -2,12 +2,14 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
-from infra.adapters.r5_t2_transport import parse_response, SETTINGS
+from infra.adapters.r5_t2_transport import parse_response, send_once, SETTINGS
 from tests.unit.test_r5_t2_preparation import candidate, captured, prepare
 
 pytestmark = pytest.mark.unit
@@ -168,3 +170,38 @@ def test_incomplete_closure(session, monkeypatch, field, value):
 def test_sse_rejection(session, change):
     with pytest.raises(ValueError):
         parse_response(change(stream(session)), session[0].body, session[3], effect._model())
+
+
+def test_real_loopback_exact_bytes(session, tmp_path):
+    """Real HTTP framing, synthetic response, no inference or external network."""
+    body = session[0].body
+    raw = stream(session)
+    received = []
+    checks = []
+    stops = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, self.headers["Content-Type"],
+                             self.headers["Authorization"], data))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            target = tmp_path / "received.sse"
+            send_once(server.server_address[1], "synthetic", body, target,
+                      lambda: checks.append(True), lambda: stops.append(True))
+            assert received == [("/completion", "application/json", "Bearer synthetic", body)]
+            assert target.read_bytes() == raw
+            assert checks and not stops
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+        assert not worker.is_alive()
