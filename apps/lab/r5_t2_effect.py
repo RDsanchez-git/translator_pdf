@@ -1,0 +1,173 @@
+"""Development-only durable, one-effect custody for an already admitted T2 request.
+
+Cooperative local host/process-crash model. A trusted shell verifies physical
+closure; these functions do not make a JSON assertion proof of that closure.
+No deletion, reset, alternative output directory or automatic replay.
+"""
+from collections.abc import Callable
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+
+from apps.lab.r5_t2_preparation import PreparedRequest, sha, profile_digest
+from core.chunking.protected_unit import RestoredUnit, identity, require
+from infra.adapters.index_translate_unit import PreparedObjective, restore_objective
+from infra.adapters.mineru_capture import read_regular
+from infra.adapters.r5_t2_transport import parse_response, send_once
+
+ROOT_NAME = "investigacion_traductor_extractor"
+AUTHORITY_NAME = "pprof_r5_t2_effect_authority_v1"
+MODEL_NAME = "Index-Translate-9B.Q8_0.gguf"
+
+
+def _json(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      allow_nan=False).encode("utf-8")
+
+
+def _write(path: Path, data: bytes) -> None:
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _directory(path: Path) -> None:
+    # read_regular's same no-reparse contract, extended to a directory.
+    import stat
+
+    for item in (path, *path.parents):
+        info = item.lstat()
+        require(not stat.S_ISLNK(info.st_mode)
+                and not getattr(info, "st_file_attributes", 0) & 0x400, "reparse authority path")
+    require(path.is_dir(), "authority is not a directory")
+
+
+def effect_digest(request: PreparedRequest) -> str:
+    # Not keyed by authorization or tokenization receipt: no second attempt
+    # for the same objective/profile/effective request under another mandate.
+    return identity({"contract": "r5.t2.effect.v1", "objective": request.objective_digest,
+                     "profile": request.profile_digest, "request": request.request_sha256})
+
+
+def mandate_fields(request: PreparedRequest) -> dict[str, object]:
+    return {"contract": "r5.t2.owner-mandate.v1", "root": ROOT_NAME,
+            "effect": effect_digest(request), "candidate": request.digest,
+            "objective": request.objective_digest, "profile": request.profile_digest,
+            "request": request.request_sha256, "prompt": request.prompt_sha256,
+            "tokenization": request.tokenization_sha256, "max_attempts": 1}
+
+
+def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str) -> None:
+    require(request.profile_digest == profile_digest(), "profile differs")
+    require(sha(mandate) == expected_mandate_sha, "mandate pin differs")
+    value = json.loads(mandate)
+    expected = mandate_fields(request)
+    require(isinstance(value, dict) and value == expected
+            and type(value["max_attempts"]) is int, "mandate binding differs")
+    # The trusted caller supplies the independently approved mandate pin and
+    # a PreparedRequest from prepare_request, not an arbitrary deserialized DTO.
+
+
+def _location(request: PreparedRequest) -> Path:
+    return Path.home().absolute() / ROOT_NAME / AUTHORITY_NAME / effect_digest(request)
+
+
+def _binding(request: PreparedRequest, mandate: bytes) -> dict[str, str]:
+    return {"effect": effect_digest(request), "candidate": request.digest,
+            "mandate": sha(mandate), "request": request.request_sha256}
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedEffect:
+    request: PreparedRequest
+    mandate: bytes
+    directory: Path
+
+
+def reserve(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str) -> ReservedEffect:
+    """Reserve even before server startup; any partial reservation blocks replay."""
+    _validate(request, mandate, expected_mandate_sha)
+    folder = _location(request)
+    _directory(folder.parent.parent)
+    folder.parent.mkdir(exist_ok=True)
+    _directory(folder.parent)
+    folder.mkdir(exist_ok=False)
+    _write(folder / "mandate.json", mandate)
+    _write(folder / "request.json", request.body)
+    return ReservedEffect(request, mandate, folder)
+
+
+def _verify_files(request: PreparedRequest, mandate: bytes, folder: Path) -> None:
+    require(folder == _location(request), "authority location differs")
+    _directory(folder)
+    require(read_regular(folder / "mandate.json") == mandate
+            and read_regular(folder / "request.json") == request.body, "custody bytes differ")
+
+
+def dispatch(reservation: ReservedEffect, port: int, key: str,
+             check: Callable[[], None], stop: Callable[[], None]) -> None:
+    """Called only inside the authorized supervised worker after effective admission."""
+    request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
+    _verify_files(request, mandate, folder)
+    check()
+    _write(folder / "STARTED.json", _json({"state": "STARTED", **_binding(request, mandate)}))
+    send_once(port, key, request.body, folder / "transport.sse", check, stop)
+
+
+def _started(request: PreparedRequest, mandate: bytes, folder: Path) -> bytes:
+    raw = read_regular(folder / "STARTED.json")
+    require(raw == _json({"state": "STARTED", **_binding(request, mandate)}), "STARTED differs")
+    return raw
+
+
+def _model() -> str:
+    return str(Path.home().absolute() / ROOT_NAME / "pprof_t2_acquisition" / MODEL_NAME)
+
+
+def _observe(request: PreparedRequest, mandate: bytes, prompt: bytes, closure: dict,
+             folder: Path) -> tuple[str, dict[str, object]]:
+    _verify_files(request, mandate, folder)
+    started = _started(request, mandate, folder)
+    require(sha(prompt) == request.prompt_sha256, "prompt differs")
+    raw = read_regular(folder / "transport.sse")
+    expected = {"effect": effect_digest(request), "started_sha256": sha(started),
+                "transport_sha256": sha(raw), "worker_returncode": 0,
+                "active_processes_at_return": 0, "active_processes_before_close": 0,
+                "server_stopped": True, "job_closed": True, "errors": [], "http_status": 200}
+    require(closure == expected
+            and all(type(closure[k]) is type(v) for k, v in expected.items()),
+            "supervision closure mismatch")
+    text = parse_response(raw, request.body, prompt, _model())
+    receipt = {"contract": "r5.t2.confirmed-response.v1", "state": "RESPONSE_CONFIRMED",
+               **_binding(request, mandate), "started_sha256": sha(started),
+               "transport_sha256": sha(raw), "closure": closure,
+               "response_sha256": sha(text.encode("utf-8")),
+               "scientific_admission": "NOT_EVALUATED"}
+    return text, receipt
+
+
+def confirm(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
+            prompt: bytes, closure: dict) -> None:
+    """Trusted supervisor only, after verified physical closure and complete HTTP."""
+    _validate(request, mandate, expected_mandate_sha)
+    folder = _location(request)
+    _, receipt = _observe(request, mandate, prompt, closure, folder)
+    with (folder / "transport.sse").open("r+b") as stream:
+        os.fsync(stream.fileno())
+    _write(folder / "receipt.json", _json(receipt))
+
+
+def recover(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
+            prompt: bytes, objective: PreparedObjective) -> RestoredUnit:
+    """Read-only recovery. Marker rejection does not revoke response confirmation."""
+    _validate(request, mandate, expected_mandate_sha)
+    require(objective.digest == request.objective_digest, "objective differs")
+    folder = _location(request)
+    _directory(folder)
+    saved = read_regular(folder / "receipt.json")
+    record = json.loads(saved)
+    text, receipt = _observe(request, mandate, prompt, record["closure"], folder)
+    require(saved == _json(receipt), "receipt differs")
+    return restore_objective(objective, text, request.objective_digest)
