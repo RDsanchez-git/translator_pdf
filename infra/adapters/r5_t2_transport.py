@@ -14,6 +14,8 @@ from collections.abc import Callable
 
 MIB = 1024 * 1024
 LIMIT = 570
+# Effective EOG IDs of the pinned T2 vocabulary, DC-04 §8.5.
+EOG_IDS = frozenset((248044, 248046, 248063, 248064, 248065))
 SETTINGS = ("n_predict", "temperature", "seed", "top_k", "top_p", "min_p",
             "repeat_penalty", "presence_penalty", "frequency_penalty",
             "dry_multiplier", "ignore_eos", "stop", "stream")
@@ -44,12 +46,37 @@ def send_once(port: int, key: str, body: bytes, target: Path,
                 if response.status != 200 or "text/event-stream" not in response.getheader("Content-Type", ""):
                     stream.write(response.read(2 * MIB))
                     raise ValueError("unexpected completion transport")
+                headers = response.getheaders()
+                encodings = [v.lower() for k, v in headers if k.lower() == "transfer-encoding"]
+                lengths = [v for k, v in headers if k.lower() == "content-length"]
+                expected_size: int | None = None
+                if encodings:
+                    require(encodings == ["chunked"] and not lengths and response.chunked,
+                            "unsupported HTTP framing")
+                else:
+                    require(len(lengths) == 1 and lengths[0].isascii() and lengths[0].isdecimal(),
+                            "unsupported HTTP framing")
+                    expected_size = int(lengths[0])
+                    require(0 < expected_size <= 16 * MIB and response.length == expected_size,
+                            "invalid HTTP body length")
                 size = 0
-                while line := response.readline(2 * MIB + 1):
-                    size += len(line)
-                    require(size <= 16 * MIB and len(line) <= 2 * MIB, "SSE size guard")
-                    stream.write(line)
+                pending = 0
+                # readline()/peek() can hide an incomplete chunked terminator.
+                # Bounded read1() retains the standard decoder's IncompleteRead.
+                while data := response.read1(64 * 1024):
+                    size += len(data)
+                    require(size <= 16 * MIB, "SSE size guard")
+                    lines = data.split(b"\n")
+                    if len(lines) > 1:
+                        require(pending + len(lines[0]) + 1 <= 2 * MIB
+                                and all(len(line) + 1 <= 2 * MIB for line in lines[1:-1]),
+                                "SSE size guard")
+                        pending = 0
+                    pending += len(lines[-1])
+                    require(pending <= 2 * MIB, "SSE size guard")
+                    stream.write(data)
                     stream.flush()
+                require(expected_size is None or size == expected_size, "incomplete HTTP body")
         except BaseException as exc:
             errors.append(exc)
         finally:
@@ -124,6 +151,7 @@ def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
     require(final["id_slot"] == 0 and final["truncated"] is False
             and final["stop_type"] == "eos" and final["stopping_word"] == "<|im_end|>"
             and bool(ids) and ids[-1] == 248046, "terminal contract mismatch")
+    require(not EOG_IDS.intersection(ids[:-1]), "premature EOG token")
     require(type(final["tokens_predicted"]) is int and final["tokens_predicted"] == len(ids)
             and type(final["tokens_evaluated"]) is int and final["tokens_evaluated"] == input_count,
             "terminal counters mismatch")

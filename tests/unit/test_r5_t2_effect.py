@@ -2,6 +2,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
@@ -201,6 +202,67 @@ def test_real_loopback_exact_bytes(session, tmp_path):
             assert received == [("/completion", "application/json", "Bearer synthetic", body)]
             assert target.read_bytes() == raw
             assert checks and not stops
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+        assert not worker.is_alive()
+
+
+@pytest.mark.parametrize("premature", [248044, 248046, 248063, 248064, 248065])
+def test_premature_eog(session, premature):
+    first, end, terminal = [json.loads(line[6:]) for line in stream(session).splitlines() if line]
+    early = dict(end, tokens=[premature], tokens_predicted=2)
+    following = dict(first, tokens=[456], content=" Sigue.", tokens_predicted=3)
+    end["tokens_predicted"] = 4
+    terminal["tokens_predicted"] = 4
+    terminal["timings"]["predicted_n"] = 4
+    raw = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n"
+                   for e in (first, early, following, end, terminal))
+    with pytest.raises(ValueError, match="premature EOG token"):
+        parse_response(raw, session[0].body, session[3], effect._model())
+
+
+@pytest.mark.parametrize("framing", ["length", "chunked"])
+def test_incomplete_http_framing(session, tmp_path, framing):
+    """A complete SSE terminal does not establish HTTP body completion."""
+    body, raw = session[0].body, stream(session)
+    assert parse_response(raw, body, session[3], effect._model()) == "Una base de {v0}."
+    received = []
+    stops = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            received.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            if framing == "length":
+                self.send_header("Content-Length", str(len(raw) + 1))
+                wire = raw
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
+                wire = f"{len(raw):x}\r\n".encode() + raw + b"\r\n"
+            self.end_headers()
+            self.wfile.write(wire)
+            self.close_connection = True
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            target = tmp_path / "incomplete.sse"
+            with pytest.raises(RuntimeError, match="completion transport failed") as error:
+                send_once(server.server_address[1], "synthetic", body, target,
+                          lambda: None, lambda: stops.append(True))
+            cause = error.value.__cause__
+            if framing == "length":
+                assert isinstance(cause, ValueError) and "incomplete HTTP body" in str(cause)
+            else:
+                assert isinstance(cause, IncompleteRead)
+            assert received == [body] and stops == [True]
+            assert target.read_bytes() == raw
         finally:
             server.shutdown()
             worker.join(timeout=5)
