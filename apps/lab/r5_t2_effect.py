@@ -11,7 +11,8 @@ import os
 import re
 from pathlib import Path
 
-from apps.lab.r5_t2_preparation import PreparedRequest, sha, profile_digest
+from apps.lab.r5_t2_preparation import PreparedRequest, prepare_document_requests, sha, profile_digest
+from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, restore_objective
 from infra.adapters.mineru_capture import read_regular
@@ -286,3 +287,53 @@ def recover(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
     text, receipt = _observe(request, mandate, prompt, record["closure"], folder)
     require(saved == _json(receipt), "receipt differs")
     return restore_objective(objective, text, request.objective_digest)
+
+
+def dispatch_document(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
+    port: int, key: str, check: Callable[[], None], stop: Callable[[], None],
+) -> tuple[str, ...]:
+    """Serial consumption inside one trusted, exclusively supervised worker.
+
+    The caller establishes physical session authority, native measurement
+    provenance and all effective guards. Returned hashes are observations,
+    not confirmed receipts. Confirmation still requires physical closure.
+    """
+    stopped = False
+
+    def stop_once() -> None:
+        nonlocal stopped
+        if not stopped:
+            stopped = True
+            stop()
+
+    try:
+        requests = prepare_document_requests(document, measurements, vocabulary_json)
+        require(len(reservations) == len(requests), "document reservation coverage mismatch")
+        require(len({effect_digest(request) for request in requests}) == len(requests),
+                "duplicate document effect")
+        # Validate even the last reservation before the first possible send.
+        for request, (reservation, pin) in zip(requests, reservations, strict=True):
+            require(reservation.request == request, "document reservation binding mismatch")
+            _validate(request, reservation.mandate, pin, allow_retake=True)
+            require(_verify_files(request, reservation.mandate, reservation.directory),
+                    "attempt protocol missing")
+            require(not _exists(reservation.directory / "ENTRY.json"), "document attempt already entered or closed")
+            _no_effect_artifacts(reservation.directory)
+
+        observed: list[str] = []
+        for (reservation, _), (prompt, _, _) in zip(reservations, measurements, strict=True):
+            dispatch(reservation, port, key, check, stop_once)
+            request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
+            _started(request, mandate, folder)
+            raw = read_regular(folder / "transport.sse")
+            parse_response(raw, request.body, prompt, _model())
+            with (folder / "transport.sse").open("r+b") as stream:
+                os.fsync(stream.fileno())
+            observed.append(sha(raw))
+            check()
+        return tuple(observed)
+    except BaseException:
+        stop_once()
+        raise

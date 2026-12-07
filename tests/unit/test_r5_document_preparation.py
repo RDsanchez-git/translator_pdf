@@ -1,15 +1,18 @@
 """Complete synthetic capture and causal preparation negatives; no model or SDK."""
 from dataclasses import replace
 import json
+from pathlib import Path
 
 import pytest
 
+from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import prepare_document
 from core.chunking.protected_unit import ProtectedUnitError
 from infra.adapters.index_translate_unit import restore_objective
 from infra.adapters.mineru_middle import EvidenceError
 from tests.unit import test_r5_mineru_middle as capture_fixture
+from tests.unit import test_r5_t2_effect as effect_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -308,3 +311,138 @@ def test_document_requests_reject_duplicate_objective(document_measurements):
     duplicate = replace(document, blocks=(*document.blocks, document.blocks[0]))
     with pytest.raises(ProtectedUnitError, match="duplicate document objective"):
         prep.prepare_document_requests(duplicate, (*measurements, measurements[0]), vocab)
+
+
+@pytest.fixture
+def reserved_document(document_measurements, tmp_path, monkeypatch):
+    document, objectives, measurements, vocab = document_measurements
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measurements, vocab)
+    reservations = []
+    streams = []
+    translations = ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión")
+    for request, objective, (prompt, _, _), text in zip(
+            requests, objectives, measurements, translations, strict=True):
+        mandate = json.dumps(effect.mandate_fields(request)).encode()
+        pin = prep.sha(mandate)
+        reservations.append((effect.reserve(request, mandate, pin), pin))
+        streams.append(effect_fixture.stream((request, mandate, pin, prompt, objective), text))
+    return document, objectives, measurements, vocab, tuple(reservations), tuple(streams)
+
+
+def test_dispatch_document_then_confirm_after_closure(reserved_document, monkeypatch):
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    calls, stops = [], []
+
+    def fake(port, key, body, target, check, stop):
+        index = len(calls)
+        reservation, _ = reservations[index]
+        assert (port, key, body, target) == (
+            12345, "synthetic", reservation.request.body, reservation.directory / "transport.sse")
+        assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+        assert (reservation.directory / "STARTED.json").is_file()
+        calls.append(body)
+        target.write_bytes(streams[index])
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    actual = effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                      "synthetic", lambda: None, lambda: stops.append(True))
+    assert actual == tuple(prep.sha(raw) for raw in streams)
+    assert calls == [r.request.body for r, _ in reservations]
+    assert not stops
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+    restored = []
+    # Synthetic closure, not evidence of a physical server or Job.
+    for (r, pin), (prompt, _, _), objective, transport_sha in zip(
+            reservations, measurements, objectives, actual, strict=True):
+        closure = {"effect": effect.effect_digest(r.request),
+                   "started_sha256": prep.sha((r.directory / "STARTED.json").read_bytes()),
+                   "transport_sha256": transport_sha, "worker_returncode": 0,
+                   "active_processes_at_return": 0, "active_processes_before_close": 0,
+                   "server_stopped": True, "job_closed": True, "errors": [], "http_status": 200}
+        effect.confirm(r.request, r.mandate, pin, prompt, closure)
+        restored.append(effect.recover(r.request, r.mandate, pin, prompt, objective))
+    assert [s.text for s in restored[0].spans if s.kind == "math"] == ["x^2", "x^2"]
+    assert restored[1].spans[0].text == "Leyenda"
+    assert restored[2].spans[0].text == "Conclusión"
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert len(calls) == 3 and stops == [True]
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("omit", "reservation coverage"),
+    ("reorder", "reservation binding"),
+    ("duplicate", "reservation binding"),
+    ("last_pin", "mandate pin"),
+    ("last_entered", "already entered"),
+    ("last_transport", "effect artifacts"),
+])
+def test_dispatch_document_preflights_all_reservations(reserved_document, monkeypatch, mutation, reason):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    if mutation == "omit":
+        reservations = reservations[:-1]
+    elif mutation == "reorder":
+        reservations = (reservations[1], reservations[0], reservations[2])
+    elif mutation == "duplicate":
+        reservations = (*reservations[:-1], reservations[0])
+    elif mutation == "last_pin":
+        reservations = (*reservations[:-1], (reservations[-1][0], "0" * 64))
+    elif mutation == "last_entered":
+        (reservations[-1][0].directory / "ENTRY.json").write_bytes(b"partial entry")
+    else:
+        (reservations[-1][0].directory / "transport.sse").write_bytes(b"partial response")
+    calls, stops = [], []
+    monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
+    with pytest.raises(ProtectedUnitError, match=reason):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert not calls and stops == [True]
+    assert not (reservations[0][0].directory / "STARTED.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["transport", "response", "guard"])
+def test_document_dispatch_stops_without_replay(reserved_document, monkeypatch, failure):
+    document, _, measurements, vocab, reservations, streams = reserved_document
+    calls, stops = [], []
+
+    def fake(port, key, body, target, check, stop):
+        index = len(calls)
+        calls.append(body)
+        if index == 1 and failure == "transport":
+            target.write_bytes(b"partial")
+            stop()
+            raise RuntimeError("transport failure")
+        target.write_bytes(b"invalid stream\n" if index == 1 and failure == "response" else streams[index])
+
+    def check():
+        if failure == "guard" and len(calls) == 2:
+            raise RuntimeError("guard failure")
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    with pytest.raises((ValueError, RuntimeError)):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", check, lambda: stops.append(True))
+    assert calls == [r.request.body for r, _ in reservations[:2]]
+    assert stops == [True]
+    assert all((r.directory / "transport.sse").is_file() for r, _ in reservations[:2])
+    assert not (reservations[-1][0].directory / "ENTRY.json").exists()
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert len(calls) == 2
+
+
+def test_dispatch_document_blocks_unresolved(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    document = replace(document, problems=("unresolved physical content",))
+    calls, stops = [], []
+    monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert not calls and stops == [True]
+    assert all(not (r.directory / "ENTRY.json").exists() for r, _ in reservations)
