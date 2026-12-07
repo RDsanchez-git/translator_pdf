@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 
 from apps.lab.r5_t2_preparation import PreparedRequest, sha, profile_digest
@@ -59,15 +60,29 @@ def mandate_fields(request: PreparedRequest) -> dict[str, object]:
             "tokenization": request.tokenization_sha256, "max_attempts": 1}
 
 
-def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str) -> None:
+def retake_mandate_fields(request: PreparedRequest, previous_closure_sha256: str) -> dict[str, object]:
+    require(re.fullmatch(r"[0-9a-f]{64}", previous_closure_sha256) is not None, "closure pin differs")
+    return {**mandate_fields(request), "contract": "r5.t2.owner-retake-mandate.v1",
+            "previous_closure_sha256": previous_closure_sha256}
+
+
+def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
+              *, allow_retake: bool = False) -> str | None:
     require(request.profile_digest == profile_digest(), "profile differs")
     require(sha(mandate) == expected_mandate_sha, "mandate pin differs")
     value = json.loads(mandate)
     expected = mandate_fields(request)
+    previous = None
+    if allow_retake and isinstance(value, dict) and value.get("contract") == "r5.t2.owner-retake-mandate.v1":
+        previous = value.get("previous_closure_sha256")
+        if not isinstance(previous, str):
+            raise ValueError("closure pin differs")
+        expected = retake_mandate_fields(request, previous)
     require(isinstance(value, dict) and value == expected
             and type(value["max_attempts"]) is int, "mandate binding differs")
     # The trusted caller supplies the independently approved mandate pin and
     # a PreparedRequest from prepare_request, not an arbitrary deserialized DTO.
+    return previous
 
 
 def _location(request: PreparedRequest) -> Path:
@@ -96,22 +111,121 @@ def reserve(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str)
     folder.mkdir(exist_ok=False)
     _write(folder / "mandate.json", mandate)
     _write(folder / "request.json", request.body)
+    _write(folder / "attempt.json", _json(_attempt(request, mandate)))
     return ReservedEffect(request, mandate, folder)
 
 
-def _verify_files(request: PreparedRequest, mandate: bytes, folder: Path) -> None:
-    require(folder == _location(request), "authority location differs")
+def _attempt(request: PreparedRequest, mandate: bytes) -> dict[str, object]:
+    return {"contract": "r5.t2.attempt.v1", **_binding(request, mandate)}
+
+
+def _exists(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _no_effect_artifacts(folder: Path) -> None:
+    require(not any(_exists(folder / name) for name in ("STARTED.json", "transport.sse", "receipt.json")),
+            "effect artifacts contradict NOT_STARTED")
+
+
+def _closure(request: PreparedRequest, mandate: bytes, proof: bytes, pin: str) -> int:
+    require(sha(proof) == pin, "closure pin differs")
+    value = json.loads(proof)
+    if not isinstance(value, dict):
+        raise ValueError("invalid pre-Job closure")
+    available, required = value.get("available_ram"), value.get("required_ram")
+    if type(available) is not int or type(required) is not int:
+        raise ValueError("invalid pre-Job RAM evidence")
+    expected = {"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                "job_created": False, "worker_launch_attempted": False,
+                "available_ram": available, "required_ram": required, **_binding(request, mandate)}
+    # Canonical bytes reject duplicate keys, ambiguous types and extra fields.
+    require(proof == _json(expected) and 0 < available < required, "invalid pre-Job closure")
+    return required
+
+
+def _first_closure(request: PreparedRequest, pin: str) -> int:
+    folder = _location(request)
+    _directory(folder)
+    first_mandate = read_regular(folder / "mandate.json")
+    _validate(request, first_mandate, sha(first_mandate))
+    require(read_regular(folder / "request.json") == request.body
+            and read_regular(folder / "attempt.json") == _json(_attempt(request, first_mandate)),
+            "first attempt custody differs")
+    proof = read_regular(folder / "ENTRY.json")
+    required = _closure(request, first_mandate, proof, pin)
+    _no_effect_artifacts(folder)
+    return required
+
+
+def retake(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
+           available_ram: int) -> ReservedEffect:
+    """One explicit retake; trusted supervisor supplies current RAM evidence."""
+    previous = _validate(request, mandate, expected_mandate_sha, allow_retake=True)
+    if previous is None:
+        raise ValueError("retake mandate required")
+    required = _first_closure(request, previous)
+    require(type(available_ram) is int and available_ram >= required, "RAM guard not remediated")
+    folder = _location(request) / "retake"
+    folder.mkdir(exist_ok=False)
+    _write(folder / "mandate.json", mandate)
+    _write(folder / "request.json", request.body)
+    _write(folder / "attempt.json", _json({**_attempt(request, mandate), "available_ram": available_ram}))
+    return ReservedEffect(request, mandate, folder)
+
+
+def _verify_files(request: PreparedRequest, mandate: bytes, folder: Path) -> bool:
+    previous = _validate(request, mandate, sha(mandate), allow_retake=True)
+    expected_folder = _location(request) / "retake" if previous is not None else _location(request)
+    require(folder == expected_folder, "authority location differs")
     _directory(folder)
     require(read_regular(folder / "mandate.json") == mandate
             and read_regular(folder / "request.json") == request.body, "custody bytes differ")
+    marker = folder / "attempt.json"
+    expected = _attempt(request, mandate)
+    if previous is not None:
+        required = _first_closure(request, previous)
+        raw = read_regular(marker)
+        value = json.loads(raw)
+        available = value.get("available_ram") if isinstance(value, dict) else None
+        require(type(available) is int and available >= required
+                and raw == _json({**expected, "available_ram": available}), "retake admission differs")
+        return True
+    if not _exists(marker):
+        # Historical v1 confirmation/recovery only, never a new dispatch/retake.
+        require(not _exists(folder / "ENTRY.json") and not _exists(folder / "retake"),
+                "attempt protocol missing")
+        return False
+    require(read_regular(marker) == _json(expected), "attempt custody differs")
+    return True
+
+
+def close_not_started(reservation: ReservedEffect, proof: bytes, expected_proof_sha: str) -> None:
+    """Trusted supervisor only: close from the positively observed pre-Job RAM branch."""
+    request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
+    require(_verify_files(request, mandate, folder), "attempt protocol missing")
+    _closure(request, mandate, proof, expected_proof_sha)
+    _no_effect_artifacts(folder)
+    # The same exclusive entry competes with dispatch; a partial write blocks both.
+    _write(folder / "ENTRY.json", proof)
+
+
+def _entered(request: PreparedRequest, mandate: bytes) -> bytes:
+    return _json({"state": "ENTERED", **_binding(request, mandate)})
 
 
 def dispatch(reservation: ReservedEffect, port: int, key: str,
              check: Callable[[], None], stop: Callable[[], None]) -> None:
     """Called only inside the authorized supervised worker after effective admission."""
     request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
-    _verify_files(request, mandate, folder)
+    require(_verify_files(request, mandate, folder), "attempt protocol missing")
     check()
+    _write(folder / "ENTRY.json", _entered(request, mandate))
+    _no_effect_artifacts(folder)
     _write(folder / "STARTED.json", _json({"state": "STARTED", **_binding(request, mandate)}))
     send_once(port, key, request.body, folder / "transport.sse", check, stop)
 
@@ -128,7 +242,8 @@ def _model() -> str:
 
 def _observe(request: PreparedRequest, mandate: bytes, prompt: bytes, closure: dict,
              folder: Path) -> tuple[str, dict[str, object]]:
-    _verify_files(request, mandate, folder)
+    if _verify_files(request, mandate, folder):
+        require(read_regular(folder / "ENTRY.json") == _entered(request, mandate), "ENTRY differs")
     started = _started(request, mandate, folder)
     require(sha(prompt) == request.prompt_sha256, "prompt differs")
     raw = read_regular(folder / "transport.sse")
@@ -151,8 +266,8 @@ def _observe(request: PreparedRequest, mandate: bytes, prompt: bytes, closure: d
 def confirm(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
             prompt: bytes, closure: dict) -> None:
     """Trusted supervisor only, after verified physical closure and complete HTTP."""
-    _validate(request, mandate, expected_mandate_sha)
-    folder = _location(request)
+    previous = _validate(request, mandate, expected_mandate_sha, allow_retake=True)
+    folder = _location(request) / "retake" if previous is not None else _location(request)
     _, receipt = _observe(request, mandate, prompt, closure, folder)
     with (folder / "transport.sse").open("r+b") as stream:
         os.fsync(stream.fileno())
@@ -162,9 +277,9 @@ def confirm(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
 def recover(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
             prompt: bytes, objective: PreparedObjective) -> RestoredUnit:
     """Read-only recovery. Marker rejection does not revoke response confirmation."""
-    _validate(request, mandate, expected_mandate_sha)
+    previous = _validate(request, mandate, expected_mandate_sha, allow_retake=True)
     require(objective.digest == request.objective_digest, "objective differs")
-    folder = _location(request)
+    folder = _location(request) / "retake" if previous is not None else _location(request)
     _directory(folder)
     saved = read_regular(folder / "receipt.json")
     record = json.loads(saved)
