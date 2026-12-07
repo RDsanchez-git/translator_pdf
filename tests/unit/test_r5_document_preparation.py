@@ -352,17 +352,13 @@ def test_dispatch_document_then_confirm_after_closure(reserved_document, monkeyp
     assert calls == [r.request.body for r, _ in reservations]
     assert not stops
     assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
-    restored = []
     # Synthetic closure, not evidence of a physical server or Job.
-    for (r, pin), (prompt, _, _), objective, transport_sha in zip(
-            reservations, measurements, objectives, actual, strict=True):
-        closure = {"effect": effect.effect_digest(r.request),
-                   "started_sha256": prep.sha((r.directory / "STARTED.json").read_bytes()),
-                   "transport_sha256": transport_sha, "worker_returncode": 0,
-                   "active_processes_at_return": 0, "active_processes_before_close": 0,
-                   "server_stopped": True, "job_closed": True, "errors": [], "http_status": 200}
-        effect.confirm(r.request, r.mandate, pin, prompt, closure)
-        restored.append(effect.recover(r.request, r.mandate, pin, prompt, objective))
+    restored = effect.confirm_document(document, measurements, vocab, reservations, actual,
+                                       _synthetic_closure())
+    assert restored == tuple(effect.recover(r.request, r.mandate, pin, prompt, objective)
+                             for (r, pin), (prompt, _, _), objective in zip(
+                                 reservations, measurements, objectives, strict=True))
+    assert all((r.directory / "receipt.json").is_file() for r, _ in reservations)
     assert [s.text for s in restored[0].spans if s.kind == "math"] == ["x^2", "x^2"]
     assert restored[1].spans[0].text == "Leyenda"
     assert restored[2].spans[0].text == "Conclusión"
@@ -446,3 +442,98 @@ def test_dispatch_document_blocks_unresolved(reserved_document, monkeypatch):
                                  "synthetic", lambda: None, lambda: stops.append(True))
     assert not calls and stops == [True]
     assert all(not (r.directory / "ENTRY.json").exists() for r, _ in reservations)
+
+
+def _synthetic_closure():
+    return {"worker_returncode": 0, "active_processes_at_return": 0,
+            "active_processes_before_close": 0, "server_stopped": True,
+            "job_closed": True, "errors": []}
+
+
+def _observe_document(reserved_document, monkeypatch, *, marker_loss=False):
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    if marker_loss:
+        r, pin = reservations[0]
+        streams = (effect_fixture.stream((r.request, r.mandate, pin, measurements[0][0], objectives[0]),
+                                         "Traducción sin marcadores."), *streams[1:])
+    calls = []
+
+    def fake(port, key, body, target, check, stop):
+        target.write_bytes(streams[len(calls)])
+        calls.append(body)
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    observed = effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                        "synthetic", lambda: None, lambda: None)
+    return observed, calls
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("last_digest", "supervision closure"),
+    ("missing_digest", "observation coverage"),
+    ("job_alive", "document supervision closure"),
+    ("boolean_returncode", "document supervision closure"),
+    ("last_stream", "supervision closure"),
+    ("last_receipt", "receipt already exists"),
+])
+def test_confirm_document_preflights_entire_set(reserved_document, monkeypatch, mutation, reason):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    closure = _synthetic_closure()
+    last = reservations[-1][0].directory
+    if mutation == "last_digest":
+        observed = (*observed[:-1], "0" * 64)
+    elif mutation == "missing_digest":
+        observed = observed[:-1]
+    elif mutation == "job_alive":
+        closure["job_closed"] = False
+    elif mutation == "boolean_returncode":
+        closure["worker_returncode"] = False
+    elif mutation == "last_stream":
+        (last / "transport.sse").write_bytes(b"changed")
+    else:
+        (last / "receipt.json").write_bytes(b"existing receipt")
+    with pytest.raises(ProtectedUnitError, match=reason):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, closure)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations[:-1])
+    if mutation == "last_receipt":
+        assert (last / "receipt.json").read_bytes() == b"existing receipt"
+    else:
+        assert not (last / "receipt.json").exists()
+    assert len(calls) == 3
+
+
+def test_confirm_document_preserves_receipts_on_marker_loss(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch, marker_loss=True)
+    with pytest.raises(ProtectedUnitError):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    for reservation, _ in reservations:
+        receipt = json.loads((reservation.directory / "receipt.json").read_bytes())
+        assert receipt["state"] == "RESPONSE_CONFIRMED"
+        assert receipt["scientific_admission"] == "NOT_EVALUATED"
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: None)
+    assert len(calls) == 3
+
+
+def test_confirm_document_keeps_confirmed_prefix_on_write_failure(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    original = effect._write
+
+    def fail_second(path, data):
+        if path == reservations[1][0].directory / "receipt.json":
+            raise OSError("synthetic receipt write failure")
+        original(path, data)
+
+    monkeypatch.setattr(effect, "_write", fail_second)
+    with pytest.raises(OSError, match="receipt write failure"):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    assert (reservations[0][0].directory / "receipt.json").is_file()
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations[1:])
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: None)
+    assert len(calls) == 3

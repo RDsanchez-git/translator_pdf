@@ -11,7 +11,9 @@ import os
 import re
 from pathlib import Path
 
-from apps.lab.r5_t2_preparation import PreparedRequest, prepare_document_requests, sha, profile_digest
+from apps.lab.r5_t2_preparation import (
+    PreparedRequest, prepare_document_objectives, prepare_document_requests, sha, profile_digest,
+)
 from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, restore_objective
@@ -289,6 +291,19 @@ def recover(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
     return restore_objective(objective, text, request.objective_digest)
 
 
+def _verify_document_reservations(
+    requests: tuple[PreparedRequest, ...], reservations: tuple[tuple[ReservedEffect, str], ...],
+) -> None:
+    require(len(reservations) == len(requests), "document reservation coverage mismatch")
+    require(len({effect_digest(request) for request in requests}) == len(requests),
+            "duplicate document effect")
+    for request, (reservation, pin) in zip(requests, reservations, strict=True):
+        require(reservation.request == request, "document reservation binding mismatch")
+        _validate(request, reservation.mandate, pin, allow_retake=True)
+        require(_verify_files(request, reservation.mandate, reservation.directory),
+                "attempt protocol missing")
+
+
 def dispatch_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
@@ -310,15 +325,9 @@ def dispatch_document(
 
     try:
         requests = prepare_document_requests(document, measurements, vocabulary_json)
-        require(len(reservations) == len(requests), "document reservation coverage mismatch")
-        require(len({effect_digest(request) for request in requests}) == len(requests),
-                "duplicate document effect")
         # Validate even the last reservation before the first possible send.
-        for request, (reservation, pin) in zip(requests, reservations, strict=True):
-            require(reservation.request == request, "document reservation binding mismatch")
-            _validate(request, reservation.mandate, pin, allow_retake=True)
-            require(_verify_files(request, reservation.mandate, reservation.directory),
-                    "attempt protocol missing")
+        _verify_document_reservations(requests, reservations)
+        for reservation, _ in reservations:
             require(not _exists(reservation.directory / "ENTRY.json"), "document attempt already entered or closed")
             _no_effect_artifacts(reservation.directory)
 
@@ -337,3 +346,48 @@ def dispatch_document(
     except BaseException:
         stop_once()
         raise
+
+
+def confirm_document(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
+    observed: tuple[str, ...], closure: dict,
+) -> tuple[RestoredUnit, ...]:
+    """Confirm all observations after the trusted supervisor verifies physical closure.
+
+    Validate the entire set before writing any receipt. Exclusive writes are
+    not a multi-file transaction: a write failure retains the confirmed prefix.
+    A restoration failure never revokes confirmation or authorizes replay.
+    """
+    expected = {"worker_returncode": 0, "active_processes_at_return": 0,
+                "active_processes_before_close": 0, "server_stopped": True,
+                "job_closed": True, "errors": []}
+    require(closure == expected
+            and all(type(closure[k]) is type(v) for k, v in expected.items()),
+            "document supervision closure mismatch")
+    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    objectives = prepare_document_objectives(document)
+    _verify_document_reservations(requests, reservations)
+    require(len(observed) == len(requests), "document observation coverage mismatch")
+
+    receipts: list[bytes] = []
+    for (reservation, _), (prompt, _, _), transport_sha in zip(
+            reservations, measurements, observed, strict=True):
+        request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
+        require(not _exists(folder / "receipt.json"), "document receipt already exists")
+        started = _started(request, mandate, folder)
+        per_effect = {**closure, "effect": effect_digest(request),
+                      "started_sha256": sha(started), "transport_sha256": transport_sha,
+                      "http_status": 200}
+        _, receipt = _observe(request, mandate, prompt, per_effect, folder)
+        receipts.append(_json(receipt))
+
+    for reservation, _ in reservations:
+        with (reservation.directory / "transport.sse").open("r+b") as stream:
+            os.fsync(stream.fileno())
+    for (reservation, _), receipt_bytes in zip(reservations, receipts, strict=True):
+        _write(reservation.directory / "receipt.json", receipt_bytes)
+
+    return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
+                 for (reservation, pin), (prompt, _, _), objective in zip(
+                     reservations, measurements, objectives, strict=True))
