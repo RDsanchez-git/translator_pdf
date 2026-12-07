@@ -8,6 +8,7 @@ import json
 import re
 from typing import Literal
 import unicodedata
+from urllib.parse import urlsplit
 
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
@@ -44,7 +45,7 @@ class SelectedPiece:
 @dataclass(frozen=True, slots=True)
 class UnitPiece:
     selection: SelectedPiece
-    kind: Literal["text", "math"]
+    kind: Literal["text", "math", "link"]
     raw: str
     occurrence: int | None
 
@@ -65,7 +66,7 @@ class ProtectedUnit:
 
 @dataclass(frozen=True, slots=True)
 class RestoredSpan:
-    kind: Literal["text", "math"]
+    kind: Literal["text", "math", "link"]
     text: str
     locator: str | None = None
     occurrence: int | None = None
@@ -106,7 +107,7 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
 
 def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha256: str,
                        reference_sha256: str, selection: tuple[SelectedPiece, ...],
-                       require_math: bool) -> ProtectedUnit:
+                       require_math: bool, allow_literal_links: bool = False) -> ProtectedUnit:
     """Shared transformation; caller validates document identity, role and leaf ownership."""
     require(bool(selection), "empty selection")
     locators = {span.locator: i for i, span in enumerate(block.spans)}
@@ -121,7 +122,8 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         require(previous is None or index == previous + 1, "nonconsecutive selection")
         previous = index
         span = block.spans[index]
-        require(not span.styles and span.link_target is None, "unsupported style or link")
+        require(not span.styles and (span.link_target is None or allow_literal_links),
+                "unsupported style or link")
         if span.kind not in ("text", "math"):
             raise ProtectedUnitError("[R5-UNIT-001] unsupported span kind")
         require(type(piece.start) is int and type(piece.end) is int
@@ -131,14 +133,22 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         raw = span.text[piece.start:piece.end]
         validate_text(raw, prose=span.kind == "text")
         validate_text(piece.adjudicated, prose=span.kind == "text")
-        if span.kind == "math":
+        if span.link_target is not None:
+            require(span.kind == "text" and piece.start == 0 and piece.end == len(span.text)
+                    and raw == piece.adjudicated == span.link_target, "unsupported literal link")
+            target = urlsplit(raw)
+            require(target.scheme in ("http", "https") and bool(target.hostname)
+                    and not any(ch.isspace() for ch in raw), "unsupported literal link")
+            pieces.append(UnitPiece(piece, "link", raw, occurrence))
+            occurrence += 1
+        elif span.kind == "math":
             require(piece.start == 0 and piece.end == len(span.text)
                     and bool(raw.strip()) and bool(piece.adjudicated.strip()), "incomplete mathematics")
             pieces.append(UnitPiece(piece, "math", raw, occurrence))
             occurrence += 1
         else:
             pieces.append(UnitPiece(piece, "text", raw, None))
-    require((not require_math or occurrence > 0)
+    require((not require_math or any(p.kind == "math" for p in pieces))
             and any(p.kind == "text" and p.selection.adjudicated.strip() for p in pieces),
             "mixed unit required" if require_math else "translated prose required")
     return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block.locator, tuple(pieces))

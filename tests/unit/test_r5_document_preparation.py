@@ -174,3 +174,37 @@ def test_invalid_evidence_or_unsupported_translation(captured, kind):
     evidence = replace(evidence, blocks=(first, *rest))
     with pytest.raises(ValueError):
         reprepare(document, evidence)
+
+
+def test_literal_link_with_math(captured):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    link = replace(first.spans[0], locator=first.locator + "/literal-link",
+                   text="https://example.org", link_target="https://example.org")
+    evidence = replace(evidence, blocks=(replace(first, spans=(*first.spans, link)), *rest))
+    prepared = reprepare(document, evidence)
+    objective = prep.prepare_document_objectives(prepared)[0]
+    assert "{v0} and {v1}, proceed.{v2}" in objective.user_message
+    restored = restore_objective(objective, "Dados {v0} y {v1}, siga. {v2}", objective.digest)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored.spans if s.kind == "link"] == [
+        ("link", link.text, link.locator, 2)]
+    for response in ("Dados {v0} y {v1}.", "Dados {v0} y {v1}. {v2}{v2}",
+                     "Dados {v2} y {v1}. {v0}", "Dados {v0} y {v1}. {v3}"):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(objective, response, objective.digest)
+
+
+@pytest.mark.parametrize("label,target", [
+    ("website", "https://example.org"), ("ftp://example.org", "ftp://example.org"),
+    ("https://", "https://"), ("https://example.org/a b", "https://example.org/a b"),
+    ("https://example.org/{x}", "https://example.org/{x}"),
+])
+def test_unsupported_literal_link(captured, label, target):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    span = replace(first.spans[0], text=label, link_target=target)
+    evidence = replace(evidence, blocks=(replace(first, spans=(span, *first.spans[1:])), *rest))
+    with pytest.raises(ProtectedUnitError):
+        reprepare(document, evidence)

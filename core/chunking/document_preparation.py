@@ -108,6 +108,6 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
-                                      require_math=False)
+                                      require_math=False, allow_literal_links=True)
         prepared.append(PreparedBlock(decision, unit))
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems)

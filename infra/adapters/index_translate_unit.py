@@ -29,15 +29,15 @@ class PreparedObjective:
 
 def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     """Use the simple native instruction or explicit protected occurrences."""
-    math = tuple(p for p in unit.pieces if p.kind == "math")
-    require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(math)),
+    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link"))
+    require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(protected)),
             "invalid protected occurrences")
     require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
             "no source prose")
     source_parts: list[str] = []
     for piece in unit.pieces:
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
-        if piece.kind == "math":
+        if piece.kind in ("math", "link"):
             occurrence = piece.occurrence
             if occurrence is None:
                 raise ValueError("missing protected occurrence")
@@ -46,10 +46,10 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
             require(piece.kind == "text" and piece.occurrence is None, "invalid prose occurrence")
             source_parts.append(piece.selection.adjudicated)
     source = "".join(source_parts)
-    if not math:
+    if not protected:
         message = "请将以下英语文本翻译为西班牙语，直接输出翻译结果，不要进行任何解释。\n\n" + source
     else:
-        markers = ", ".join(_marker(i) for i in range(len(math)))
+        markers = ", ".join(_marker(i) for i in range(len(protected)))
         message = (
             "请将以下英语文本翻译成西班牙语，并且严格遵循所有约束要求。\n\n"
             f"【源文】\n{source}\n\n"
@@ -65,18 +65,18 @@ def restore_objective(objective: PreparedObjective, response: str,
     require(objective == prepare_objective(objective.unit)
             and objective.digest == expected_objective_digest, "objective identity mismatch")
     require(isinstance(response, str), "invalid response text")
-    math = tuple(p for p in objective.unit.pieces if p.kind == "math")
+    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link"))
     matches = tuple(_MARKER.finditer(response))
-    require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(math))),
+    require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")
     spans: list[RestoredSpan] = []
     offset = 0
-    for match, piece in zip(matches, math):
+    for match, piece in zip(matches, protected):
         before = response[offset:match.start()]
         if before:
             validate_text(before, prose=True)
             spans.append(RestoredSpan("text", before))
-        spans.append(RestoredSpan("math", piece.selection.adjudicated, piece.selection.locator, piece.occurrence))
+        spans.append(RestoredSpan(piece.kind, piece.selection.adjudicated, piece.selection.locator, piece.occurrence))
         offset = match.end()
     after = response[offset:]
     if after:
