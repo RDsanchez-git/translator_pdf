@@ -167,7 +167,10 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         elif action == "translate":
             body = rendered[block.locator]
             if block.role in ("heading", "document_title"):
-                command = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*"}.get(block.reported_level)
+                level = block.reported_level
+                if level is None:
+                    raise ValueError("unsupported heading level")
+                command = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*"}.get(level)
                 if command is None:
                     raise ValueError("unsupported heading level")
                 lines.append(command + "{" + body + "}")
