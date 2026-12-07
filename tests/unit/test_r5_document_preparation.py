@@ -208,3 +208,103 @@ def test_unsupported_literal_link(captured, label, target):
     evidence = replace(evidence, blocks=(replace(first, spans=(span, *first.spans[1:])), *rest))
     with pytest.raises(ProtectedUnitError):
         reprepare(document, evidence)
+
+
+@pytest.fixture
+def document_measurements(captured, monkeypatch):
+    document = prepare(captured)
+    objectives = prep.prepare_document_objectives(document)
+    # Synthetic inventory and token IDs, not a native tokenizer measurement.
+    attrs = [4] * 248044 + [2] * 276
+    vocab = json.dumps({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
+                        "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))}).encode()
+    monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(vocab))
+    measurements = []
+    for index, obj in enumerate(objectives):
+        prompt = ("<|im_start|>user\n" + obj.user_message
+                  + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode()
+        ids = [*prep.PREFIX, 123 + index, *prep.SUFFIX]
+        record = json.dumps({"prompt_sha256": prep.sha(prompt), "input_tokens": len(ids),
+                             "token_ids": ids, "reserve": prep.RESERVE, "context": prep.CONTEXT,
+                             "fits": True, "add_special": True, "parse_special": True,
+                             "enable_thinking": False, "objective_digest": obj.digest,
+                             "profile_digest": prep.profile_digest()}).encode()
+        measurements.append((prompt, record, prep.sha(record)))
+    return document, objectives, tuple(measurements), vocab
+
+
+def test_document_requests_match_focal_bytes(document_measurements, monkeypatch):
+    document, objectives, measurements, vocab = document_measurements
+    expected = tuple(prep.prepare_request(obj, *measurement, vocab)
+                     for obj, measurement in zip(objectives, measurements, strict=True))
+    original = prep.admitted_vocabulary
+    calls = []
+
+    def counted(data):
+        calls.append(data)
+        return original(data)
+
+    monkeypatch.setattr(prep, "admitted_vocabulary", counted)
+    actual = prep.prepare_document_requests(document, measurements, vocab)
+    assert len(actual) == len(objectives) == 3
+    assert actual == expected
+    assert tuple(r.digest for r in actual) == tuple(r.digest for r in expected)
+    assert tuple(r.objective_digest for r in actual) == tuple(o.digest for o in objectives)
+    assert calls == [vocab]
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("omit", "document measurement coverage"),
+    ("extra", "document measurement coverage"),
+    ("reorder", "tokenization binding"),
+    ("duplicate", "tokenization binding"),
+    ("not_fit", "tokenization contract"),
+    ("overflow", "IDs or budget"),
+    ("bad_pin", "evidence identity"),
+])
+def test_document_requests_reject_incomplete_or_invalid_set(document_measurements, mutation, reason):
+    document, _, measurements, vocab = document_measurements
+    if mutation == "omit":
+        measurements = measurements[:-1]
+    elif mutation == "extra":
+        measurements = (*measurements, measurements[-1])
+    elif mutation == "reorder":
+        measurements = (measurements[1], measurements[0], measurements[2])
+    elif mutation == "duplicate":
+        measurements = (*measurements[:-1], measurements[0])
+    else:
+        prompt, raw, pin = measurements[-1]
+        if mutation == "bad_pin":
+            pin = "0" * 64
+        else:
+            record = json.loads(raw)
+            if mutation == "not_fit":
+                record["fits"] = False
+            else:
+                record["token_ids"] = [*prep.PREFIX, *([123] * prep.CONTEXT), *prep.SUFFIX]
+                record["input_tokens"] = len(record["token_ids"])
+            raw = json.dumps(record).encode()
+            pin = prep.sha(raw)
+        measurements = (*measurements[:-1], (prompt, raw, pin))
+    with pytest.raises(ProtectedUnitError, match=reason):
+        prep.prepare_document_requests(document, measurements, vocab)
+
+
+def test_document_requests_block_unresolved_before_vocabulary(captured, monkeypatch):
+    captured[3]["problems"] = ["unresolved physical content"]
+    document = prepare(captured)
+
+    def unexpected(_data):
+        pytest.fail("vocabulary must not be admitted for an unresolved document")
+
+    monkeypatch.setattr(prep, "admitted_vocabulary", unexpected)
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_requests(document, (), b"invalid")
+
+
+def test_document_requests_reject_duplicate_objective(document_measurements):
+    document, _, measurements, vocab = document_measurements
+    # Exercise the consumer guard independently of the upstream coverage checks.
+    duplicate = replace(document, blocks=(*document.blocks, document.blocks[0]))
+    with pytest.raises(ProtectedUnitError, match="duplicate document objective"):
+        prep.prepare_document_requests(duplicate, (*measurements, measurements[0]), vocab)

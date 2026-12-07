@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from core.chunking.document_preparation import (
     BlockAction, BlockDecision, PreparedDocument, prepare_document,
@@ -149,7 +149,12 @@ def admitted_vocabulary(vocabulary_json: bytes) -> tuple[int, frozenset[int]]:
 def admit_tokenization(prompt: bytes, record: dict[str, Any],
                        vocabulary_json: bytes) -> tuple[int, ...]:
     """Structural validation only; caller establishes the native record's provenance."""
-    n_vocab, reserved = admitted_vocabulary(vocabulary_json)
+    return _admit_tokenization(prompt, record, admitted_vocabulary(vocabulary_json))
+
+
+def _admit_tokenization(prompt: bytes, record: dict[str, Any],
+                        vocabulary: tuple[int, frozenset[int]]) -> tuple[int, ...]:
+    n_vocab, reserved = vocabulary
     require(set(record) == TOKENIZATION_FIELDS and record["prompt_sha256"] == sha(prompt)
             and type(record["context"]) is int and record["context"] == CONTEXT
             and type(record["reserve"]) is int and record["reserve"] == RESERVE
@@ -190,6 +195,13 @@ class PreparedRequest:
 def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
                     expected_tokenization_sha256: str, vocabulary_json: bytes) -> PreparedRequest:
     """Bind a caller-pinned native measurement to the new objective, not authority to send it."""
+    return _prepare_request(objective, prompt, tokenization_json, expected_tokenization_sha256,
+                            lambda: admitted_vocabulary(vocabulary_json))
+
+
+def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
+                     expected_tokenization_sha256: str,
+                     vocabulary: Callable[[], tuple[int, frozenset[int]]]) -> PreparedRequest:
     require(objective == prepare_objective(objective.unit), "objective content mismatch")
     record = _read_object(tokenization_json, expected_tokenization_sha256)
     require(set(record) == TOKENIZATION_FIELDS | {"objective_digest", "profile_digest",
@@ -200,7 +212,7 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
     expected_prompt = ("<|im_start|>user\n" + objective.user_message
                        + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
     require(prompt == expected_prompt, "native prompt/ objective mismatch")
-    ids = admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary_json)
+    ids = _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary())
     # Same body as the accredited R3/R5 T2 path, serialized once for later custody.
     body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
             "top_k": 0, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
@@ -210,3 +222,20 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
     encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return PreparedRequest(objective.digest, profile_digest(), sha(prompt),
                            expected_tokenization_sha256, encoded)
+
+
+def prepare_document_requests(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes,
+) -> tuple[PreparedRequest, ...]:
+    """Bind every objective to its caller-pinned native measurement, in document order.
+
+    No partial result, tokenization, dispatch or scientific admission.
+    """
+    objectives = prepare_document_objectives(document)
+    require(len(measurements) == len(objectives), "document measurement coverage mismatch")
+    require(len({objective.digest for objective in objectives}) == len(objectives),
+            "duplicate document objective")
+    vocabulary = admitted_vocabulary(vocabulary_json)
+    return tuple(_prepare_request(objective, prompt, record, pin, lambda: vocabulary)
+                 for objective, (prompt, record, pin) in zip(objectives, measurements, strict=True))
