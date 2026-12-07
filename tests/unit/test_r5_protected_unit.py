@@ -112,7 +112,7 @@ def test_unsupported_content_rejected(case):
         _prepare(replace(evidence, blocks=(block,)), (a, b, c))
 
 
-def test_multiple_equal_literals_have_distinct_occurrences_but_t2_rejects():
+def test_multiple_equal_literals_have_distinct_occurrences_and_restore():
     evidence, (a, b, c) = _fixture()
     block = evidence.blocks[0]
     extra = replace(block.spans[1], locator="d")
@@ -121,8 +121,15 @@ def test_multiple_equal_literals_have_distinct_occurrences_but_t2_rejects():
     math = [p for p in unit.pieces if p.kind == "math"]
     assert math[0].selection.adjudicated == math[1].selection.adjudicated
     assert [(p.selection.locator, p.occurrence) for p in math] == [("b", 0), ("d", 1)]
-    with pytest.raises(ProtectedUnitError, match="one protected occurrence"):
-        prepare_objective(unit)
+    objective = prepare_objective(unit)
+    assert "Given {v0}{v1}, proceed." in objective.user_message
+    result = restore_objective(objective, "Dado {v0} y {v1}, proceda.", objective.digest)
+    assert [(s.locator, s.occurrence, s.text) for s in result.spans if s.kind == "math"] == [
+        ("b", 0, "x^{2}"), ("d", 1, "x^{2}")]
+    for response in ("Dado {v0}", "Dado {v0}{v0}{v1}", "Dado {v1}{v0}",
+                     "Dado {v0}{v1}{v2}", "Dado {v0}{v1}{v 2}", "{v0}{v1}"):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(objective, response, objective.digest)
 
 
 def test_native_prompt_and_typed_restoration():

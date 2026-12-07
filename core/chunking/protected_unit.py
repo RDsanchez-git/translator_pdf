@@ -9,7 +9,7 @@ import re
 from typing import Literal
 import unicodedata
 
-from core.extraction.document_evidence import ExtractionEvidence
+from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 
 class ProtectedUnitError(ValueError):
@@ -96,12 +96,21 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
     block = blocks[0]
     require(block.role == "text" and not any(b.parent == block_locator for b in evidence.blocks)
             and block.literal is None and block.asset_path is None, "unsupported block")
-    require(bool(selection), "empty selection")
-    locators = {span.locator: i for i, span in enumerate(block.spans)}
-    require(len(locators) == len(block.spans), "ambiguous span locator")
     selected = {piece.locator for piece in selection}
     require(not any(span.locator in selected for other in evidence.blocks if other is not block
                     for span in other.spans), "ambiguous document span locator")
+    return prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
+                              reference_sha256=reference_sha256, selection=selection,
+                              require_math=True)
+
+
+def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha256: str,
+                       reference_sha256: str, selection: tuple[SelectedPiece, ...],
+                       require_math: bool) -> ProtectedUnit:
+    """Shared transformation; caller validates document identity, role and leaf ownership."""
+    require(bool(selection), "empty selection")
+    locators = {span.locator: i for i, span in enumerate(block.spans)}
+    require(len(locators) == len(block.spans), "ambiguous span locator")
     pieces: list[UnitPiece] = []
     previous: int | None = None
     occurrence = 0
@@ -129,6 +138,7 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
             occurrence += 1
         else:
             pieces.append(UnitPiece(piece, "text", raw, None))
-    require(occurrence > 0 and any(p.kind == "text" and p.selection.adjudicated.strip()
-                                   for p in pieces), "mixed unit required")
-    return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block_locator, tuple(pieces))
+    require((not require_math or occurrence > 0)
+            and any(p.kind == "text" and p.selection.adjudicated.strip() for p in pieces),
+            "mixed unit required" if require_math else "translated prose required")
+    return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block.locator, tuple(pieces))

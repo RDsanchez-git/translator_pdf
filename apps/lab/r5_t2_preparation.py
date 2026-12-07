@@ -4,7 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, cast
+
+from core.chunking.document_preparation import (
+    BlockAction, BlockDecision, PreparedDocument, prepare_document,
+)
 
 from core.chunking.protected_unit import SelectedPiece, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
@@ -21,6 +25,7 @@ DELIMITERS = frozenset((248044, 248045, 248046, 248068, 248069))
 CONTEXT = 4096
 RESERVE = 2048
 REFERENCE_CONTRACT = "r5.inc5.development-reference.v1"
+DOCUMENT_REFERENCE_CONTRACT = "r5.inc6.development-document-reference.v1"
 TOKENIZATION_FIELDS = frozenset(("prompt_sha256", "input_tokens", "token_ids", "reserve",
                                  "context", "fits", "add_special", "parse_special"))
 
@@ -78,6 +83,43 @@ def prepare_capture_objective(case_dir: Path, source: bytes, aggregate_path: Pat
     require(all(piece.raw == piece.selection.adjudicated for piece in unit.pieces),
             "correction outside development cut")
     return prepare_objective(unit)
+
+
+def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path,
+                             reference_json: bytes, expected_reference_sha256: str) -> PreparedDocument:
+    """One admitted capture and one complete caller-pinned development reference."""
+    ref = _read_object(reference_json, expected_reference_sha256)
+    require(set(ref) == {"contract", "source_sha256", "native_sha256", "receipt_sha256",
+                         "aggregate_sha256", "decisions", "problems", "reference"}
+            and ref["contract"] == DOCUMENT_REFERENCE_CONTRACT
+            and isinstance(ref["reference"], dict) and bool(ref["reference"]),
+            "unsupported document reference")
+    for field in ("source_sha256", "native_sha256", "receipt_sha256", "aggregate_sha256"):
+        require(isinstance(ref[field], str) and re.fullmatch(r"[0-9a-f]{64}", ref[field]) is not None,
+                "invalid reference identity")
+    require(isinstance(ref["decisions"], list) and bool(ref["decisions"])
+            and isinstance(ref["problems"], list)
+            and all(isinstance(p, str) and bool(p.strip()) for p in ref["problems"]),
+            "invalid document reference decisions/problems")
+    decisions: list[BlockDecision] = []
+    for row in ref["decisions"]:
+        require(isinstance(row, dict) and set(row) == {"locator", "action", "reason"}
+                and isinstance(row["locator"], str) and bool(row["locator"])
+                and isinstance(row["action"], str)
+                and row["action"] in ("translate", "preserve", "group", "unresolved")
+                and isinstance(row["reason"], str) and bool(row["reason"].strip()),
+                "invalid block decision")
+        decisions.append(BlockDecision(row["locator"], cast(BlockAction, row["action"]), row["reason"]))
+    evidence = admit_capture(case_dir, source, ref["receipt_sha256"], aggregate_path,
+                             ref["aggregate_sha256"])
+    return prepare_document(evidence, source_sha256=ref["source_sha256"], native_sha256=ref["native_sha256"],
+                            reference_sha256=expected_reference_sha256, decisions=tuple(decisions),
+                            problems=tuple(ref["problems"]))
+
+
+def prepare_document_objectives(document: PreparedDocument) -> tuple[PreparedObjective, ...]:
+    """Consume all prepared units or fail; no tokenization, requests or effects."""
+    return tuple(prepare_objective(unit) for unit in document.require_complete_units())
 
 
 def profile_digest() -> str:
