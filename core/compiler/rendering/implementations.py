@@ -7,27 +7,7 @@ from core.compiler.rendering.image_assets import canonical_image_name
 from core.ast.enums import HeadingLevel
 from core.normalization.explicit_math import find_explicit_math_spans
 
-class LatexEscaper:
-    """
-    Escapado de caracteres reservados de LaTeX.
-
-    NADR-06 §5.2 R1-R3: Este componente opera exclusivamente sobre texto
-    prosa ya saneado de regiones matemáticas. La protección de sintaxis
-    matemática es responsabilidad del caller (TextRenderStrategy).
-
-    No aplicar directamente sobre texto que pueda contener LaTeX legítimo.
-    """
-    _ESCAPE_MAP = {
-        '\\': r'\textbackslash{}', '~': r'\textasciitilde{}', '^': r'\textasciicircum{}',
-        '&': r'\&', '%': r'\%', '$': r'\$', '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}'
-    }
-    _TRANSLATION_TABLE = str.maketrans(_ESCAPE_MAP)
-
-    @classmethod
-    def escape(cls, text: str) -> str:
-        if not text:
-            return ""
-        return text.translate(cls._TRANSLATION_TABLE)
+from core.compiler.rendering.latex_text import LatexEscaper as LatexEscaper
 
 
 class LatexPreambleBuilder:

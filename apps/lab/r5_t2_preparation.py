@@ -1,0 +1,170 @@
+"""Development-only T2 preparation: no dispatch, authority or scientific admission."""
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+from core.chunking.protected_unit import SelectedPiece, identity, require
+from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
+from core.chunking.protected_unit import prepare_unit
+from infra.adapters.mineru_capture import admit_capture
+
+VOCABULARY_SHA256 = "72251835bda7de3857a904b9b86016aba8e5d7d009698ee82d31f3b6edab39a1"
+MODEL_SHA256 = "21c65d2f8402ee03cb90135b29d8b9eceba7d6ed4ef680c8fcede2def77b5184"
+RUNTIME_MANIFEST_SHA256 = "01333e624a61413b2f986d71ca27c6ef87a2ff728f98347aa28adfb0449e00c1"
+TEMPLATE_SHA256 = "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+PREFIX = (248045, 846, 198)
+SUFFIX = (248046, 198, 248045, 74455, 198, 248068, 271, 248069, 271)
+DELIMITERS = frozenset((248044, 248045, 248046, 248068, 248069))
+CONTEXT = 4096
+RESERVE = 2048
+REFERENCE_CONTRACT = "r5.inc5.development-reference.v1"
+TOKENIZATION_FIELDS = frozenset(("prompt_sha256", "input_tokens", "token_ids", "reserve",
+                                 "context", "fits", "add_special", "parse_special"))
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        require(key not in result, "duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _constant(value: str) -> None:
+    raise ValueError("invalid JSON constant: " + value)
+
+
+def _read_object(data: bytes, expected: str) -> dict[str, Any]:
+    require(re.fullmatch(r"[0-9a-f]{64}", expected) is not None
+            and sha(data) == expected, "evidence identity mismatch")
+    value = json.loads(data.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_constant)
+    if not isinstance(value, dict):
+        raise ValueError("expected JSON object")
+    return value
+
+
+def prepare_capture_objective(case_dir: Path, source: bytes, aggregate_path: Path,
+                              reference_json: bytes, expected_reference_sha256: str) -> PreparedObjective:
+    """Caller pins a separately reviewed development reference, not an automatic selector."""
+    ref = _read_object(reference_json, expected_reference_sha256)
+    require(set(ref) == {"contract", "source_sha256", "native_sha256", "receipt_sha256",
+                         "aggregate_sha256", "block_locator", "selection", "reference"}
+            and ref["contract"] == REFERENCE_CONTRACT
+            and isinstance(ref["reference"], dict) and bool(ref["reference"]),
+            "unsupported development reference")
+    for field in ("source_sha256", "native_sha256", "receipt_sha256", "aggregate_sha256"):
+        require(isinstance(ref[field], str) and re.fullmatch(r"[0-9a-f]{64}", ref[field]) is not None,
+                "invalid reference identity")
+    require(isinstance(ref["block_locator"], str) and bool(ref["block_locator"])
+            and isinstance(ref["selection"], list) and bool(ref["selection"]), "invalid selection")
+    selection: list[SelectedPiece] = []
+    for piece in ref["selection"]:
+        require(isinstance(piece, dict) and set(piece) == {"locator", "start", "end", "adjudicated"}
+                and isinstance(piece["locator"], str) and isinstance(piece["adjudicated"], str)
+                and type(piece["start"]) is int and type(piece["end"]) is int, "invalid selected piece")
+        selection.append(SelectedPiece(**piece))
+    evidence = admit_capture(case_dir, source, ref["receipt_sha256"], aggregate_path,
+                             ref["aggregate_sha256"])
+    unit = prepare_unit(evidence, source_sha256=ref["source_sha256"],
+                        native_sha256=ref["native_sha256"], reference_sha256=expected_reference_sha256,
+                        block_locator=ref["block_locator"], selection=tuple(selection))
+    require(all(piece.raw == piece.selection.adjudicated for piece in unit.pieces),
+            "correction outside development cut")
+    return prepare_objective(unit)
+
+
+def profile_digest() -> str:
+    return identity({"contract": "r5.t2.profile.v1", "model": MODEL_SHA256,
+                     "runtime_manifest": RUNTIME_MANIFEST_SHA256, "template": TEMPLATE_SHA256,
+                     "vocabulary": VOCABULARY_SHA256, "context": CONTEXT, "reserve": RESERVE,
+                     "languages": ["en", "es"], "enable_thinking": False,
+                     "add_special": True, "parse_special": True})
+
+
+def admitted_vocabulary(vocabulary_json: bytes) -> tuple[int, frozenset[int]]:
+    """Derive the reserved IDs from the pinned real vocabulary, not an ID threshold."""
+    data = _read_object(vocabulary_json, VOCABULARY_SHA256)
+    attrs, eog = data.get("attrs"), data.get("eog_ids")
+    if not isinstance(attrs, list) or not isinstance(eog, list):
+        raise ValueError("invalid vocabulary inventory")
+    require(len(attrs) == data.get("n_vocab") == 248320
+            and all(type(a) is int and 0 <= a <= 1023 for a in attrs), "invalid attributes")
+    require(all(type(x) is int and 0 <= x < len(attrs) for x in eog)
+            and eog == sorted(set(eog)) and {248044, 248046} <= set(eog), "invalid EOG IDs")
+    reserved = frozenset(i for i, attr in enumerate(attrs) if attr == 0 or attr & (1 | 2 | 8 | 16))
+    reserved = reserved | frozenset(eog) | DELIMITERS
+    require(data.get("reserved_ids") == sorted(reserved), "reserved inventory mismatch")
+    return len(attrs), reserved
+
+
+def admit_tokenization(prompt: bytes, record: dict[str, Any],
+                       vocabulary_json: bytes) -> tuple[int, ...]:
+    """Structural validation only; caller establishes the native record's provenance."""
+    n_vocab, reserved = admitted_vocabulary(vocabulary_json)
+    require(set(record) == TOKENIZATION_FIELDS and record["prompt_sha256"] == sha(prompt)
+            and type(record["context"]) is int and record["context"] == CONTEXT
+            and type(record["reserve"]) is int and record["reserve"] == RESERVE
+            and record["fits"] is True and record["add_special"] is True
+            and record["parse_special"] is True, "tokenization contract mismatch")
+    ids = record["token_ids"]
+    if not isinstance(ids, list):
+        raise ValueError("invalid token IDs")
+    require(type(record["input_tokens"]) is int and record["input_tokens"] == len(ids)
+            and len(PREFIX) + len(SUFFIX) < len(ids) <= CONTEXT - RESERVE
+            and all(type(x) is int and 0 <= x < n_vocab for x in ids), "IDs or budget mismatch")
+    require(tuple(ids[:len(PREFIX)]) == PREFIX and tuple(ids[-len(SUFFIX):]) == SUFFIX,
+            "template boundary mismatch")
+    require(not set(ids[len(PREFIX):-len(SUFFIX)]) & reserved, "reserved token inside message")
+    return tuple(ids)
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRequest:
+    objective_digest: str
+    profile_digest: str
+    prompt_sha256: str
+    tokenization_sha256: str
+    body: bytes
+
+    @property
+    def request_sha256(self) -> str:
+        return sha(self.body)
+
+    @property
+    def digest(self) -> str:
+        return identity({"contract": "r5.t2.request-candidate.v1",
+                         "objective": self.objective_digest, "profile": self.profile_digest,
+                         "prompt": self.prompt_sha256, "tokenization": self.tokenization_sha256,
+                         "request": self.request_sha256})
+
+
+def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
+                    expected_tokenization_sha256: str, vocabulary_json: bytes) -> PreparedRequest:
+    """Bind a caller-pinned native measurement to the new objective, not authority to send it."""
+    require(objective == prepare_objective(objective.unit), "objective content mismatch")
+    record = _read_object(tokenization_json, expected_tokenization_sha256)
+    require(set(record) == TOKENIZATION_FIELDS | {"objective_digest", "profile_digest",
+                                                  "enable_thinking"}
+            and record["objective_digest"] == objective.digest
+            and record["profile_digest"] == profile_digest()
+            and record["enable_thinking"] is False, "tokenization binding mismatch")
+    expected_prompt = ("<|im_start|>user\n" + objective.user_message
+                       + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
+    require(prompt == expected_prompt, "native prompt/ objective mismatch")
+    ids = admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary_json)
+    # Same body as the accredited R3/R5 T2 path, serialized once for later custody.
+    body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
+            "top_k": 0, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
+            "presence_penalty": 0.0, "frequency_penalty": 0.0, "dry_multiplier": 0.0,
+            "ignore_eos": False, "stop": ["<|im_end|>"], "cache_prompt": False, "stream": True,
+            "return_tokens": True, "n_cmpl": 1, "id_slot": 0, "n_probs": 0}
+    encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return PreparedRequest(objective.digest, profile_digest(), sha(prompt),
+                           expected_tokenization_sha256, encoded)

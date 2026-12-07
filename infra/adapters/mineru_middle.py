@@ -5,9 +5,6 @@ import math
 import re
 from collections.abc import Mapping
 
-import pypdfium2 as pdfium
-from pypdfium2 import raw as pdfium_raw
-
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan,
@@ -123,6 +120,9 @@ def _artifact(records: Mapping[str, dict[str, object]], path: str, data: bytes) 
 
 def _physical_pages(data: bytes) -> tuple[ObservedPage, ...]:
     try:
+        import pypdfium2 as pdfium
+        from pypdfium2 import raw as pdfium_raw
+
         with pdfium.PdfDocument(data) as doc:
             _require(pdfium_raw.FPDF_GetSecurityHandlerRevision(doc.raw) == -1 and len(doc) > 0,
                      "PDF must be readable and unencrypted")
