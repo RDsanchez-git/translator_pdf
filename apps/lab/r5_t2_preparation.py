@@ -4,7 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Callable, cast
+
+from core.chunking.document_preparation import (
+    BlockAction, BlockDecision, PreparedDocument, prepare_document,
+)
 
 from core.chunking.protected_unit import SelectedPiece, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
@@ -21,6 +25,8 @@ DELIMITERS = frozenset((248044, 248045, 248046, 248068, 248069))
 CONTEXT = 4096
 RESERVE = 2048
 REFERENCE_CONTRACT = "r5.inc5.development-reference.v1"
+DOCUMENT_REFERENCE_CONTRACT = "r5.inc6.development-document-reference.v1"
+DOCUMENT_REFERENCE_V2 = "r5.inc6.development-document-reference.v2"
 TOKENIZATION_FIELDS = frozenset(("prompt_sha256", "input_tokens", "token_ids", "reserve",
                                  "context", "fits", "add_special", "parse_special"))
 
@@ -80,6 +86,50 @@ def prepare_capture_objective(case_dir: Path, source: bytes, aggregate_path: Pat
     return prepare_objective(unit)
 
 
+def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path,
+                             reference_json: bytes, expected_reference_sha256: str) -> PreparedDocument:
+    """One admitted capture and one complete caller-pinned development reference."""
+    ref = _read_object(reference_json, expected_reference_sha256)
+    fields = {"contract", "source_sha256", "native_sha256", "receipt_sha256",
+              "aggregate_sha256", "decisions", "problems", "reference"}
+    if ref.get("contract") == DOCUMENT_REFERENCE_V2:
+        fields.add("scientific_problems")
+    require(set(ref) == fields
+            and ref["contract"] in (DOCUMENT_REFERENCE_CONTRACT, DOCUMENT_REFERENCE_V2)
+            and isinstance(ref["reference"], dict) and bool(ref["reference"]),
+            "unsupported document reference")
+    scientific = ref.get("scientific_problems", [])
+    require(isinstance(scientific, list)
+            and all(isinstance(p, str) and bool(p.strip()) for p in scientific),
+            "invalid scientific problems")
+    for field in ("source_sha256", "native_sha256", "receipt_sha256", "aggregate_sha256"):
+        require(isinstance(ref[field], str) and re.fullmatch(r"[0-9a-f]{64}", ref[field]) is not None,
+                "invalid reference identity")
+    require(isinstance(ref["decisions"], list) and bool(ref["decisions"])
+            and isinstance(ref["problems"], list)
+            and all(isinstance(p, str) and bool(p.strip()) for p in ref["problems"]),
+            "invalid document reference decisions/problems")
+    decisions: list[BlockDecision] = []
+    for row in ref["decisions"]:
+        require(isinstance(row, dict) and set(row) == {"locator", "action", "reason"}
+                and isinstance(row["locator"], str) and bool(row["locator"])
+                and isinstance(row["action"], str)
+                and row["action"] in ("translate", "preserve", "group", "unresolved")
+                and isinstance(row["reason"], str) and bool(row["reason"].strip()),
+                "invalid block decision")
+        decisions.append(BlockDecision(row["locator"], cast(BlockAction, row["action"]), row["reason"]))
+    evidence = admit_capture(case_dir, source, ref["receipt_sha256"], aggregate_path,
+                             ref["aggregate_sha256"])
+    return prepare_document(evidence, source_sha256=ref["source_sha256"], native_sha256=ref["native_sha256"],
+                            reference_sha256=expected_reference_sha256, decisions=tuple(decisions),
+                            problems=tuple(ref["problems"]), scientific_problems=tuple(scientific))
+
+
+def prepare_document_objectives(document: PreparedDocument) -> tuple[PreparedObjective, ...]:
+    """Consume all prepared units or fail; no tokenization, requests or effects."""
+    return tuple(prepare_objective(unit) for unit in document.require_complete_units())
+
+
 def profile_digest() -> str:
     return identity({"contract": "r5.t2.profile.v1", "model": MODEL_SHA256,
                      "runtime_manifest": RUNTIME_MANIFEST_SHA256, "template": TEMPLATE_SHA256,
@@ -107,7 +157,12 @@ def admitted_vocabulary(vocabulary_json: bytes) -> tuple[int, frozenset[int]]:
 def admit_tokenization(prompt: bytes, record: dict[str, Any],
                        vocabulary_json: bytes) -> tuple[int, ...]:
     """Structural validation only; caller establishes the native record's provenance."""
-    n_vocab, reserved = admitted_vocabulary(vocabulary_json)
+    return _admit_tokenization(prompt, record, admitted_vocabulary(vocabulary_json))
+
+
+def _admit_tokenization(prompt: bytes, record: dict[str, Any],
+                        vocabulary: tuple[int, frozenset[int]]) -> tuple[int, ...]:
+    n_vocab, reserved = vocabulary
     require(set(record) == TOKENIZATION_FIELDS and record["prompt_sha256"] == sha(prompt)
             and type(record["context"]) is int and record["context"] == CONTEXT
             and type(record["reserve"]) is int and record["reserve"] == RESERVE
@@ -148,6 +203,13 @@ class PreparedRequest:
 def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
                     expected_tokenization_sha256: str, vocabulary_json: bytes) -> PreparedRequest:
     """Bind a caller-pinned native measurement to the new objective, not authority to send it."""
+    return _prepare_request(objective, prompt, tokenization_json, expected_tokenization_sha256,
+                            lambda: admitted_vocabulary(vocabulary_json))
+
+
+def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
+                     expected_tokenization_sha256: str,
+                     vocabulary: Callable[[], tuple[int, frozenset[int]]]) -> PreparedRequest:
     require(objective == prepare_objective(objective.unit), "objective content mismatch")
     record = _read_object(tokenization_json, expected_tokenization_sha256)
     require(set(record) == TOKENIZATION_FIELDS | {"objective_digest", "profile_digest",
@@ -158,7 +220,7 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
     expected_prompt = ("<|im_start|>user\n" + objective.user_message
                        + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
     require(prompt == expected_prompt, "native prompt/ objective mismatch")
-    ids = admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary_json)
+    ids = _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary())
     # Same body as the accredited R3/R5 T2 path, serialized once for later custody.
     body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
             "top_k": 0, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
@@ -168,3 +230,20 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
     encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return PreparedRequest(objective.digest, profile_digest(), sha(prompt),
                            expected_tokenization_sha256, encoded)
+
+
+def prepare_document_requests(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes,
+) -> tuple[PreparedRequest, ...]:
+    """Bind every objective to its caller-pinned native measurement, in document order.
+
+    No partial result, tokenization, dispatch or scientific admission.
+    """
+    objectives = prepare_document_objectives(document)
+    require(len(measurements) == len(objectives), "document measurement coverage mismatch")
+    require(len({objective.digest for objective in objectives}) == len(objectives),
+            "duplicate document objective")
+    vocabulary = admitted_vocabulary(vocabulary_json)
+    return tuple(_prepare_request(objective, prompt, record, pin, lambda: vocabulary)
+                 for objective, (prompt, record, pin) in zip(objectives, measurements, strict=True))

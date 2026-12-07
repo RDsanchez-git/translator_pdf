@@ -1,14 +1,19 @@
-"""Pure Index-Translate instTrans adaptation for one preadjudicated mixed unit.
+"""Pure Index-Translate adaptation for an explicitly prepared linguistic unit.
 
 No tokenizer, network call, receipt authority, or scientific approval.
 """
 from dataclasses import dataclass
+import re
 
 from core.chunking.protected_unit import (
     ProtectedUnit, RestoredSpan, RestoredUnit, identity, require, validate_text,
 )
 
-_MARKER = "{v0}"
+_MARKER = re.compile(r"\{v[0-9]+\}")
+
+
+def _marker(index: int) -> str:
+    return "{v" + str(index) + "}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,38 +28,59 @@ class PreparedObjective:
 
 
 def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
-    """Use an admitted unit from prepare_unit; one occurrence is accredited."""
-    math = tuple(p for p in unit.pieces if p.kind == "math")
-    require(len(math) == 1 and math[0].occurrence == 0, "T2 requires one protected occurrence")
-    source = "".join(_MARKER if p.kind == "math" else p.selection.adjudicated for p in unit.pieces)
-    message = (
-        "请将以下英语文本翻译成西班牙语，并且严格遵循所有约束要求。\n\n"
-        f"【源文】\n{source}\n\n"
-        "【约束要求】\n1. 【硬性要求】保留原文中的占位符 {v0}，不得修改、遗漏或重复，并保持其在译文中的语义关系。\n\n"
-        "只输出译文，不要有任何额外说明。"
-    )
+    """Use the simple native instruction or explicit protected occurrences."""
+    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript"))
+    require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(protected)),
+            "invalid protected occurrences")
+    require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
+            "no source prose")
+    source_parts: list[str] = []
+    for piece in unit.pieces:
+        validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
+        if piece.kind in ("math", "link", "subscript"):
+            occurrence = piece.occurrence
+            if occurrence is None:
+                raise ValueError("missing protected occurrence")
+            source_parts.append(_marker(occurrence))
+        else:
+            require(piece.kind == "text" and piece.occurrence is None, "invalid prose occurrence")
+            source_parts.append(piece.selection.adjudicated)
+    source = "".join(source_parts)
+    if not protected:
+        message = "请将以下英语文本翻译为西班牙语，直接输出翻译结果，不要进行任何解释。\n\n" + source
+    else:
+        markers = ", ".join(_marker(i) for i in range(len(protected)))
+        message = (
+            "请将以下英语文本翻译成西班牙语，并且严格遵循所有约束要求。\n\n"
+            f"【源文】\n{source}\n\n"
+            f"【约束要求】\n1. 【硬性要求】保留原文中的占位符 {markers}，不得修改、遗漏或重复，并保持其在译文中的语义关系。\n\n"
+            "只输出译文，不要有任何额外说明。"
+        )
     return PreparedObjective(unit, message)
 
 
 def restore_objective(objective: PreparedObjective, response: str,
                       expected_objective_digest: str) -> RestoredUnit:
-    """Caller must establish operational confirmation and response binding first.
-
-    Structural restoration alone does not establish semantic fidelity.
-    """
+    """Caller establishes operational confirmation first; no semantic adjudication."""
     require(objective == prepare_objective(objective.unit)
             and objective.digest == expected_objective_digest, "objective identity mismatch")
-    require(isinstance(response, str) and response.count(_MARKER) == 1, "missing or duplicate protected occurrence")
-    before, after = response.split(_MARKER)
-    require(bool(before.strip() or after.strip()), "no translated prose")
-    for text in (before, after):
-        if text:
-            validate_text(text, prose=True)
-    math = next(p for p in objective.unit.pieces if p.kind == "math")
+    require(isinstance(response, str), "invalid response text")
+    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript"))
+    matches = tuple(_MARKER.finditer(response))
+    require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
+            "missing, duplicate, foreign or reordered protected occurrence")
     spans: list[RestoredSpan] = []
-    if before:
-        spans.append(RestoredSpan("text", before))
-    spans.append(RestoredSpan("math", math.selection.adjudicated, math.selection.locator, math.occurrence))
+    offset = 0
+    for match, piece in zip(matches, protected):
+        before = response[offset:match.start()]
+        if before:
+            validate_text(before, prose=True)
+            spans.append(RestoredSpan("text", before))
+        spans.append(RestoredSpan(piece.kind, piece.selection.adjudicated, piece.selection.locator, piece.occurrence))
+        offset = match.end()
+    after = response[offset:]
     if after:
+        validate_text(after, prose=True)
         spans.append(RestoredSpan("text", after))
+    require(any(s.kind == "text" and s.text.strip() for s in spans), "no translated prose")
     return RestoredUnit(objective.unit.digest, objective.digest, tuple(spans))

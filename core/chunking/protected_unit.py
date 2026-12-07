@@ -8,8 +8,9 @@ import json
 import re
 from typing import Literal
 import unicodedata
+from urllib.parse import urlsplit
 
-from core.extraction.document_evidence import ExtractionEvidence
+from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 
 class ProtectedUnitError(ValueError):
@@ -44,7 +45,7 @@ class SelectedPiece:
 @dataclass(frozen=True, slots=True)
 class UnitPiece:
     selection: SelectedPiece
-    kind: Literal["text", "math"]
+    kind: Literal["text", "math", "link", "subscript"]
     raw: str
     occurrence: int | None
 
@@ -65,7 +66,7 @@ class ProtectedUnit:
 
 @dataclass(frozen=True, slots=True)
 class RestoredSpan:
-    kind: Literal["text", "math"]
+    kind: Literal["text", "math", "link", "subscript"]
     text: str
     locator: str | None = None
     occurrence: int | None = None
@@ -96,12 +97,22 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
     block = blocks[0]
     require(block.role == "text" and not any(b.parent == block_locator for b in evidence.blocks)
             and block.literal is None and block.asset_path is None, "unsupported block")
-    require(bool(selection), "empty selection")
-    locators = {span.locator: i for i, span in enumerate(block.spans)}
-    require(len(locators) == len(block.spans), "ambiguous span locator")
     selected = {piece.locator for piece in selection}
     require(not any(span.locator in selected for other in evidence.blocks if other is not block
                     for span in other.spans), "ambiguous document span locator")
+    return prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
+                              reference_sha256=reference_sha256, selection=selection,
+                              require_math=True)
+
+
+def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha256: str,
+                       reference_sha256: str, selection: tuple[SelectedPiece, ...],
+                       require_math: bool, allow_literal_links: bool = False,
+                       allow_literal_subscripts: bool = False) -> ProtectedUnit:
+    """Shared transformation; caller validates document identity, role and leaf ownership."""
+    require(bool(selection), "empty selection")
+    locators = {span.locator: i for i, span in enumerate(block.spans)}
+    require(len(locators) == len(block.spans), "ambiguous span locator")
     pieces: list[UnitPiece] = []
     previous: int | None = None
     occurrence = 0
@@ -112,7 +123,10 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
         require(previous is None or index == previous + 1, "nonconsecutive selection")
         previous = index
         span = block.spans[index]
-        require(not span.styles and span.link_target is None, "unsupported style or link")
+        subscript = (allow_literal_subscripts and span.kind == "text"
+                     and span.styles == ("subscript",) and span.link_target is None)
+        require((not span.styles or subscript) and (span.link_target is None or allow_literal_links),
+                "unsupported style or link")
         if span.kind not in ("text", "math"):
             raise ProtectedUnitError("[R5-UNIT-001] unsupported span kind")
         require(type(piece.start) is int and type(piece.end) is int
@@ -122,13 +136,27 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
         raw = span.text[piece.start:piece.end]
         validate_text(raw, prose=span.kind == "text")
         validate_text(piece.adjudicated, prose=span.kind == "text")
-        if span.kind == "math":
+        if subscript:
+            require(piece.start == 0 and piece.end == len(span.text)
+                    and raw == piece.adjudicated and bool(raw.strip()), "unsupported literal subscript")
+            pieces.append(UnitPiece(piece, "subscript", raw, occurrence))
+            occurrence += 1
+        elif span.link_target is not None:
+            require(span.kind == "text" and piece.start == 0 and piece.end == len(span.text)
+                    and raw == piece.adjudicated == span.link_target, "unsupported literal link")
+            target = urlsplit(raw)
+            require(target.scheme in ("http", "https") and bool(target.hostname)
+                    and not any(ch.isspace() for ch in raw), "unsupported literal link")
+            pieces.append(UnitPiece(piece, "link", raw, occurrence))
+            occurrence += 1
+        elif span.kind == "math":
             require(piece.start == 0 and piece.end == len(span.text)
                     and bool(raw.strip()) and bool(piece.adjudicated.strip()), "incomplete mathematics")
             pieces.append(UnitPiece(piece, "math", raw, occurrence))
             occurrence += 1
         else:
             pieces.append(UnitPiece(piece, "text", raw, None))
-    require(occurrence > 0 and any(p.kind == "text" and p.selection.adjudicated.strip()
-                                   for p in pieces), "mixed unit required")
-    return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block_locator, tuple(pieces))
+    require((not require_math or any(p.kind == "math" for p in pieces))
+            and any(p.kind == "text" and p.selection.adjudicated.strip() for p in pieces),
+            "mixed unit required" if require_math else "translated prose required")
+    return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block.locator, tuple(pieces))

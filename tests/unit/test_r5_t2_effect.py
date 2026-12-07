@@ -267,3 +267,158 @@ def test_incomplete_http_framing(session, tmp_path, framing):
             server.shutdown()
             worker.join(timeout=5)
         assert not worker.is_alive()
+
+
+def ram_proof(reservation, **changes):
+    fields = {"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+              "job_created": False, "worker_launch_attempted": False,
+              "available_ram": 15_715_794_944, "required_ram": 16_362_728_896,
+              **effect._binding(reservation.request, reservation.mandate)}
+    fields.update(changes)
+    return effect._json(fields)
+
+
+def closed(session):
+    first = reserve(session)
+    proof = ram_proof(first)
+    effect.close_not_started(first, proof, prep.sha(proof))
+    mandate = effect._json(effect.retake_mandate_fields(first.request, prep.sha(proof)))
+    return first, proof, mandate
+
+
+def test_retake_confirm_recover_preserves_first_attempt(session, monkeypatch):
+    first, proof, mandate = closed(session)
+    before = {p.name: p.read_bytes() for p in first.directory.iterdir()}
+    resumed = effect.retake(first.request, mandate, prep.sha(mandate), 16_362_728_896)
+    assert resumed.directory == first.directory / "retake"
+    calls = []
+
+    def fake(port, key, body, target, check, stop):
+        calls.append(body)
+        target.write_bytes(stream(session))
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    effect.dispatch(resumed, 12345, "synthetic", lambda: None, lambda: None)
+    folder = resumed.directory
+    closure = {"effect": effect.effect_digest(first.request),
+               "started_sha256": prep.sha((folder / "STARTED.json").read_bytes()),
+               "transport_sha256": prep.sha((folder / "transport.sse").read_bytes()),
+               "worker_returncode": 0, "active_processes_at_return": 0,
+               "active_processes_before_close": 0, "server_stopped": True,
+               "job_closed": True, "errors": [], "http_status": 200}
+    effect.confirm(first.request, mandate, prep.sha(mandate), session[3], closure)
+    assert any(s.kind == "math" for s in effect.recover(
+        first.request, mandate, prep.sha(mandate), session[3], session[4]).spans)
+    assert before == {p.name: p.read_bytes() for p in first.directory.iterdir() if p.is_file()}
+    assert (first.directory / "ENTRY.json").read_bytes() == proof
+    with pytest.raises(FileExistsError):
+        effect.retake(first.request, mandate, prep.sha(mandate), 17_000_000_000)
+    with pytest.raises(FileExistsError):
+        effect.dispatch(resumed, 12345, "synthetic", lambda: None, lambda: None)
+    with pytest.raises(FileExistsError):
+        effect.dispatch(first, 12345, "synthetic", lambda: None, lambda: None)
+    assert calls == [first.request.body]
+
+
+@pytest.mark.parametrize("change", [
+    {"cause": "unknown"}, {"job_created": True}, {"worker_launch_attempted": True},
+    {"job_created": 0}, {"available_ram": True}, {"available_ram": 17_000_000_000},
+    {"candidate": "0" * 64}, {"phase": "POST_JOB"},
+])
+def test_invalid_not_started_proof(session, change):
+    first = reserve(session)
+    raw = ram_proof(first, **change)
+    with pytest.raises(ValueError, match="pre-Job"):
+        effect.close_not_started(first, raw, prep.sha(raw))
+    assert not (first.directory / "ENTRY.json").exists()
+
+
+def test_retake_requires_pins_and_remediation(session):
+    first = reserve(session)
+    proof = ram_proof(first)
+    with pytest.raises(ValueError, match="closure pin"):
+        effect.close_not_started(first, proof, "0" * 64)
+    effect.close_not_started(first, proof, prep.sha(proof))
+    mandate = effect._json(effect.retake_mandate_fields(first.request, prep.sha(proof)))
+    with pytest.raises(ValueError, match="mandate pin"):
+        effect.retake(first.request, mandate, "0" * 64, 17_000_000_000)
+    with pytest.raises(ValueError, match="RAM guard"):
+        effect.retake(first.request, mandate, prep.sha(mandate), 15_715_794_944)
+    assert not (first.directory / "retake").exists()
+
+
+@pytest.mark.parametrize("state", ["absent", "partial", "entered", "legacy", "contradictory"])
+def test_no_retake_without_complete_positive_closure(session, state):
+    first = reserve(session)
+    proof = ram_proof(first)
+    entry = first.directory / "ENTRY.json"
+    if state == "partial":
+        entry.write_bytes(b"{")
+    elif state == "entered":
+        entry.write_bytes(effect._entered(first.request, first.mandate))
+    elif state == "legacy":
+        (first.directory / "attempt.json").unlink()
+        entry.write_bytes(proof)
+    elif state == "contradictory":
+        effect.close_not_started(first, proof, prep.sha(proof))
+        (first.directory / "STARTED.json").write_bytes(b"contradiction")
+    mandate = effect._json(effect.retake_mandate_fields(first.request, prep.sha(proof)))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        effect.retake(first.request, mandate, prep.sha(mandate), 17_000_000_000)
+    assert not (first.directory / "retake").exists()
+
+
+def test_entry_and_not_started_are_mutually_exclusive(session, monkeypatch):
+    first = reserve(session)
+    proof = ram_proof(first)
+    calls = []
+    monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
+
+    def enter():
+        try:
+            effect.dispatch(first, 12345, "synthetic", lambda: None, lambda: None)
+            return "entered"
+        except (FileExistsError, ValueError):
+            return "blocked"
+
+    def close():
+        try:
+            effect.close_not_started(first, proof, prep.sha(proof))
+            return "closed"
+        except (FileExistsError, ValueError):
+            return "blocked"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = (pool.submit(enter), pool.submit(close))
+        outcomes = {future.result() for future in pending}
+    assert outcomes in ({"entered", "blocked"}, {"closed", "blocked"})
+    assert len(calls) == int("entered" in outcomes)
+
+
+def test_concurrent_retake_and_no_second_retake(session):
+    first, _, mandate = closed(session)
+
+    def attempt(_):
+        try:
+            return effect.retake(first.request, mandate, prep.sha(mandate), 17_000_000_000)
+        except FileExistsError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [r for r in pool.map(attempt, range(2)) if r is not None]
+    assert len(winners) == 1
+    second = winners[0]
+    proof = ram_proof(second)
+    effect.close_not_started(second, proof, prep.sha(proof))
+    next_mandate = effect._json(effect.retake_mandate_fields(first.request, prep.sha(proof)))
+    with pytest.raises(ValueError, match="closure pin"):
+        effect.retake(first.request, next_mandate, prep.sha(next_mandate), 17_000_000_000)
+
+
+def test_legacy_confirmed_recovery_remains_readable(session, monkeypatch):
+    reservation, closure, _ = run(session, monkeypatch)
+    effect.confirm(*session[:4], closure)
+    # Simulate the exact older file layout in this temporary test only.
+    (reservation.directory / "ENTRY.json").unlink()
+    (reservation.directory / "attempt.json").unlink()
+    assert any(s.kind == "math" for s in effect.recover(*session).spans)

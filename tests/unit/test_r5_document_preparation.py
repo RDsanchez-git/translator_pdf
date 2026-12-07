@@ -1,0 +1,633 @@
+"""Complete synthetic capture and causal preparation negatives; no model or SDK."""
+from dataclasses import replace
+import json
+from pathlib import Path
+
+import pytest
+
+from apps.lab import r5_t2_effect as effect
+from apps.lab import r5_t2_preparation as prep
+from core.chunking.document_preparation import prepare_document
+from core.chunking.protected_unit import ProtectedUnitError, SelectedPiece, prepare_unit, prepare_block_unit
+from infra.adapters.index_translate_unit import restore_objective
+from infra.adapters.mineru_middle import EvidenceError
+from tests.unit import test_r5_mineru_middle as capture_fixture
+from tests.unit import test_r5_t2_effect as effect_fixture
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def captured(tmp_path, monkeypatch):
+    original = capture_fixture._fixture
+
+    def fixture():
+        pdf, native = original(page_count=2)
+        block = native["pages"][0]["blocks"][0]
+        block.pop("continues_prev")
+        block["content"] = [
+            {"type": "text", "content": "Given "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": " and "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": ", proceed."},
+        ]
+        native["pages"][1]["blocks"] = [
+            {"type": "paragraph_title", "index": 0, "level": 2, "bbox": [0.1, 0.1, 0.8, 0.2],
+             "content": [{"type": "text", "content": "Conclusion"}]},
+            {"type": "page_number", "index": 1, "bbox": [0.1, 0.9, 0.2, 0.95],
+             "content": [{"type": "text", "content": "2"}]},
+        ]
+        return pdf, native
+
+    monkeypatch.setattr(capture_fixture, "_fixture", fixture)
+    case, source, receipt, aggregate, aggregate_sha = capture_fixture._supervised_capture(tmp_path.resolve())
+    native = (case / "capture/native_middle.json").read_bytes()
+    prefix = "/pages/0/blocks/"
+    locators = [prefix + "0", prefix + "1", prefix + "1/content/0", prefix + "1/content/1",
+                "/pages/1/blocks/0", "/pages/1/blocks/1"]
+    actions = ["translate", "group", "translate", "preserve", "translate", "preserve"]
+    ref = {"contract": prep.DOCUMENT_REFERENCE_CONTRACT, "source_sha256": prep.sha(source),
+           "native_sha256": prep.sha(native), "receipt_sha256": receipt, "aggregate_sha256": aggregate_sha,
+           "decisions": [{"locator": loc, "action": action, "reason": "synthetic reference"}
+                         for loc, action in zip(locators, actions)],
+           "problems": [], "reference": {"scope": "complete synthetic capture, not scientific truth"}}
+    return case, source, aggregate, ref
+
+
+def prepare(captured):
+    case, source, aggregate, ref = captured
+    raw = json.dumps(ref).encode()
+    return prep.prepare_capture_document(case, source, aggregate, raw, prep.sha(raw))
+
+
+def test_complete_capture_once_and_all_objectives(captured, monkeypatch):
+    original = prep.admit_capture
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(prep, "admit_capture", counted)
+    document = prepare(captured)
+    objectives = prep.prepare_document_objectives(document)
+    assert calls == [1]
+    assert len(document.evidence.pages) == 2
+    assert len(document.blocks) == 6
+    assert tuple(b.decision.locator for b in document.blocks) == tuple(b.locator for b in document.evidence.blocks)
+    assert tuple(o.unit.block_locator for o in objectives) == (
+        "/pages/0/blocks/0", "/pages/0/blocks/1/content/0", "/pages/1/blocks/0")
+    assert all(p.raw == p.selection.adjudicated for o in objectives for p in o.unit.pieces)
+    assert all(o.unit.reference_sha256 == document.reference_sha256 for o in objectives)
+    assert document.evidence.blocks[2].parent == document.evidence.blocks[3].parent == document.evidence.blocks[1].locator
+    assert document.evidence.assets[0].evidence.data == b"synthetic asset bytes"
+    assert "Given {v0} and {v1}, proceed." in objectives[0].user_message
+    assert objectives[1].user_message.endswith("\n\nCaption")
+    assert objectives[2].user_message.endswith("\n\nConclusion")
+    plain = restore_objective(objectives[2], "Conclusión", objectives[2].digest)
+    assert plain.spans[0].text == "Conclusión" and plain.scientific_admission == "NOT_EVALUATED"
+    with pytest.raises(ProtectedUnitError):
+        restore_objective(objectives[2], "Conclusión {v0}", objectives[2].digest)
+
+
+@pytest.mark.parametrize("mutation", ["omit", "duplicate", "reorder", "unknown", "partial",
+                                     "preserve_prose", "group_leaf", "translate_asset", "empty_reason"])
+def test_bad_dispositions(captured, mutation):
+    rows = captured[3]["decisions"]
+    if mutation == "omit":
+        rows.pop()
+    elif mutation == "duplicate":
+        rows[1] = rows[0].copy()
+    elif mutation == "reorder":
+        rows[0], rows[1] = rows[1], rows[0]
+    elif mutation == "unknown":
+        rows[0]["locator"] = "/missing"
+    elif mutation == "partial":
+        rows[0]["selection"] = []
+    elif mutation == "preserve_prose":
+        rows[0]["action"] = "preserve"
+    elif mutation == "group_leaf":
+        rows[0]["action"] = "group"
+    elif mutation == "translate_asset":
+        rows[3]["action"] = "translate"
+    else:
+        rows[0]["reason"] = " "
+    with pytest.raises(ProtectedUnitError):
+        prepare(captured)
+
+
+@pytest.mark.parametrize("field", ["source_sha256", "native_sha256", "receipt_sha256", "aggregate_sha256"])
+def test_reference_binding(captured, field):
+    captured[3][field] = "0" * 64
+    with pytest.raises((ProtectedUnitError, EvidenceError)):
+        prepare(captured)
+
+
+def test_reference_pin(captured):
+    case, source, aggregate, ref = captured
+    raw = json.dumps(ref).encode()
+    with pytest.raises(ProtectedUnitError, match="evidence identity"):
+        prep.prepare_capture_document(case, source, aggregate, raw + b" ", prep.sha(raw))
+
+
+@pytest.mark.parametrize("issue", ["block", "physical"])
+def test_unresolved_blocks_complete_consumer(captured, issue):
+    if issue == "block":
+        captured[3]["decisions"][2].update(action="unresolved", reason="caption ownership not resolved")
+    else:
+        captured[3]["problems"] = ["physical content missing from observations"]
+    document = prepare(captured)
+    assert len(document.blocks) == 6
+    assert document.evidence.blocks[2].spans[0].text == "Caption"
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_objectives(document)
+
+
+def reprepare(document, evidence):
+    return prepare_document(evidence, source_sha256=document.evidence.source.sha256,
+                            native_sha256=document.evidence.native.sha256,
+                            reference_sha256=document.reference_sha256,
+                            decisions=tuple(b.decision for b in document.blocks), problems=document.problems,
+                            scientific_problems=document.scientific_problems)
+
+
+@pytest.mark.parametrize("kind", ["style", "link", "code", "continuation", "missing_asset",
+                                 "extra_asset", "orphan", "wrong_page", "duplicate_span", "empty_leaf"])
+def test_invalid_evidence_or_unsupported_translation(captured, kind):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    if kind == "missing_asset":
+        evidence = replace(evidence, assets=())
+    elif kind == "extra_asset":
+        evidence = replace(evidence, assets=(*evidence.assets, replace(evidence.assets[0], path="images/other.jpg")))
+    elif kind == "orphan":
+        rest[1] = replace(rest[1], parent="/missing")
+    elif kind == "wrong_page":
+        rest[1] = replace(rest[1], page_number=3)
+    elif kind == "continuation":
+        first = replace(first, reported_continuation=True)
+    elif kind == "empty_leaf":
+        first = replace(first, spans=())
+    else:
+        span = first.spans[0]
+        changes = {"style": {"styles": ("bold",)}, "link": {"link_target": "https://example.org"},
+                   "code": {"kind": "code"}, "duplicate_span": {"locator": first.spans[1].locator}}
+        first = replace(first, spans=(replace(span, **changes[kind]), *first.spans[1:]))
+    evidence = replace(evidence, blocks=(first, *rest))
+    with pytest.raises(ValueError):
+        reprepare(document, evidence)
+
+
+def test_literal_link_with_math(captured):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    link = replace(first.spans[0], locator=first.locator + "/literal-link",
+                   text="https://example.org", link_target="https://example.org")
+    evidence = replace(evidence, blocks=(replace(first, spans=(*first.spans, link)), *rest))
+    prepared = reprepare(document, evidence)
+    objective = prep.prepare_document_objectives(prepared)[0]
+    assert "{v0} and {v1}, proceed.{v2}" in objective.user_message
+    restored = restore_objective(objective, "Dados {v0} y {v1}, siga. {v2}", objective.digest)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored.spans if s.kind == "link"] == [
+        ("link", link.text, link.locator, 2)]
+    for response in ("Dados {v0} y {v1}.", "Dados {v0} y {v1}. {v2}{v2}",
+                     "Dados {v2} y {v1}. {v0}", "Dados {v0} y {v1}. {v3}"):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(objective, response, objective.digest)
+
+
+@pytest.mark.parametrize("label,target", [
+    ("website", "https://example.org"), ("ftp://example.org", "ftp://example.org"),
+    ("https://", "https://"), ("https://example.org/a b", "https://example.org/a b"),
+    ("https://example.org/{x}", "https://example.org/{x}"),
+])
+def test_unsupported_literal_link(captured, label, target):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    span = replace(first.spans[0], text=label, link_target=target)
+    evidence = replace(evidence, blocks=(replace(first, spans=(span, *first.spans[1:])), *rest))
+    with pytest.raises(ProtectedUnitError):
+        reprepare(document, evidence)
+
+
+@pytest.fixture
+def document_measurements(captured, monkeypatch):
+    document = prepare(captured)
+    objectives = prep.prepare_document_objectives(document)
+    # Synthetic inventory and token IDs, not a native tokenizer measurement.
+    attrs = [4] * 248044 + [2] * 276
+    vocab = json.dumps({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
+                        "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))}).encode()
+    monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(vocab))
+    measurements = []
+    for index, obj in enumerate(objectives):
+        prompt = ("<|im_start|>user\n" + obj.user_message
+                  + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode()
+        ids = [*prep.PREFIX, 123 + index, *prep.SUFFIX]
+        record = json.dumps({"prompt_sha256": prep.sha(prompt), "input_tokens": len(ids),
+                             "token_ids": ids, "reserve": prep.RESERVE, "context": prep.CONTEXT,
+                             "fits": True, "add_special": True, "parse_special": True,
+                             "enable_thinking": False, "objective_digest": obj.digest,
+                             "profile_digest": prep.profile_digest()}).encode()
+        measurements.append((prompt, record, prep.sha(record)))
+    return document, objectives, tuple(measurements), vocab
+
+
+def test_document_requests_match_focal_bytes(document_measurements, monkeypatch):
+    document, objectives, measurements, vocab = document_measurements
+    expected = tuple(prep.prepare_request(obj, *measurement, vocab)
+                     for obj, measurement in zip(objectives, measurements, strict=True))
+    original = prep.admitted_vocabulary
+    calls = []
+
+    def counted(data):
+        calls.append(data)
+        return original(data)
+
+    monkeypatch.setattr(prep, "admitted_vocabulary", counted)
+    actual = prep.prepare_document_requests(document, measurements, vocab)
+    assert len(actual) == len(objectives) == 3
+    assert actual == expected
+    assert tuple(r.digest for r in actual) == tuple(r.digest for r in expected)
+    assert tuple(r.objective_digest for r in actual) == tuple(o.digest for o in objectives)
+    assert calls == [vocab]
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("omit", "document measurement coverage"),
+    ("extra", "document measurement coverage"),
+    ("reorder", "tokenization binding"),
+    ("duplicate", "tokenization binding"),
+    ("not_fit", "tokenization contract"),
+    ("overflow", "IDs or budget"),
+    ("bad_pin", "evidence identity"),
+])
+def test_document_requests_reject_incomplete_or_invalid_set(document_measurements, mutation, reason):
+    document, _, measurements, vocab = document_measurements
+    if mutation == "omit":
+        measurements = measurements[:-1]
+    elif mutation == "extra":
+        measurements = (*measurements, measurements[-1])
+    elif mutation == "reorder":
+        measurements = (measurements[1], measurements[0], measurements[2])
+    elif mutation == "duplicate":
+        measurements = (*measurements[:-1], measurements[0])
+    else:
+        prompt, raw, pin = measurements[-1]
+        if mutation == "bad_pin":
+            pin = "0" * 64
+        else:
+            record = json.loads(raw)
+            if mutation == "not_fit":
+                record["fits"] = False
+            else:
+                record["token_ids"] = [*prep.PREFIX, *([123] * prep.CONTEXT), *prep.SUFFIX]
+                record["input_tokens"] = len(record["token_ids"])
+            raw = json.dumps(record).encode()
+            pin = prep.sha(raw)
+        measurements = (*measurements[:-1], (prompt, raw, pin))
+    with pytest.raises(ProtectedUnitError, match=reason):
+        prep.prepare_document_requests(document, measurements, vocab)
+
+
+def test_document_requests_block_unresolved_before_vocabulary(captured, monkeypatch):
+    captured[3]["problems"] = ["unresolved physical content"]
+    document = prepare(captured)
+
+    def unexpected(_data):
+        pytest.fail("vocabulary must not be admitted for an unresolved document")
+
+    monkeypatch.setattr(prep, "admitted_vocabulary", unexpected)
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_requests(document, (), b"invalid")
+
+
+def test_document_requests_reject_duplicate_objective(document_measurements):
+    document, _, measurements, vocab = document_measurements
+    # Exercise the consumer guard independently of the upstream coverage checks.
+    duplicate = replace(document, blocks=(*document.blocks, document.blocks[0]))
+    with pytest.raises(ProtectedUnitError, match="duplicate document objective"):
+        prep.prepare_document_requests(duplicate, (*measurements, measurements[0]), vocab)
+
+
+@pytest.fixture
+def reserved_document(document_measurements, tmp_path, monkeypatch):
+    document, objectives, measurements, vocab = document_measurements
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measurements, vocab)
+    reservations = []
+    streams = []
+    translations = ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión")
+    for request, objective, (prompt, _, _), text in zip(
+            requests, objectives, measurements, translations, strict=True):
+        mandate = json.dumps(effect.mandate_fields(request)).encode()
+        pin = prep.sha(mandate)
+        reservations.append((effect.reserve(request, mandate, pin), pin))
+        streams.append(effect_fixture.stream((request, mandate, pin, prompt, objective), text))
+    return document, objectives, measurements, vocab, tuple(reservations), tuple(streams)
+
+
+def test_dispatch_document_then_confirm_after_closure(reserved_document, monkeypatch):
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    calls, stops = [], []
+
+    def fake(port, key, body, target, check, stop):
+        index = len(calls)
+        reservation, _ = reservations[index]
+        assert (port, key, body, target) == (
+            12345, "synthetic", reservation.request.body, reservation.directory / "transport.sse")
+        assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+        assert (reservation.directory / "STARTED.json").is_file()
+        calls.append(body)
+        target.write_bytes(streams[index])
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    actual = effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                      "synthetic", lambda: None, lambda: stops.append(True))
+    assert actual == tuple(prep.sha(raw) for raw in streams)
+    assert calls == [r.request.body for r, _ in reservations]
+    assert not stops
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+    # Synthetic closure, not evidence of a physical server or Job.
+    restored = effect.confirm_document(document, measurements, vocab, reservations, actual,
+                                       _synthetic_closure())
+    assert restored == tuple(effect.recover(r.request, r.mandate, pin, prompt, objective)
+                             for (r, pin), (prompt, _, _), objective in zip(
+                                 reservations, measurements, objectives, strict=True))
+    assert all((r.directory / "receipt.json").is_file() for r, _ in reservations)
+    assert [s.text for s in restored[0].spans if s.kind == "math"] == ["x^2", "x^2"]
+    assert restored[1].spans[0].text == "Leyenda"
+    assert restored[2].spans[0].text == "Conclusión"
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert len(calls) == 3 and stops == [True]
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("omit", "reservation coverage"),
+    ("reorder", "reservation binding"),
+    ("duplicate", "reservation binding"),
+    ("last_pin", "mandate pin"),
+    ("last_entered", "already entered"),
+    ("last_transport", "effect artifacts"),
+])
+def test_dispatch_document_preflights_all_reservations(reserved_document, monkeypatch, mutation, reason):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    if mutation == "omit":
+        reservations = reservations[:-1]
+    elif mutation == "reorder":
+        reservations = (reservations[1], reservations[0], reservations[2])
+    elif mutation == "duplicate":
+        reservations = (*reservations[:-1], reservations[0])
+    elif mutation == "last_pin":
+        reservations = (*reservations[:-1], (reservations[-1][0], "0" * 64))
+    elif mutation == "last_entered":
+        (reservations[-1][0].directory / "ENTRY.json").write_bytes(b"partial entry")
+    else:
+        (reservations[-1][0].directory / "transport.sse").write_bytes(b"partial response")
+    calls, stops = [], []
+    monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
+    with pytest.raises(ProtectedUnitError, match=reason):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert not calls and stops == [True]
+    assert not (reservations[0][0].directory / "STARTED.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["transport", "response", "guard"])
+def test_document_dispatch_stops_without_replay(reserved_document, monkeypatch, failure):
+    document, _, measurements, vocab, reservations, streams = reserved_document
+    calls, stops = [], []
+
+    def fake(port, key, body, target, check, stop):
+        index = len(calls)
+        calls.append(body)
+        if index == 1 and failure == "transport":
+            target.write_bytes(b"partial")
+            stop()
+            raise RuntimeError("transport failure")
+        target.write_bytes(b"invalid stream\n" if index == 1 and failure == "response" else streams[index])
+
+    def check():
+        if failure == "guard" and len(calls) == 2:
+            raise RuntimeError("guard failure")
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    with pytest.raises((ValueError, RuntimeError)):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", check, lambda: stops.append(True))
+    assert calls == [r.request.body for r, _ in reservations[:2]]
+    assert stops == [True]
+    assert all((r.directory / "transport.sse").is_file() for r, _ in reservations[:2])
+    assert not (reservations[-1][0].directory / "ENTRY.json").exists()
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert len(calls) == 2
+
+
+def test_dispatch_document_blocks_unresolved(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    document = replace(document, problems=("unresolved physical content",))
+    calls, stops = [], []
+    monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: stops.append(True))
+    assert not calls and stops == [True]
+    assert all(not (r.directory / "ENTRY.json").exists() for r, _ in reservations)
+
+
+def _synthetic_closure():
+    return {"worker_returncode": 0, "active_processes_at_return": 0,
+            "active_processes_before_close": 0, "server_stopped": True,
+            "job_closed": True, "errors": []}
+
+
+def _observe_document(reserved_document, monkeypatch, *, marker_loss=False):
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    if marker_loss:
+        r, pin = reservations[0]
+        streams = (effect_fixture.stream((r.request, r.mandate, pin, measurements[0][0], objectives[0]),
+                                         "Traducción sin marcadores."), *streams[1:])
+    calls = []
+
+    def fake(port, key, body, target, check, stop):
+        target.write_bytes(streams[len(calls)])
+        calls.append(body)
+
+    monkeypatch.setattr(effect, "send_once", fake)
+    observed = effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                        "synthetic", lambda: None, lambda: None)
+    return observed, calls
+
+
+@pytest.mark.parametrize("mutation,reason", [
+    ("last_digest", "supervision closure"),
+    ("missing_digest", "observation coverage"),
+    ("job_alive", "document supervision closure"),
+    ("boolean_returncode", "document supervision closure"),
+    ("last_stream", "supervision closure"),
+    ("last_receipt", "receipt already exists"),
+])
+def test_confirm_document_preflights_entire_set(reserved_document, monkeypatch, mutation, reason):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    closure = _synthetic_closure()
+    last = reservations[-1][0].directory
+    if mutation == "last_digest":
+        observed = (*observed[:-1], "0" * 64)
+    elif mutation == "missing_digest":
+        observed = observed[:-1]
+    elif mutation == "job_alive":
+        closure["job_closed"] = False
+    elif mutation == "boolean_returncode":
+        closure["worker_returncode"] = False
+    elif mutation == "last_stream":
+        (last / "transport.sse").write_bytes(b"changed")
+    else:
+        (last / "receipt.json").write_bytes(b"existing receipt")
+    with pytest.raises(ProtectedUnitError, match=reason):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, closure)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations[:-1])
+    if mutation == "last_receipt":
+        assert (last / "receipt.json").read_bytes() == b"existing receipt"
+    else:
+        assert not (last / "receipt.json").exists()
+    assert len(calls) == 3
+
+
+def test_confirm_document_preserves_receipts_on_marker_loss(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch, marker_loss=True)
+    with pytest.raises(ProtectedUnitError):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    for reservation, _ in reservations:
+        receipt = json.loads((reservation.directory / "receipt.json").read_bytes())
+        assert receipt["state"] == "RESPONSE_CONFIRMED"
+        assert receipt["scientific_admission"] == "NOT_EVALUATED"
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: None)
+    assert len(calls) == 3
+
+
+def test_confirm_document_keeps_confirmed_prefix_on_write_failure(reserved_document, monkeypatch):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    original = effect._write
+
+    def fail_second(path, data):
+        if path == reservations[1][0].directory / "receipt.json":
+            raise OSError("synthetic receipt write failure")
+        original(path, data)
+
+    monkeypatch.setattr(effect, "_write", fail_second)
+    with pytest.raises(OSError, match="receipt write failure"):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    assert (reservations[0][0].directory / "receipt.json").is_file()
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations[1:])
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(document, measurements, vocab, reservations, 12345,
+                                 "synthetic", lambda: None, lambda: None)
+    assert len(calls) == 3
+
+
+def test_v2_scientific_findings_do_not_block_native_coverage(captured):
+    ref = captured[3]
+    ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    ref["scientific_problems"] = ["observed recognition defect", "physical content absent from native"]
+    document = prepare(captured)
+    assert document.scientific_problems == tuple(ref["scientific_problems"])
+    assert not document.problems
+    assert len(prep.prepare_document_objectives(document)) == 3
+    assert reprepare(document, document.evidence).scientific_problems == document.scientific_problems
+
+
+@pytest.mark.parametrize("mechanical", ["problem", "unresolved"])
+def test_v2_mechanical_block_survives_scientific_findings(captured, mechanical):
+    ref = captured[3]
+    ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    ref["scientific_problems"] = ["known source defect"]
+    if mechanical == "problem":
+        ref["problems"] = ["unsupported mechanical content"]
+    else:
+        ref["decisions"][2]["action"] = "unresolved"
+    document = prepare(captured)
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_objectives(document)
+
+
+@pytest.mark.parametrize("mutation", ["v1_extra", "v2_missing", "string", "null", "blank", "number"])
+def test_scientific_reference_schema(captured, mutation):
+    ref = captured[3]
+    if mutation != "v1_extra":
+        ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    if mutation != "v2_missing":
+        ref["scientific_problems"] = {
+            "v1_extra": [], "string": "defect", "null": None, "blank": [" "], "number": [1],
+        }[mutation]
+    with pytest.raises(ProtectedUnitError):
+        prepare(captured)
+
+
+def test_native_subscript_occurrence_mixed_with_math(captured):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    subscript = replace(first.spans[0], locator=first.locator + "/subscript",
+                        text="U", styles=("subscript",))
+    first = replace(first, spans=(*first.spans[:2], subscript, *first.spans[2:]))
+    evidence = replace(evidence, blocks=(first, *rest))
+    prepared = reprepare(document, evidence)
+    objective = prep.prepare_document_objectives(prepared)[0]
+    assert "Given {v0}{v1} and {v2}, proceed." in objective.user_message
+    restored = restore_objective(objective, "Dados {v0}{v1} y {v2}, siga.", objective.digest)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored.spans if s.occurrence is not None] == [
+        ("math", "x^2", first.spans[1].locator, 0),
+        ("subscript", "U", subscript.locator, 1),
+        ("math", "x^2", first.spans[4].locator, 2),
+    ]
+    for response in ("Dados {v0} y {v2}.", "Dados {v0}{v1}{v1} y {v2}.",
+                     "Dados {v1}{v0} y {v2}."):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(objective, response, objective.digest)
+    selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in first.spans)
+    with pytest.raises(ProtectedUnitError, match="unsupported style"):
+        prepare_unit(evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
+                     reference_sha256=document.reference_sha256, block_locator=first.locator,
+                     selection=selection)
+
+
+@pytest.mark.parametrize("mutation", ["mixed_style", "link", "math", "blank", "correction", "partial"])
+def test_unsupported_subscript(captured, mutation):
+    document = prepare(captured)
+    first = document.evidence.blocks[0]
+    span = replace(first.spans[0], text="UV", styles=("subscript",))
+    if mutation == "mixed_style":
+        span = replace(span, styles=("subscript", "bold"))
+    elif mutation == "link":
+        span = replace(span, link_target="https://example.org")
+    elif mutation == "math":
+        span = replace(span, kind="math")
+    elif mutation == "blank":
+        span = replace(span, text=" ")
+    first = replace(first, spans=(span, *first.spans[1:]))
+    selected = SelectedPiece(span.locator, 0, len(span.text), span.text)
+    if mutation == "correction":
+        selected = replace(selected, adjudicated="X")
+    elif mutation == "partial":
+        selected = replace(selected, end=1, adjudicated="U")
+    selection = (selected, *(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in first.spans[1:]))
+    with pytest.raises(ProtectedUnitError):
+        prepare_block_unit(first, source_sha256=document.evidence.source.sha256,
+                           native_sha256=document.evidence.native.sha256,
+                           reference_sha256=document.reference_sha256, selection=selection,
+                           require_math=False, allow_literal_links=True, allow_literal_subscripts=True)

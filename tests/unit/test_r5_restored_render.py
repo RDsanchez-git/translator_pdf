@@ -86,3 +86,20 @@ def test_coverage(subject, indices):
     unit, restored = subject
     with pytest.raises(ValueError, match="incomplete restored paragraph"):
         render((unit, replace(restored, spans=tuple(restored.spans[i] for i in indices))))
+
+
+def test_focal_renderer_rejects_link_even_if_response_omits_it(subject):
+    unit, restored = subject
+    url = "https://example.org"
+    link = UnitPiece(SelectedPiece("/link", 0, len(url), url), "link", url, 1)
+    unit = replace(unit, pieces=(*unit.pieces, link))
+    with pytest.raises(ValueError, match="unsupported focal link"):
+        render((unit, replace(restored, unit_digest=unit.digest)))
+
+
+def test_focal_renderer_rejects_subscript_even_if_response_omits_it(subject):
+    unit, restored = subject
+    subscript = UnitPiece(SelectedPiece("/subscript", 0, 1, "U"), "subscript", "U", 1)
+    unit = replace(unit, pieces=(*unit.pieces, subscript))
+    with pytest.raises(ValueError, match="unsupported focal subscript"):
+        render((unit, replace(restored, unit_digest=unit.digest)))
