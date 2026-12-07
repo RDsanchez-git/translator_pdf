@@ -8,7 +8,7 @@ import pytest
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import prepare_document
-from core.chunking.protected_unit import ProtectedUnitError
+from core.chunking.protected_unit import ProtectedUnitError, SelectedPiece, prepare_unit, prepare_block_unit
 from infra.adapters.index_translate_unit import restore_objective
 from infra.adapters.mineru_middle import EvidenceError
 from tests.unit import test_r5_mineru_middle as capture_fixture
@@ -148,7 +148,8 @@ def reprepare(document, evidence):
     return prepare_document(evidence, source_sha256=document.evidence.source.sha256,
                             native_sha256=document.evidence.native.sha256,
                             reference_sha256=document.reference_sha256,
-                            decisions=tuple(b.decision for b in document.blocks), problems=document.problems)
+                            decisions=tuple(b.decision for b in document.blocks), problems=document.problems,
+                            scientific_problems=document.scientific_problems)
 
 
 @pytest.mark.parametrize("kind", ["style", "link", "code", "continuation", "missing_asset",
@@ -537,3 +538,96 @@ def test_confirm_document_keeps_confirmed_prefix_on_write_failure(reserved_docum
         effect.dispatch_document(document, measurements, vocab, reservations, 12345,
                                  "synthetic", lambda: None, lambda: None)
     assert len(calls) == 3
+
+
+def test_v2_scientific_findings_do_not_block_native_coverage(captured):
+    ref = captured[3]
+    ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    ref["scientific_problems"] = ["observed recognition defect", "physical content absent from native"]
+    document = prepare(captured)
+    assert document.scientific_problems == tuple(ref["scientific_problems"])
+    assert not document.problems
+    assert len(prep.prepare_document_objectives(document)) == 3
+    assert reprepare(document, document.evidence).scientific_problems == document.scientific_problems
+
+
+@pytest.mark.parametrize("mechanical", ["problem", "unresolved"])
+def test_v2_mechanical_block_survives_scientific_findings(captured, mechanical):
+    ref = captured[3]
+    ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    ref["scientific_problems"] = ["known source defect"]
+    if mechanical == "problem":
+        ref["problems"] = ["unsupported mechanical content"]
+    else:
+        ref["decisions"][2]["action"] = "unresolved"
+    document = prepare(captured)
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_objectives(document)
+
+
+@pytest.mark.parametrize("mutation", ["v1_extra", "v2_missing", "string", "null", "blank", "number"])
+def test_scientific_reference_schema(captured, mutation):
+    ref = captured[3]
+    if mutation != "v1_extra":
+        ref["contract"] = prep.DOCUMENT_REFERENCE_V2
+    if mutation != "v2_missing":
+        ref["scientific_problems"] = {
+            "v1_extra": [], "string": "defect", "null": None, "blank": [" "], "number": [1],
+        }[mutation]
+    with pytest.raises(ProtectedUnitError):
+        prepare(captured)
+
+
+def test_native_subscript_occurrence_mixed_with_math(captured):
+    document = prepare(captured)
+    evidence = document.evidence
+    first, *rest = evidence.blocks
+    subscript = replace(first.spans[0], locator=first.locator + "/subscript",
+                        text="U", styles=("subscript",))
+    first = replace(first, spans=(*first.spans[:2], subscript, *first.spans[2:]))
+    evidence = replace(evidence, blocks=(first, *rest))
+    prepared = reprepare(document, evidence)
+    objective = prep.prepare_document_objectives(prepared)[0]
+    assert "Given {v0}{v1} and {v2}, proceed." in objective.user_message
+    restored = restore_objective(objective, "Dados {v0}{v1} y {v2}, siga.", objective.digest)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored.spans if s.occurrence is not None] == [
+        ("math", "x^2", first.spans[1].locator, 0),
+        ("subscript", "U", subscript.locator, 1),
+        ("math", "x^2", first.spans[4].locator, 2),
+    ]
+    for response in ("Dados {v0} y {v2}.", "Dados {v0}{v1}{v1} y {v2}.",
+                     "Dados {v1}{v0} y {v2}."):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(objective, response, objective.digest)
+    selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in first.spans)
+    with pytest.raises(ProtectedUnitError, match="unsupported style"):
+        prepare_unit(evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
+                     reference_sha256=document.reference_sha256, block_locator=first.locator,
+                     selection=selection)
+
+
+@pytest.mark.parametrize("mutation", ["mixed_style", "link", "math", "blank", "correction", "partial"])
+def test_unsupported_subscript(captured, mutation):
+    document = prepare(captured)
+    first = document.evidence.blocks[0]
+    span = replace(first.spans[0], text="UV", styles=("subscript",))
+    if mutation == "mixed_style":
+        span = replace(span, styles=("subscript", "bold"))
+    elif mutation == "link":
+        span = replace(span, link_target="https://example.org")
+    elif mutation == "math":
+        span = replace(span, kind="math")
+    elif mutation == "blank":
+        span = replace(span, text=" ")
+    first = replace(first, spans=(span, *first.spans[1:]))
+    selected = SelectedPiece(span.locator, 0, len(span.text), span.text)
+    if mutation == "correction":
+        selected = replace(selected, adjudicated="X")
+    elif mutation == "partial":
+        selected = replace(selected, end=1, adjudicated="U")
+    selection = (selected, *(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in first.spans[1:]))
+    with pytest.raises(ProtectedUnitError):
+        prepare_block_unit(first, source_sha256=document.evidence.source.sha256,
+                           native_sha256=document.evidence.native.sha256,
+                           reference_sha256=document.reference_sha256, selection=selection,
+                           require_math=False, allow_literal_links=True, allow_literal_subscripts=True)

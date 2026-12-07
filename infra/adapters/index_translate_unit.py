@@ -29,7 +29,7 @@ class PreparedObjective:
 
 def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     """Use the simple native instruction or explicit protected occurrences."""
-    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link"))
+    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript"))
     require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(protected)),
             "invalid protected occurrences")
     require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
@@ -37,7 +37,7 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     source_parts: list[str] = []
     for piece in unit.pieces:
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
-        if piece.kind in ("math", "link"):
+        if piece.kind in ("math", "link", "subscript"):
             occurrence = piece.occurrence
             if occurrence is None:
                 raise ValueError("missing protected occurrence")
@@ -65,7 +65,7 @@ def restore_objective(objective: PreparedObjective, response: str,
     require(objective == prepare_objective(objective.unit)
             and objective.digest == expected_objective_digest, "objective identity mismatch")
     require(isinstance(response, str), "invalid response text")
-    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link"))
+    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript"))
     matches = tuple(_MARKER.finditer(response))
     require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")

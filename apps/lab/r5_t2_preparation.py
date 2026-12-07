@@ -26,6 +26,7 @@ CONTEXT = 4096
 RESERVE = 2048
 REFERENCE_CONTRACT = "r5.inc5.development-reference.v1"
 DOCUMENT_REFERENCE_CONTRACT = "r5.inc6.development-document-reference.v1"
+DOCUMENT_REFERENCE_V2 = "r5.inc6.development-document-reference.v2"
 TOKENIZATION_FIELDS = frozenset(("prompt_sha256", "input_tokens", "token_ids", "reserve",
                                  "context", "fits", "add_special", "parse_special"))
 
@@ -89,11 +90,18 @@ def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path
                              reference_json: bytes, expected_reference_sha256: str) -> PreparedDocument:
     """One admitted capture and one complete caller-pinned development reference."""
     ref = _read_object(reference_json, expected_reference_sha256)
-    require(set(ref) == {"contract", "source_sha256", "native_sha256", "receipt_sha256",
-                         "aggregate_sha256", "decisions", "problems", "reference"}
-            and ref["contract"] == DOCUMENT_REFERENCE_CONTRACT
+    fields = {"contract", "source_sha256", "native_sha256", "receipt_sha256",
+              "aggregate_sha256", "decisions", "problems", "reference"}
+    if ref.get("contract") == DOCUMENT_REFERENCE_V2:
+        fields.add("scientific_problems")
+    require(set(ref) == fields
+            and ref["contract"] in (DOCUMENT_REFERENCE_CONTRACT, DOCUMENT_REFERENCE_V2)
             and isinstance(ref["reference"], dict) and bool(ref["reference"]),
             "unsupported document reference")
+    scientific = ref.get("scientific_problems", [])
+    require(isinstance(scientific, list)
+            and all(isinstance(p, str) and bool(p.strip()) for p in scientific),
+            "invalid scientific problems")
     for field in ("source_sha256", "native_sha256", "receipt_sha256", "aggregate_sha256"):
         require(isinstance(ref[field], str) and re.fullmatch(r"[0-9a-f]{64}", ref[field]) is not None,
                 "invalid reference identity")
@@ -114,7 +122,7 @@ def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path
                              ref["aggregate_sha256"])
     return prepare_document(evidence, source_sha256=ref["source_sha256"], native_sha256=ref["native_sha256"],
                             reference_sha256=expected_reference_sha256, decisions=tuple(decisions),
-                            problems=tuple(ref["problems"]))
+                            problems=tuple(ref["problems"]), scientific_problems=tuple(scientific))
 
 
 def prepare_document_objectives(document: PreparedDocument) -> tuple[PreparedObjective, ...]:

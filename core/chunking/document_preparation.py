@@ -32,6 +32,7 @@ class PreparedDocument:
     reference_sha256: str
     blocks: tuple[PreparedBlock, ...]
     problems: tuple[str, ...]
+    scientific_problems: tuple[str, ...] = ()
 
     def require_complete_units(self) -> tuple[ProtectedUnit, ...]:
         """Require complete mechanical preparation; not scientific admission or a dispatch permit."""
@@ -44,7 +45,7 @@ class PreparedDocument:
 
 def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native_sha256: str,
                      reference_sha256: str, decisions: tuple[BlockDecision, ...],
-                     problems: tuple[str, ...]) -> PreparedDocument:
+                     problems: tuple[str, ...], scientific_problems: tuple[str, ...] = ()) -> PreparedDocument:
     """Caller pins the complete development reference and admits evidence once.
 
     Decisions are explicit, not inferred from the observed roles. This checks
@@ -55,6 +56,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     require(source_sha256 == evidence.source.sha256 and native_sha256 == evidence.native.sha256,
             "source/native identity mismatch")
     require(all(isinstance(p, str) and bool(p.strip()) for p in problems), "invalid document problem")
+    require(all(isinstance(p, str) and bool(p.strip()) for p in scientific_problems),
+            "invalid scientific problem")
     require(bool(evidence.pages) and tuple(p.number for p in evidence.pages)
             == tuple(range(1, len(evidence.pages) + 1)), "invalid document pages")
     require(bool(evidence.blocks) and tuple(d.locator for d in decisions)
@@ -108,6 +111,6 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
-                                      require_math=False, allow_literal_links=True)
+                                      require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
         prepared.append(PreparedBlock(decision, unit))
-    return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems)
+    return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
