@@ -41,19 +41,20 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
                 and bool(joins) and all(0 < index < len(unit.pieces) for index in joins),
                 "invalid continuation boundaries")
     for index, piece in enumerate(unit.pieces):
-        if index in joins:
-            # The boundary is presentation, not a new native span.
-            if not unit.pieces[index - 1].raw[-1].isspace() and not piece.raw[0].isspace():
-                source_parts.append(" ")
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
         if piece.kind in ("math", "link", "subscript"):
             occurrence = piece.occurrence
             if occurrence is None:
                 raise ValueError("missing protected occurrence")
-            source_parts.append(_marker(occurrence))
+            rendered = _marker(occurrence)
         else:
             require(piece.kind == "text" and piece.occurrence is None, "invalid prose occurrence")
-            source_parts.append(piece.selection.adjudicated)
+            rendered = piece.selection.adjudicated
+        if index in joins:
+            # Use the effective message boundary, not the protected literal.
+            if not source_parts[-1][-1].isspace() and not rendered[0].isspace():
+                source_parts.append(" ")
+        source_parts.append(rendered)
     source = "".join(source_parts)
     if not protected:
         message = "请将以下英语文本翻译为西班牙语，直接输出翻译结果，不要进行任何解释。\n\n" + source

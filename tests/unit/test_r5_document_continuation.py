@@ -186,3 +186,35 @@ def test_changed_literal_cannot_be_combined():
     changed = replace(right, pieces=(replace(piece, selection=replace(piece.selection, adjudicated="changed")), *right.pieces[1:]))
     with pytest.raises(ProtectedUnitError, match="changed continuation literal"):
         combine_continued_units((left, changed))
+
+
+@pytest.mark.parametrize("left_kind,right_kind,left_text,right_text,expected", [
+    ("math", None, "Given ", "continues.", "Given {v0} continues."),
+    (None, "math", "Given", " continues.", "Given {v0} continues."),
+    ("subscript", None, "Given ", "continues.", "Given {v0} continues."),
+    (None, "subscript", "Given", " continues.", "Given {v0} continues."),
+    ("math", "subscript", "Given ", " continues.", "Given {v0} {v1} continues."),
+    ("math", None, "Given ", " continues.", "Given {v0} continues."),
+    (None, "math", "Given ", " continues.", "Given {v0} continues."),
+])
+def test_f111_01_separator_uses_effective_message(left_kind, right_kind, left_text, right_text, expected):
+    ev, decisions = _fixture()
+    first, second = _text(1, 0, left_text), _text(2, 0, right_text, continued=True)
+
+    def protected(block, kind, literal):
+        return ObservedSpan(block.locator + "/content/1", "math" if kind == "math" else "text",
+                            literal, ("subscript",) if kind == "subscript" else (), None)
+
+    if left_kind:
+        first = replace(first, spans=(*first.spans, protected(first, left_kind, "x^2 " if left_kind == "math" else "i ")))
+    if right_kind:
+        second = replace(second, spans=(protected(second, right_kind, " x^2" if right_kind == "math" else " i"), *second.spans))
+    ev = replace(ev, blocks=(first, second), assets=())
+    unit, = _prepare(ev, (decisions[0], decisions[2])).require_complete_units()
+    before = asdict(unit)
+    objective = prepare_objective(unit)
+    assert objective.user_message.split("【源文】\n", 1)[1].split("\n\n【约束要求】", 1)[0] == expected
+    assert asdict(unit) == before
+    restored = restore_objective(objective, expected, objective.digest)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored.spans if s.kind != "text"] == [
+        (p.kind, p.raw, p.selection.locator, p.occurrence) for p in unit.pieces if p.kind != "text"]
