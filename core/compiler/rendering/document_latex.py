@@ -7,7 +7,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
-from core.chunking.protected_unit import ProtectedUnit, RestoredUnit, require, validate_text
+from core.chunking.protected_unit import ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text
 from core.compiler.rendering.latex_text import LatexEscaper
 
 # Restricted active math vocabulary, not a semantic parser or TeX sandbox.
@@ -154,13 +154,19 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     group: str | None = None
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
-                and block.reported_continuation is not True, "unsupported locator/anchor/continuation")
+                and (block.reported_continuation is not True or prepared.decision.action == "continue"),
+                "unsupported locator/anchor/continuation")
         if block.parent is None and group is not None:
             lines.append(r"\end{samepage}")
             group = None
         require(block.parent == group, "noncontiguous document group")
-        lines.append("% source " + block.locator)
         action = prepared.decision.action
+        if action == "continue":
+            # All member provenance is emitted at the paragraph leader.
+            continue
+        lines.append("% source " + block.locator)
+        if isinstance(prepared.unit, ContinuedUnit):
+            lines.extend("% source " + member for member in prepared.unit.members[1:])
         if action == "group":
             group = block.locator
             lines.append(r"\begin{samepage}")

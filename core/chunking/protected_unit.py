@@ -2,7 +2,7 @@
 
 This is not a document planner or a scientific admission mechanism.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 import re
@@ -62,6 +62,48 @@ class ProtectedUnit:
     def digest(self) -> str:
         return identity({"contract": "r5.protected-unit.v1", "languages": ["en", "es"],
                          **asdict(self)})
+
+
+@dataclass(frozen=True, slots=True)
+class ContinuedUnit(ProtectedUnit):
+    """A single objective over explicitly related, unchanged source fragments."""
+    members: tuple[str, ...]
+    joins: tuple[int, ...]
+
+    @property
+    def digest(self) -> str:
+        return identity({"contract": "r5.continued-unit.v1", "languages": ["en", "es"],
+                         **asdict(self)})
+
+
+def combine_continued_units(units: tuple[ProtectedUnit, ...]) -> ContinuedUnit:
+    """Caller establishes the source relation; this only combines its pieces."""
+    require(len(units) >= 2, "continued unit requires multiple fragments")
+    first = units[0]
+    members = tuple(u.block_locator for u in units)
+    require(len(set(members)) == len(members), "duplicate continuation member")
+    pieces: list[UnitPiece] = []
+    joins: list[int] = []
+    occurrence = 0
+    for unit in units:
+        require(type(unit) is ProtectedUnit and bool(unit.pieces)
+                and (unit.source_sha256, unit.native_sha256, unit.reference_sha256)
+                == (first.source_sha256, first.native_sha256, first.reference_sha256),
+                "incompatible continuation fragment")
+        if pieces:
+            left = pieces[-1].raw.rstrip()
+            right = unit.pieces[0].raw.lstrip()
+            require(bool(left) and bool(right)
+                    and all(unicodedata.category(ch) != "Pd" and ch not in "\u00ad\u2212"
+                            for ch in (left[-1], right[0])), "ambiguous continuation boundary")
+            joins.append(len(pieces))
+        for piece in unit.pieces:
+            require(piece.raw == piece.selection.adjudicated, "changed continuation literal")
+            pieces.append(replace(piece, occurrence=occurrence) if piece.kind != "text" else piece)
+            occurrence += int(piece.kind != "text")
+    require(len({p.selection.locator for p in pieces}) == len(pieces), "duplicate continuation span")
+    return ContinuedUnit(first.source_sha256, first.native_sha256, first.reference_sha256,
+                         first.block_locator, tuple(pieces), members, tuple(joins))
 
 
 @dataclass(frozen=True, slots=True)

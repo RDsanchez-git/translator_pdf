@@ -1,13 +1,15 @@
 """Document preparation over admitted evidence, without scientific adjudication or I/O."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Literal
 
-from core.chunking.protected_unit import ProtectedUnit, SelectedPiece, prepare_block_unit, require
+from core.chunking.protected_unit import (
+    ProtectedUnit, SelectedPiece, combine_continued_units, prepare_block_unit, require,
+)
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
-BlockAction = Literal["translate", "preserve", "group", "unresolved"]
-_ACTIONS = frozenset(("translate", "preserve", "group", "unresolved"))
+BlockAction = Literal["translate", "preserve", "group", "unresolved", "continue"]
+_ACTIONS = frozenset(("translate", "preserve", "group", "unresolved", "continue"))
 _LINGUISTIC = frozenset(("text", "document_title", "heading", "reference", "header",
                          "footer", "aside", "footnote", "caption"))
 _GROUPS = frozenset(("figure", "chart", "table"))
@@ -85,6 +87,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             locators.add(span.locator)
 
     prepared: list[PreparedBlock] = []
+    continuations: dict[int, list[ProtectedUnit]] = {}
+    leader: int | None = None
     for block, decision in zip(evidence.blocks, decisions):
         require(decision.action in _ACTIONS and isinstance(decision.reason, str)
                 and bool(decision.reason.strip()), "invalid block decision")
@@ -104,13 +108,40 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
             require(not descendants and (visual or folio), "unsupported preserve disposition")
-        elif decision.action == "translate":
+        elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
-                    and block.asset_path is None and block.reported_continuation is not True,
-                    "unsupported translate disposition")
+                    and block.asset_path is None, "unsupported translate disposition")
+            if decision.action == "translate":
+                require(block.reported_continuation is not True, "unsupported translate disposition")
+                leader = len(prepared)
+            else:
+                require(block.role == "text" and block.parent is None
+                        and block.reported_continuation is True, "unsupported continuation disposition")
+                previous = len(prepared) - 1
+                if previous >= 0 and evidence.blocks[previous].role == "page_number":
+                    folio = evidence.blocks[previous]
+                    require(prepared[previous].decision.action == "preserve" and folio.parent is None
+                            and folio.page_number == block.page_number - 1, "invalid continuation folio")
+                    previous -= 1
+                require(previous >= 0, "orphan continuation")
+                predecessor = evidence.blocks[previous]
+                require(predecessor.role == "text" and predecessor.parent is None
+                        and predecessor.page_number == block.page_number - 1
+                        and prepared[previous].decision.action in ("translate", "continue"),
+                        "invalid continuation predecessor")
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
                                       require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
+            if decision.action == "continue":
+                if leader is None:
+                    raise ValueError("[R5-UNIT-001] missing continuation leader")
+                initial = prepared[leader].unit
+                if initial is None:
+                    raise ValueError("[R5-UNIT-001] missing continuation unit")
+                continuations.setdefault(leader, [initial]).append(unit)
+                unit = None
         prepared.append(PreparedBlock(decision, unit))
+    for index, fragments in continuations.items():
+        prepared[index] = replace(prepared[index], unit=combine_continued_units(tuple(fragments)))
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)

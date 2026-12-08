@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 
 from core.chunking.protected_unit import (
-    ProtectedUnit, RestoredSpan, RestoredUnit, identity, require, validate_text,
+    ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit, identity, require, validate_text,
 )
 
 _MARKER = re.compile(r"\{v[0-9]+\}")
@@ -35,7 +35,16 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
             "no source prose")
     source_parts: list[str] = []
-    for piece in unit.pieces:
+    joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
+    if isinstance(unit, ContinuedUnit):
+        require(tuple(sorted(joins)) == unit.joins and len(unit.members) == len(joins) + 1
+                and bool(joins) and all(0 < index < len(unit.pieces) for index in joins),
+                "invalid continuation boundaries")
+    for index, piece in enumerate(unit.pieces):
+        if index in joins:
+            # The boundary is presentation, not a new native span.
+            if not unit.pieces[index - 1].raw[-1].isspace() and not piece.raw[0].isspace():
+                source_parts.append(" ")
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
         if piece.kind in ("math", "link", "subscript"):
             occurrence = piece.occurrence

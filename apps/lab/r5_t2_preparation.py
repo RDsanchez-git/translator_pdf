@@ -27,6 +27,7 @@ RESERVE = 2048
 REFERENCE_CONTRACT = "r5.inc5.development-reference.v1"
 DOCUMENT_REFERENCE_CONTRACT = "r5.inc6.development-document-reference.v1"
 DOCUMENT_REFERENCE_V2 = "r5.inc6.development-document-reference.v2"
+DOCUMENT_REFERENCE_V3 = "r5.inc7.development-document-reference.v3"
 TOKENIZATION_FIELDS = frozenset(("prompt_sha256", "input_tokens", "token_ids", "reserve",
                                  "context", "fits", "add_special", "parse_special"))
 
@@ -92,10 +93,10 @@ def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path
     ref = _read_object(reference_json, expected_reference_sha256)
     fields = {"contract", "source_sha256", "native_sha256", "receipt_sha256",
               "aggregate_sha256", "decisions", "problems", "reference"}
-    if ref.get("contract") == DOCUMENT_REFERENCE_V2:
+    if ref.get("contract") in (DOCUMENT_REFERENCE_V2, DOCUMENT_REFERENCE_V3):
         fields.add("scientific_problems")
     require(set(ref) == fields
-            and ref["contract"] in (DOCUMENT_REFERENCE_CONTRACT, DOCUMENT_REFERENCE_V2)
+            and ref["contract"] in (DOCUMENT_REFERENCE_CONTRACT, DOCUMENT_REFERENCE_V2, DOCUMENT_REFERENCE_V3)
             and isinstance(ref["reference"], dict) and bool(ref["reference"]),
             "unsupported document reference")
     scientific = ref.get("scientific_problems", [])
@@ -114,7 +115,8 @@ def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path
         require(isinstance(row, dict) and set(row) == {"locator", "action", "reason"}
                 and isinstance(row["locator"], str) and bool(row["locator"])
                 and isinstance(row["action"], str)
-                and row["action"] in ("translate", "preserve", "group", "unresolved")
+                and (row["action"] in ("translate", "preserve", "group", "unresolved")
+                     or (row["action"] == "continue" and ref["contract"] == DOCUMENT_REFERENCE_V3))
                 and isinstance(row["reason"], str) and bool(row["reason"].strip()),
                 "invalid block decision")
         decisions.append(BlockDecision(row["locator"], cast(BlockAction, row["action"]), row["reason"]))
