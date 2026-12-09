@@ -153,3 +153,94 @@ def test_math_rejects(math):
 def test_url_rejects(url):
     with pytest.raises(ValueError):
         _url(url)
+
+
+def test_canonical_page_and_caption(subject):
+    tex = render_document(*subject)
+    assert r"\documentclass[11pt,a4paper]{article}" in tex
+    assert r"\usepackage[a4paper,margin=25mm]{geometry}" in tex
+    assert r"\setlength{\parindent}{0pt}" in tex
+    assert r"\setlength{\parskip}{.5\baselineskip}" in tex
+    assert r"\pagestyle{plain}" in tex
+    assert r"{\small 50\%" in tex
+    assert r"\url{" + URL + r"}\par}" in tex
+    assert r"{\small Folio de origen: 91\par}" in tex
+    assert r"\caption{" not in tex and r"\footnote{" not in tex
+    assert tex == render_document(*subject)
+
+
+@pytest.mark.parametrize("role,prefix,suffix", [
+    ("header", r"{\footnotesize\textit{Cabecera de origen: }", r"\par}"),
+    ("footer", r"{\footnotesize\textit{Pie de origen: }", r"\par}"),
+    ("aside", r"{\footnotesize\textit{Anotación lateral de origen: }", r"\par}"),
+    ("footnote", r"{\footnotesize ", r"\par}"),
+    ("reference", "", r"\par"),
+    ("text", "", r"\par"),
+])
+def test_role_presentation_preserves_restored_content(subject, role, prefix, suffix):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None),
+              *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    assert prefix + "Título" + suffix in tex
+    assert tex.count("Título") == 1
+    assert tex.index("Título") < tex.index(r"\begin{samepage}")
+    assert r"\footnote{" not in tex and r"\caption{" not in tex
+
+
+@pytest.mark.parametrize("bbox,width", [
+    ((.2, .1, .5, .4), "180.000000"),
+    ((0., 0., 1., 1.), "453.543307"),
+])
+def test_visual_width_uses_physical_page_and_body_limit(subject, bbox, width):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=bbox), doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    assert rf"\includegraphics[width={width}bp,height=\textheight,keepaspectratio]" in tex
+    assert "source bbox absent" not in tex
+    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
+
+
+def test_equation_width_distinct_from_figure(subject):
+    doc, restored, objectives = subject
+    visual = replace(doc.evidence.blocks[3], bbox=(.2, .2, .6, .4))
+    equation = replace(block(3, "equation", literal="x^2", asset="eq.jpg"), bbox=(.2, .4, .3, .45))
+    ev = replace(doc.evidence, blocks=(*doc.evidence.blocks[:3], visual, doc.evidence.blocks[4], equation),
+                 assets=(*doc.evidence.assets, DerivedAsset("eq.jpg", blob(b"\xff\xd8\xffeq\xff\xd9"))))
+    doc = prepare(ev, (*tuple(b.decision.action for b in doc.blocks), "preserve"))
+    tex = render_document(doc, restored, objectives)
+    assert r"width=240.000000bp,height=\textheight,keepaspectratio" in tex
+    assert r"width=60.000000bp,height=\textheight,keepaspectratio" in tex
+    assert tex.count(r"\includegraphics[") == 2
+    assert r"height=.32\textheight" not in tex
+
+
+def test_absent_visual_bbox_retains_diagnostic_bound(subject):
+    tex = render_document(*subject)
+    assert tex.count("% visual scale: source bbox absent; development bound") == 1
+    assert r"\includegraphics[width=\linewidth,height=.32\textheight,keepaspectratio]" in tex
+
+
+@pytest.mark.parametrize("bbox", [
+    (.2, .1, .2, .4), (.3, .1, .2, .4), (-.1, .1, .5, .4), (.2, .1, 1.1, .4),
+    (.2, .4, .5, .1), (.2, .1, .5, 1.1), (float("nan"), .1, .5, .4),
+    (.2, .1, .5, float("inf")),
+])
+def test_invalid_visual_bbox_rejected(subject, bbox):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=bbox), doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    with pytest.raises(ValueError, match="invalid visual bbox"):
+        render_document(doc, restored, objectives)
+
+
+@pytest.mark.parametrize("width,height", [(0, 800), (-600, 800), (600, 0), (600, float("nan")), (float("inf"), 800)])
+def test_invalid_physical_page_rejected_for_visual_width(subject, width, height):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(.2, .1, .5, .4)), doc.evidence.blocks[4])
+    ev = replace(doc.evidence, blocks=blocks, pages=(ObservedPage(1, width, height),))
+    doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
+    with pytest.raises(ValueError, match="invalid visual page geometry"):
+        render_document(doc, restored, objectives)
