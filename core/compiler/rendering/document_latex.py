@@ -34,6 +34,10 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 \usepackage[unicode,hidelinks]{hyperref}
 \hypersetup{pdflang={es}}
 \input{glyphtounicode.tex}
+\pdfglyphtounicode{bracketleftbigg}{005B}
+\pdfglyphtounicode{bracketrightbigg}{005D}
+\pdfglyphtounicode{braceleftbigg}{007B}
+\pdfglyphtounicode{bracerightbigg}{007D}
 \pdfgentounicode=1
 \DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
 \DeclareUnicodeCharacter{03C0}{\ensuremath{\pi}}
@@ -44,6 +48,13 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 \clubpenalty=10000
 \widowpenalty=10000
 \displaywidowpenalty=10000
+\newenvironment{sourceauxiliary}
+  {\list{}{\rightmargin\leftmargin
+    \setlength{\topsep}{.25\baselineskip}
+    \setlength{\partopsep}{0pt}
+    \setlength{\parsep}{0pt}
+    \setlength{\itemsep}{0pt}}\item\relax}
+  {\endlist}
 \pagestyle{plain}
 \begin{document}
 """
@@ -230,15 +241,15 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"{\small " + body + r"\par}")
                 elif block.role == "footnote":
                     if group is None:
-                        lines.append(r"\begin{quote}\footnotesize\textit{Nota de origen: }")
+                        lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
                     lines.append(r"{\footnotesize " + body + r"\par}")
                     if group is None:
-                        lines.append(r"\end{quote}")
+                        lines.append(r"\end{sourceauxiliary}")
                 elif block.role in _AUXILIARY_LABELS:
-                    lines.append(r"\begin{quote}")
+                    lines.append(r"\begin{sourceauxiliary}")
                     lines.append(r"{\footnotesize\textit{" + _AUXILIARY_LABELS[block.role]
                                  + "}" + body + r"\par}")
-                    lines.append(r"\end{quote}")
+                    lines.append(r"\end{sourceauxiliary}")
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
