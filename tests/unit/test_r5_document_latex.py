@@ -286,7 +286,7 @@ def test_auxiliary_block_retains_position_and_small_type(subject, role):
     blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{quote}") < tex.index("Título") < tex.index(r"\end{quote}") < tex.index(r"\begin{samepage}")
+    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{samepage}")
     assert tex.count("Título") == 1 and r"\footnotesize" in tex
     assert r"\footnote{" not in tex
     if role == "footnote":
@@ -299,5 +299,28 @@ def test_group_note_keeps_existing_association(subject):
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
     assert tex.index(r"\begin{samepage}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
-    assert r"\begin{quote}" not in tex
+    assert r"\begin{sourceauxiliary}" not in tex
     assert "Nota de origen:" not in tex
+
+
+def test_compact_auxiliary_environment_is_local(subject):
+    tex = render_document(*subject)
+    assert r"\newenvironment{sourceauxiliary}" in tex
+    assert r"\list{}{\rightmargin\leftmargin" in tex
+    assert r"\setlength{\topsep}{.25\baselineskip}" in tex
+    for length in ("partopsep", "parsep", "itemsep"):
+        assert r"\setlength{" + "\\" + length + "}{0pt}" in tex
+    assert r"\setlength{\parskip}{.5\baselineskip}" in tex
+    assert r"\vspace" not in tex
+
+
+def test_complete_delimiter_unicode_mappings(subject):
+    tex = render_document(*subject)
+    expected = {
+        "bracketleftbigg": "005B", "bracketrightbigg": "005D",
+        "braceleftbigg": "007B", "bracerightbigg": "007D",
+    }
+    assert tex.count(r"\pdfglyphtounicode{") == len(expected)
+    for glyph, code in expected.items():
+        command = r"\pdfglyphtounicode{" + glyph + "}{" + code + "}"
+        assert tex.index(r"\input{glyphtounicode.tex}") < tex.index(command) < tex.index(r"\pdfgentounicode=1")
