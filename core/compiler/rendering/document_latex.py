@@ -4,11 +4,13 @@ No scientific admission, effect authority, compilation or product publication.
 """
 import re
 from hashlib import sha256
+from math import isfinite
 from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text
 from core.compiler.rendering.latex_text import LatexEscaper
+from core.extraction.document_evidence import ObservedBlock, ObservedPage
 
 # Restricted active math vocabulary, not a semantic parser or TeX sandbox.
 _TOKEN = re.compile(r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
@@ -16,16 +18,44 @@ _COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
                        r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
-_PREAMBLE = r"""\documentclass[11pt,a4paper]{article}
+# A4 (210 mm) with 25 mm body margins; PDF big points, not TeX points.
+_BODY_WIDTH_BP = 160 * 72 / 25.4
+_AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
+                     "aside": "Anotación lateral de origen: "}
+_PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
+\pdfmapfile{=cm-super-ts1.map}
+\documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=25mm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
-\usepackage{hyperref}
+\usepackage[spanish,es-noshorthands,es-nodecimaldot,es-nolayout]{babel}
+\usepackage[unicode,hidelinks]{hyperref}
+\hypersetup{pdflang={es}}
+\input{glyphtounicode.tex}
+\pdfglyphtounicode{bracketleftbigg}{005B}
+\pdfglyphtounicode{bracketrightbigg}{005D}
+\pdfglyphtounicode{braceleftbigg}{007B}
+\pdfglyphtounicode{bracerightbigg}{007D}
+\pdfgentounicode=1
 \DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
 \DeclareUnicodeCharacter{03C0}{\ensuremath{\pi}}
 \DeclareUnicodeCharacter{03A6}{\ensuremath{\Phi}}
 \DeclareUnicodeCharacter{2212}{\ensuremath{-}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{.5\baselineskip}
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
+\newenvironment{sourceauxiliary}
+  {\list{}{\rightmargin\leftmargin
+    \setlength{\topsep}{.25\baselineskip}
+    \setlength{\partopsep}{0pt}
+    \setlength{\parsep}{0pt}
+    \setlength{\itemsep}{0pt}}\item\relax}
+  {\endlist}
+\pagestyle{plain}
 \begin{document}
 """
 
@@ -125,6 +155,22 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
     return "".join(fragments)
 
 
+def _asset_options(block: ObservedBlock, page: ObservedPage) -> str:
+    """Use observed physical width, without claiming semantic bbox fidelity."""
+    if block.bbox is None:
+        return r"width=\linewidth,height=.32\textheight,keepaspectratio"
+    require(len(block.bbox) == 4 and all(isfinite(v) for v in block.bbox),
+            "invalid visual bbox")
+    x0, y0, x1, y1 = block.bbox
+    require(0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, "invalid visual bbox")
+    require(page.number == block.page_number and isfinite(page.width_pt)
+            and isfinite(page.height_pt) and page.width_pt > 0 and page.height_pt > 0,
+            "invalid visual page geometry")
+    width = round(min((x1 - x0) * page.width_pt, _BODY_WIDTH_BP), 6)
+    require(width > 0, "visual width below rendering precision")
+    return rf"width={width:.6f}bp,height=\textheight,keepaspectratio"
+
+
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...]) -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
@@ -143,6 +189,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
     rendered = {u.block_locator: _unit(u, r, o)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
+    restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
     assets: dict[str, str] = {}
     for asset in evidence.assets:
         blob = asset.evidence
@@ -180,19 +227,43 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 if command is None:
                     raise ValueError("unsupported heading level")
                 lines.append(command + "{" + body + "}")
+                spans = restorations[block.locator].spans
+                # A bookmark is navigation, not a new heading or an inferred hierarchy.
+                if all(span.kind == "text" for span in spans) and all(
+                    c.isalnum() or c in " .,:;!?¿¡()-–—" for span in spans for c in span.text
+                ):
+                    destination = "r5.heading" + block.locator.replace("/", ".")
+                    lines.append(r"\pdfbookmark[0]{" + body + "}{" + destination + "}")
+                else:
+                    lines.append("% navigation: heading PDF string not supported")
             else:
-                if block.role in ("caption", "footnote", "header", "footer", "aside"):
-                    body = r"{\small " + body + "}"
-                lines.append(body + r"\par")
+                if block.role == "caption":
+                    lines.append(r"{\small " + body + r"\par}")
+                elif block.role == "footnote":
+                    if group is None:
+                        lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
+                    lines.append(r"{\footnotesize " + body + r"\par}")
+                    if group is None:
+                        lines.append(r"\end{sourceauxiliary}")
+                elif block.role in _AUXILIARY_LABELS:
+                    lines.append(r"\begin{sourceauxiliary}")
+                    lines.append(r"{\footnotesize\textit{" + _AUXILIARY_LABELS[block.role]
+                                 + "}" + body + r"\par}")
+                    lines.append(r"\end{sourceauxiliary}")
+                else:
+                    lines.append(body + r"\par")
         elif action == "preserve":
             if block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
                 validate_text(literal, prose=True)
-                lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"}\par")
+                lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
             else:
                 if block.asset_path is None or block.asset_path not in assets:
                     raise ValueError("missing visual asset")
-                lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[width=\linewidth,height=.32\textheight,keepaspectratio]{assets/"
+                if block.bbox is None:
+                    lines.append("% visual scale: source bbox absent; development bound")
+                options = _asset_options(block, evidence.pages[block.page_number - 1])
+                lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + assets[block.asset_path] + r".jpg}}\par")
         else:
             raise ValueError("unresolved composition block")
