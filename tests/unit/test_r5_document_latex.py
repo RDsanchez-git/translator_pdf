@@ -1,6 +1,7 @@
 """Composition contract; no compiler or scientific acceptance in these tests."""
 from dataclasses import replace
 from hashlib import sha256
+from typing import Literal, cast
 
 import pytest
 
@@ -324,3 +325,66 @@ def test_complete_delimiter_unicode_mappings(subject):
     for glyph, code in expected.items():
         command = r"\pdfglyphtounicode{" + glyph + "}{" + code + "}"
         assert tex.index(r"\input{glyphtounicode.tex}") < tex.index(command) < tex.index(r"\pdfgentounicode=1")
+
+
+def test_document_title_has_distinct_presentation(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=1), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    bookmark = r"\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}"
+    visible = r"{\LARGE\bfseries \leavevmode" + bookmark + r"Título\par}"
+    assert r"\begin{center}" + "\n" + visible + "\n" + r"\end{center}" in tex
+    assert tex.replace(bookmark, "").count("Título") == 1
+    assert r"\section*{Título}" not in tex and r"\subsection*{Título}" not in tex
+    assert tex.index("% source /pages/0/blocks/0") < tex.index(visible) < tex.index(r"\begin{samepage}")
+    assert r"\subsection*{Título}" in render_document(*subject)
+
+
+def test_protected_document_title_retains_literal(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=1, spans=(span("/t", "text", "Heading "), span("/tm", "math", FORMULA))),
+              *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    unit = doc.require_complete_units()[0]
+    first = RestoredUnit(unit.digest, objectives[0], (RestoredSpan("text", "Título "), RestoredSpan("math", FORMULA, "/tm", 0)))
+    tex = render_document(doc, (first, restored[1]), objectives)
+    assert r"{\LARGE\bfseries Título \(" + FORMULA + r"\)\par}" in tex
+    assert r"\pdfbookmark[" not in tex
+    assert "% navigation: heading PDF string not supported" in tex
+
+
+@pytest.mark.parametrize("level", [None, 0, 4])
+def test_document_title_rejects_unsupported_level(subject, level):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=level), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    with pytest.raises(ValueError, match="unsupported heading level"):
+        render_document(doc, restored, objectives)
+
+
+@pytest.mark.parametrize("bbox,a4_width,letter_width", [
+    ((.2, .1, .5, .4), "180.000000", "180.000000"),
+    ((0., 0., 1., 1.), "453.543307", "470.267717"),
+])
+def test_explicit_paper_preserves_common_composition(subject, bbox, a4_width, letter_width):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=bbox), doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    a4 = render_document(doc, restored, objectives)
+    assert a4 == render_document(doc, restored, objectives, paper="a4")
+    letter = render_document(doc, restored, objectives, paper="letter")
+    assert r"\documentclass[11pt,letterpaper]{article}" in letter
+    assert r"\usepackage[letterpaper,margin=25mm]{geometry}" in letter
+    assert rf"\includegraphics[width={letter_width}bp,height=\textheight,keepaspectratio]" in letter
+    assert letter.replace("letterpaper", "a4paper").replace(
+        "width=" + letter_width + "bp", "width=" + a4_width + "bp") == a4
+
+
+@pytest.mark.parametrize("invalid", ["legal", r"a4paper]{article}\input{x}"])
+def test_unsupported_paper_is_rejected(subject, invalid):
+    with pytest.raises(ValueError, match="unsupported paper"):
+        render_document(*subject, paper=cast(Literal["a4", "letter"], invalid))
