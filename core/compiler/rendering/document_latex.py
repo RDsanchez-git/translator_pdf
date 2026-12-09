@@ -22,19 +22,28 @@ _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
 _BODY_WIDTH_BP = 160 * 72 / 25.4
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
-_PREAMBLE = r"""\documentclass[11pt,a4paper]{article}
+_PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
+\pdfmapfile{=cm-super-ts1.map}
+\documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage[a4paper,margin=25mm]{geometry}
 \usepackage{amsmath,amssymb}
 \usepackage{graphicx}
-\usepackage{hyperref}
+\usepackage[spanish,es-noshorthands,es-nodecimaldot,es-nolayout]{babel}
+\usepackage[unicode,hidelinks]{hyperref}
+\hypersetup{pdflang={es}}
+\input{glyphtounicode.tex}
+\pdfgentounicode=1
 \DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
 \DeclareUnicodeCharacter{03C0}{\ensuremath{\pi}}
 \DeclareUnicodeCharacter{03A6}{\ensuremath{\Phi}}
 \DeclareUnicodeCharacter{2212}{\ensuremath{-}}
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{.5\baselineskip}
+\clubpenalty=10000
+\widowpenalty=10000
+\displaywidowpenalty=10000
 \pagestyle{plain}
 \begin{document}
 """
@@ -169,6 +178,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
     rendered = {u.block_locator: _unit(u, r, o)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
+    restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
     assets: dict[str, str] = {}
     for asset in evidence.assets:
         blob = asset.evidence
@@ -206,14 +216,29 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 if command is None:
                     raise ValueError("unsupported heading level")
                 lines.append(command + "{" + body + "}")
+                spans = restorations[block.locator].spans
+                # A bookmark is navigation, not a new heading or an inferred hierarchy.
+                if all(span.kind == "text" for span in spans) and all(
+                    c.isalnum() or c in " .,:;!?¿¡()-–—" for span in spans for c in span.text
+                ):
+                    destination = "r5.heading" + block.locator.replace("/", ".")
+                    lines.append(r"\pdfbookmark[0]{" + body + "}{" + destination + "}")
+                else:
+                    lines.append("% navigation: heading PDF string not supported")
             else:
                 if block.role == "caption":
                     lines.append(r"{\small " + body + r"\par}")
                 elif block.role == "footnote":
+                    if group is None:
+                        lines.append(r"\begin{quote}\footnotesize\textit{Nota de origen: }")
                     lines.append(r"{\footnotesize " + body + r"\par}")
+                    if group is None:
+                        lines.append(r"\end{quote}")
                 elif block.role in _AUXILIARY_LABELS:
+                    lines.append(r"\begin{quote}")
                     lines.append(r"{\footnotesize\textit{" + _AUXILIARY_LABELS[block.role]
                                  + "}" + body + r"\par}")
+                    lines.append(r"\end{quote}")
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":

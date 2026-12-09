@@ -244,3 +244,60 @@ def test_invalid_physical_page_rejected_for_visual_width(subject, width, height)
     doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
     with pytest.raises(ValueError, match="invalid visual page geometry"):
         render_document(doc, restored, objectives)
+
+
+
+def test_common_typography_and_language(subject):
+    tex = render_document(*subject)
+    assert tex.startswith(r"\pdfmapfile{=cm-super-t1.map}")
+    assert r"\pdfmapfile{=cm-super-ts1.map}" in tex
+    assert r"\usepackage[T1]{fontenc}" in tex
+    assert r"\input{glyphtounicode.tex}" in tex
+    assert r"\pdfgentounicode=1" in tex
+    assert r"\usepackage[spanish,es-noshorthands,es-nodecimaldot,es-nolayout]{babel}" in tex
+    assert r"\usepackage[unicode,hidelinks]{hyperref}" in tex
+    assert r"\hypersetup{pdflang={es}}" in tex
+    for penalty in ("clubpenalty", "widowpenalty", "displaywidowpenalty"):
+        assert "\\" + penalty + "=10000" in tex
+
+
+def test_plain_heading_navigation(subject):
+    tex = render_document(*subject)
+    assert r"\subsection*{Título}" + "\n" + r"\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}" in tex
+    assert tex.count(r"\pdfbookmark[") == 1
+
+
+def test_protected_heading_stays_visible_without_unsafe_bookmark(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], spans=(span("/t", "text", "Heading "), span("/tm", "math", FORMULA))),
+              *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    unit = doc.require_complete_units()[0]
+    first = RestoredUnit(unit.digest, objectives[0], (RestoredSpan("text", "Título "), RestoredSpan("math", FORMULA, "/tm", 0)))
+    tex = render_document(doc, (first, restored[1]), objectives)
+    assert r"\subsection*{Título \(" + FORMULA + r"\)}" in tex
+    assert "% navigation: heading PDF string not supported" in tex
+    assert r"\pdfbookmark[" not in tex
+
+
+@pytest.mark.parametrize("role", ["header", "footer", "aside", "footnote"])
+def test_auxiliary_block_retains_position_and_small_type(subject, role):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    assert tex.index(r"\begin{quote}") < tex.index("Título") < tex.index(r"\end{quote}") < tex.index(r"\begin{samepage}")
+    assert tex.count("Título") == 1 and r"\footnotesize" in tex
+    assert r"\footnote{" not in tex
+    if role == "footnote":
+        assert "Nota de origen: " in tex
+
+
+def test_group_note_keeps_existing_association(subject):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:2], replace(doc.evidence.blocks[2], role="footnote", native_kind="footnote"), *doc.evidence.blocks[3:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    assert tex.index(r"\begin{samepage}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert r"\begin{quote}" not in tex
+    assert "Nota de origen:" not in tex
