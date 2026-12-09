@@ -5,6 +5,7 @@ No scientific admission, effect authority, compilation or product publication.
 import re
 from hashlib import sha256
 from math import isfinite
+from typing import Literal
 from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
@@ -18,8 +19,8 @@ _COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
                        r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
-# A4 (210 mm) with 25 mm body margins; PDF big points, not TeX points.
-_BODY_WIDTH_BP = 160 * 72 / 25.4
+# Paper widths with 25 mm body margins; PDF big points, not TeX points.
+_PAPER_WIDTH_MM = {"a4": 210, "letter": 215.9}
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -155,7 +156,7 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
     return "".join(fragments)
 
 
-def _asset_options(block: ObservedBlock, page: ObservedPage) -> str:
+def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: float) -> str:
     """Use observed physical width, without claiming semantic bbox fidelity."""
     if block.bbox is None:
         return r"width=\linewidth,height=.32\textheight,keepaspectratio"
@@ -166,18 +167,21 @@ def _asset_options(block: ObservedBlock, page: ObservedPage) -> str:
     require(page.number == block.page_number and isfinite(page.width_pt)
             and isfinite(page.height_pt) and page.width_pt > 0 and page.height_pt > 0,
             "invalid visual page geometry")
-    width = round(min((x1 - x0) * page.width_pt, _BODY_WIDTH_BP), 6)
+    width = round(min((x1 - x0) * page.width_pt, body_width_bp), 6)
     require(width > 0, "visual width below rendering precision")
     return rf"width={width:.6f}bp,height=\textheight,keepaspectratio"
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
-                    objectives: tuple[str, ...]) -> str:
+                    objectives: tuple[str, ...], *, paper: Literal["a4", "letter"] = "a4") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
+    require(paper in ("a4", "letter"), "unsupported paper")
+    paper_option = "a4paper" if paper == "a4" else "letterpaper"
+    body_width_bp = (_PAPER_WIDTH_MM[paper] - 50) * 72 / 25.4
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
@@ -197,7 +201,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 and blob.data.startswith(b"\xff\xd8\xff") and blob.data.endswith(b"\xff\xd9"),
                 "asset identity or JPEG envelope mismatch")
         assets[asset.path] = blob.sha256
-    lines = [_PREAMBLE]
+    lines = [_PREAMBLE.replace("a4paper", paper_option)]
     group: str | None = None
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
@@ -226,16 +230,28 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 command = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*"}.get(level)
                 if command is None:
                     raise ValueError("unsupported heading level")
-                lines.append(command + "{" + body + "}")
+                if block.role == "document_title":
+                    lines.append(r"\begin{center}")
+                else:
+                    lines.append(command + "{" + body + "}")
                 spans = restorations[block.locator].spans
                 # A bookmark is navigation, not a new heading or an inferred hierarchy.
                 if all(span.kind == "text" for span in spans) and all(
                     c.isalnum() or c in " .,:;!?¿¡()-–—" for span in spans for c in span.text
                 ):
                     destination = "r5.heading" + block.locator.replace("/", ".")
-                    lines.append(r"\pdfbookmark[0]{" + body + "}{" + destination + "}")
+                    bookmark = r"\pdfbookmark[0]{" + body + "}{" + destination + "}"
                 else:
-                    lines.append("% navigation: heading PDF string not supported")
+                    bookmark = None
+                if block.role == "document_title":
+                    anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
+                    if bookmark is None:
+                        lines.append("% navigation: heading PDF string not supported")
+                    lines.append(r"{\LARGE\bfseries " + anchor + body + r"\par}")
+                    lines.append(r"\end{center}")
+                else:
+                    lines.append(bookmark if bookmark is not None else
+                                 "% navigation: heading PDF string not supported")
             else:
                 if block.role == "caption":
                     lines.append(r"{\small " + body + r"\par}")
@@ -262,7 +278,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     raise ValueError("missing visual asset")
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
-                options = _asset_options(block, evidence.pages[block.page_number - 1])
+                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + assets[block.asset_path] + r".jpg}}\par")
         else:
