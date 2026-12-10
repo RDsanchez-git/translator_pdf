@@ -19,8 +19,13 @@ _COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
                        r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
-# Paper widths with 25 mm body margins; PDF big points, not TeX points.
-_PAPER_WIDTH_MM = {"a4": 210, "letter": 215.9}
+# Native article/geometry sizes, in mm before orientation is applied.
+_PAPER_DIMENSIONS_MM = {
+    "a4": (210, 297), "a5": (148, 210), "b5": (176, 250),
+    "letter": (215.9, 279.4), "legal": (215.9, 355.6), "executive": (184.15, 266.7),
+}
+Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
+Orientation = Literal["portrait", "landscape"]
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -156,6 +161,36 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
     return "".join(fragments)
 
 
+def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
+                        margin_mm: int) -> tuple[str, str, float]:
+    """Return closed native options and the effective body width in PDF points."""
+    require(orientation in ("portrait", "landscape"), "unsupported orientation")
+    require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
+    require(type(margin_mm) is int and 15 <= margin_mm <= 40, "unsupported margin")
+    class_options = f"{font_size}pt"
+    if isinstance(paper, str):
+        require(paper in _PAPER_DIMENSIONS_MM, "unsupported paper")
+        width, height = _PAPER_DIMENSIONS_MM[paper]
+        class_options += "," + paper + "paper"
+        geometry_options = paper + "paper"
+        if orientation == "landscape":
+            class_options += ",landscape"
+            geometry_options += ",landscape"
+            width, height = height, width
+    else:
+        require(isinstance(paper, tuple) and len(paper) == 2, "unsupported paper")
+        width, height = paper
+        require(all(type(v) in (int, float) and 100 <= v <= 1500
+                    and isfinite(v) and round(v, 6) == v for v in (width, height))
+                and width <= height, "unsupported paper dimensions")
+        if orientation == "landscape":
+            width, height = height, width
+        geometry_options = f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm"
+    require(min(width, height) - 2 * margin_mm >= 70, "insufficient page body")
+    geometry_options += f",margin={margin_mm}mm"
+    return class_options, geometry_options, (width - 2 * margin_mm) * 72 / 25.4
+
+
 def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: float) -> str:
     """Use observed physical width, without claiming semantic bbox fidelity."""
     if block.bbox is None:
@@ -173,15 +208,16 @@ def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: floa
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
-                    objectives: tuple[str, ...], *, paper: Literal["a4", "letter"] = "a4") -> str:
+                    objectives: tuple[str, ...], *, paper: Paper = "a4",
+                    orientation: Orientation = "portrait", font_size: int = 11,
+                    margin_mm: int = 25) -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
-    require(paper in ("a4", "letter"), "unsupported paper")
-    paper_option = "a4paper" if paper == "a4" else "letterpaper"
-    body_width_bp = (_PAPER_WIDTH_MM[paper] - 50) * 72 / 25.4
+    class_options, geometry_options, body_width_bp = _page_configuration(
+        paper, orientation, font_size, margin_mm)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
@@ -201,7 +237,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 and blob.data.startswith(b"\xff\xd8\xff") and blob.data.endswith(b"\xff\xd9"),
                 "asset identity or JPEG envelope mismatch")
         assets[asset.path] = blob.sha256
-    lines = [_PREAMBLE.replace("a4paper", paper_option)]
+    lines = [_PREAMBLE.replace("11pt,a4paper", class_options).replace(
+        "a4paper,margin=25mm", geometry_options)]
     group: str | None = None
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
