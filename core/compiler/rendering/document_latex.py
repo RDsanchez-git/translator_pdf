@@ -183,7 +183,7 @@ def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
     require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
     require(type(binding_mm) is int and 0 <= binding_mm <= 20, "unsupported binding margin")
     require(type(two_sided) is bool, "unsupported sidedness")
-    if type(margin_mm) is int:
+    if isinstance(margin_mm, int):
         margins = (margin_mm,) * 4
     else:
         require(isinstance(margin_mm, tuple) and len(margin_mm) == 4, "unsupported margin")
