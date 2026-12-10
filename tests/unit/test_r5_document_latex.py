@@ -1,13 +1,13 @@
 """Composition contract; no compiler or scientific acceptance in these tests."""
 from dataclasses import replace
 from hashlib import sha256
-from typing import Literal, cast
+from typing import cast
 
 import pytest
 
 from core.chunking.document_preparation import BlockDecision, prepare_document
 from core.chunking.protected_unit import RestoredSpan, RestoredUnit
-from core.compiler.rendering.document_latex import render_document, _math, _url
+from core.compiler.rendering.document_latex import Paper, Orientation, render_document, _math, _url, _page_configuration
 from core.extraction.document_evidence import (
     DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
 )
@@ -384,7 +384,68 @@ def test_explicit_paper_preserves_common_composition(subject, bbox, a4_width, le
         "width=" + letter_width + "bp", "width=" + a4_width + "bp") == a4
 
 
-@pytest.mark.parametrize("invalid", ["legal", r"a4paper]{article}\input{x}"])
+@pytest.mark.parametrize("invalid", ["unknown", r"a4paper]{article}\input{x}"])
 def test_unsupported_paper_is_rejected(subject, invalid):
     with pytest.raises(ValueError, match="unsupported paper"):
-        render_document(*subject, paper=cast(Literal["a4", "letter"], invalid))
+        render_document(*subject, paper=cast(Paper, invalid))
+
+
+@pytest.mark.parametrize("paper,width,height", [
+    ("a4", 210, 297), ("a5", 148, 210), ("b5", 176, 250),
+    ("letter", 215.9, 279.4), ("legal", 215.9, 355.6), ("executive", 184.15, 266.7),
+])
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+def test_native_paper_options_and_asset_limit(subject, paper, width, height, orientation):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    ev = replace(doc.evidence, blocks=blocks, pages=(ObservedPage(1, 2000, 2000),))
+    doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, paper=paper, orientation=orientation,
+                          font_size=12, margin_mm=20)
+    suffix = ",landscape" if orientation == "landscape" else ""
+    effective = height if orientation == "landscape" else width
+    cap = (effective - 40) * 72 / 25.4
+    assert rf"\documentclass[12pt,{paper}paper{suffix}]{{article}}" in tex
+    assert rf"\usepackage[{paper}paper{suffix},margin=20mm]{{geometry}}" in tex
+    assert rf"\includegraphics[width={cap:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert tex.count("% source ") == len(doc.blocks)
+    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
+    assert r"\subsection*{Título}" in tex
+
+
+@pytest.mark.parametrize("orientation,width,height", [
+    ("portrait", 120.123456, 841), ("landscape", 841, 120.123456),
+])
+def test_custom_paper_dimensions(orientation, width, height):
+    cls, geo, cap = _page_configuration((120.123456, 841), orientation, 10, 15)
+    assert cls == "10pt"
+    assert geo == f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm,margin=15mm"
+    assert cap == pytest.approx((width - 30) * 72 / 25.4)
+
+
+def test_explicit_canonical_configuration_is_identical(subject):
+    assert render_document(*subject) == render_document(
+        *subject, paper="a4", orientation="portrait", font_size=11, margin_mm=25)
+
+
+@pytest.mark.parametrize("paper,orientation,font_size,margin,reason", [
+    ("a4", "diagonal", 11, 25, "unsupported orientation"),
+    ("a4", "portrait", True, 25, "unsupported font size"),
+    ("a4", "portrait", 9, 25, "unsupported font size"),
+    ("a4", "portrait", 11, True, "unsupported margin"),
+    ("a4", "portrait", 11, 14, "unsupported margin"),
+    ("a4", "portrait", 11, 41, "unsupported margin"),
+    ((True, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((float("nan"), 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, float("inf")), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, 199), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((99, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, 1501), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((120.1234567, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ("a5", "portrait", 11, 40, "insufficient page body"),
+    ((100, 200), "portrait", 11, 16, "insufficient page body"),
+])
+def test_invalid_page_configuration(paper, orientation, font_size, margin, reason):
+    with pytest.raises(ValueError, match=reason):
+        _page_configuration(cast(Paper, paper), cast(Orientation, orientation), font_size, margin)
