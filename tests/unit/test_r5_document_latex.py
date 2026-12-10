@@ -8,7 +8,7 @@ import pytest
 
 from core.chunking.document_preparation import BlockDecision, prepare_document
 from core.chunking.protected_unit import RestoredSpan, RestoredUnit
-from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, render_document, _math, _url, _page_configuration
+from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, Columns, render_document, _math, _url, _page_configuration
 from core.extraction.document_evidence import (
     DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
 )
@@ -489,3 +489,58 @@ def test_hierarchical_navigation_observed_levels(subject, levels, expected):
 def test_invalid_navigation_rejected(subject):
     with pytest.raises(ValueError, match="unsupported navigation"):
         render_document(*subject, navigation=cast(Navigation, "auto"))
+
+
+@pytest.mark.parametrize("paper,orientation,margin,gap,expected_width", [
+    ("a4", "portrait", 25, 10, 75),
+    ("a4", "landscape", 25, 8, 119.5),
+    ((300, 400), "portrait", 30, 15, 112.5),
+])
+def test_two_column_asset_limit(subject, paper, orientation, margin, gap, expected_width):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    ev = replace(doc.evidence, blocks=blocks, pages=(ObservedPage(1, 2000, 2000),))
+    doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, paper=paper, orientation=orientation,
+                          margin_mm=margin, columns=2, column_gap_mm=gap)
+    assert ",twocolumn]{article}" in tex
+    assert rf"\setlength{{\columnsep}}{{{gap}mm}}" in tex
+    cap = expected_width * 72 / 25.4
+    assert rf"\includegraphics[width={cap:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert tex.count("% source ") == len(doc.blocks)
+    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
+    assert tex.index(r"\begin{samepage}") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert r"\(" + FORMULA + r"\)" in tex
+
+
+def test_two_columns_default_and_narrow_asset(subject):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(.2, .1, .3, .4)),
+              doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, columns=2)
+    assert tex == render_document(doc, restored, objectives, columns=2, column_gap_mm=10)
+    assert r"\includegraphics[width=60.000000bp,height=\textheight,keepaspectratio]" in tex
+    assert render_document(*subject, columns=1) == render_document(*subject)
+    assert r"width=\linewidth,height=.32\textheight,keepaspectratio" in render_document(*subject, columns=2)
+
+
+@pytest.mark.parametrize("columns,gap,reason", [
+    (True, None, "unsupported columns"),
+    (0, None, "unsupported columns"),
+    (3, None, "unsupported columns"),
+    (1, 10, "unsupported column gap"),
+    (2, True, "unsupported column gap"),
+    (2, 4, "unsupported column gap"),
+    (2, 21, "unsupported column gap"),
+    (2, 10.5, "unsupported column gap"),
+])
+def test_invalid_column_configuration(columns, gap, reason):
+    with pytest.raises(ValueError, match=reason):
+        _page_configuration("a4", "portrait", 11, 25, columns=cast(Columns, columns), column_gap_mm=gap)
+
+
+def test_insufficient_column_width_rejected(subject):
+    with pytest.raises(ValueError, match="insufficient column width"):
+        render_document(*subject, paper="a5", columns=2)
