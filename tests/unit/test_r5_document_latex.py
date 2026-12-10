@@ -2,12 +2,13 @@
 from dataclasses import replace
 from hashlib import sha256
 from typing import cast
+import re
 
 import pytest
 
 from core.chunking.document_preparation import BlockDecision, prepare_document
 from core.chunking.protected_unit import RestoredSpan, RestoredUnit
-from core.compiler.rendering.document_latex import Paper, Orientation, render_document, _math, _url, _page_configuration
+from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, render_document, _math, _url, _page_configuration
 from core.extraction.document_evidence import (
     DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
 )
@@ -449,3 +450,42 @@ def test_explicit_canonical_configuration_is_identical(subject):
 def test_invalid_page_configuration(paper, orientation, font_size, margin, reason):
     with pytest.raises(ValueError, match=reason):
         _page_configuration(cast(Paper, paper), cast(Orientation, orientation), font_size, margin)
+
+
+@pytest.mark.parametrize("levels,expected", [
+    ((1, 2, 3, 2, 3, 1, 2), (0, 1, 2, 1, 2, 0, 1)),
+    ((2, 3, 2, 3), (0, 1, 0, 1)),
+    ((1, 3, 2, 3), (0, 0, 0, 1)),
+    ((3, 3, 1), (0, 0, 0)),
+    ((1, 2, -3, 3, 2, 3), (0, 1, 0, 0, 1)),
+    ((1, 2, 0, 3, 2, 3), (0, 1, 0, 0, 0, 1)),
+    ((1, -2, 3, 3, 1), (0, 0, 0, 0)),
+])
+def test_hierarchical_navigation_observed_levels(subject, levels, expected):
+    doc, _, _ = subject
+    blocks = tuple(block(i, "document_title" if level == 0 else "heading",
+                         level=abs(level) or 1,
+                         spans=(span(f"/t{i}", "text", "Heading"),) +
+                         ((span(f"/m{i}", "math", FORMULA),) if level < 0 else ()))
+                   for i, level in enumerate(levels))
+    doc = prepare(replace(doc.evidence, blocks=blocks, assets=()), ("translate",) * len(blocks))
+    units = doc.require_complete_units()
+    objectives = tuple(f"{i + 1:064x}" for i in range(len(blocks)))
+    restored = tuple(RestoredUnit(u.digest, o, (RestoredSpan("text", "Título"),) +
+                     ((RestoredSpan("math", FORMULA, f"/m{i}", 0),) if levels[i] < 0 else ()))
+                     for i, (u, o) in enumerate(zip(units, objectives, strict=True)))
+    flat = render_document(doc, restored, objectives)
+    assert flat == render_document(doc, restored, objectives, navigation="flat")
+    hierarchical = render_document(doc, restored, objectives, navigation="hierarchical")
+    marks = re.findall(r"\\pdfbookmark\[(\d+)\]\{Título\}\{([^}]+)\}", hierarchical)
+    assert tuple(int(depth) for depth, _ in marks) == expected
+    assert tuple(dest for _, dest in marks) == tuple(
+        f"r5.heading.pages.0.blocks.{i}" for i, level in enumerate(levels) if level >= 0)
+    assert hierarchical.count("% source ") == len(blocks)
+    assert hierarchical.count(FORMULA) == sum(level < 0 for level in levels)
+    assert re.sub(r"\\pdfbookmark\[\d+\]", lambda _: r"\pdfbookmark[0]", hierarchical) == flat
+
+
+def test_invalid_navigation_rejected(subject):
+    with pytest.raises(ValueError, match="unsupported navigation"):
+        render_document(*subject, navigation=cast(Navigation, "auto"))
