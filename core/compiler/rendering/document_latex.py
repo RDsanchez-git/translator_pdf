@@ -27,7 +27,6 @@ _PAPER_DIMENSIONS_MM = {
 Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
 Orientation = Literal["portrait", "landscape"]
 Navigation = Literal["flat", "hierarchical"]
-Columns = Literal[1, 2]
 Margins = int | tuple[int, int, int, int]
 PageStyle = Literal["plain", "empty", "header-number"]
 PageNumbering = Literal["arabic", "roman", "Roman"]
@@ -35,7 +34,6 @@ CaptionAlignment = Literal["normal", "center", "left"]
 CaptionSize = Literal["small", "footnotesize", "normalsize"]
 _PAGE_STYLES = {"plain": "plain", "empty": "empty", "header-number": "myheadings"}
 _CAPTION_ALIGNMENTS = {"normal": "", "center": r"\centering", "left": r"\raggedright"}
-_DEFAULT_COLUMN_GAP_MM = 10
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -71,6 +69,16 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
     \setlength{\parsep}{0pt}
     \setlength{\itemsep}{0pt}}\item\relax}
   {\endlist}
+\newbox\sourcegroupbox
+\newenvironment{sourcegroup}[1]
+  {\par\def\sourcegrouplocator{#1}\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth}
+  {\par\egroup
+    \ifdim\dimexpr\ht\sourcegroupbox+\dp\sourcegroupbox\relax>\textheight
+      \PackageWarningNoLine{sourcegroup}{Group \sourcegrouplocator\space exceeds page body; allowing breaks}%
+      \unvbox\sourcegroupbox
+    \else
+      \penalty0\box\sourcegroupbox
+    \fi}
 \pagestyle{plain}
 \begin{document}
 """
@@ -172,13 +180,9 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
 
 
 def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
-                        margin_mm: Margins, *, columns: Columns = 1,
-                        column_gap_mm: int | None = None, binding_mm: int = 0,
+                        margin_mm: Margins, *, binding_mm: int = 0,
                         two_sided: bool = False) -> tuple[str, str, float]:
     """Return closed native options and the effective line width in PDF points."""
-    require(type(columns) is int and columns in (1, 2), "unsupported columns")
-    require(column_gap_mm is None or (columns == 2 and type(column_gap_mm) is int
-            and 5 <= column_gap_mm <= 20), "unsupported column gap")
     require(orientation in ("portrait", "landscape"), "unsupported orientation")
     require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
     require(type(binding_mm) is int and 0 <= binding_mm <= 20, "unsupported binding margin")
@@ -220,11 +224,6 @@ def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
     if two_sided:
         class_options += ",twoside"
         geometry_options += ",twoside"
-    if columns == 2:
-        gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
-        body_width_mm = (body_width_mm - gap) / 2
-        require(body_width_mm >= 70, "insufficient column width")
-        class_options += ",twocolumn"
     return class_options, geometry_options, body_width_mm * 72 / 25.4
 
 
@@ -248,11 +247,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
                     margin_mm: Margins = 25, navigation: Navigation = "flat",
-                    columns: Columns = 1, column_gap_mm: int | None = None,
                     binding_mm: int = 0, two_sided: bool = False,
                     page_style: PageStyle = "plain", page_numbering: PageNumbering = "arabic",
-                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small",
-                    full_width_blocks: tuple[str, ...] = ()) -> str:
+                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
@@ -264,28 +261,13 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     require(caption_alignment in ("normal", "center", "left"), "unsupported caption alignment")
     require(caption_size in ("small", "footnotesize", "normalsize"), "unsupported caption size")
     class_options, geometry_options, body_width_bp = _page_configuration(
-        paper, orientation, font_size, margin_mm, columns=columns, column_gap_mm=column_gap_mm,
-        binding_mm=binding_mm, two_sided=two_sided)
+        paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
         reference_sha256=document.reference_sha256, decisions=tuple(b.decision for b in document.blocks),
         problems=document.problems, scientific_problems=document.scientific_problems),
         "prepared document differs")
-    require(isinstance(full_width_blocks, tuple)
-            and all(isinstance(v, str) and _LOCATOR.fullmatch(v) is not None for v in full_width_blocks),
-            "invalid full-width selection")
-    selected = frozenset(full_width_blocks)
-    require(len(selected) == len(full_width_blocks), "duplicate full-width selection")
-    require(not selected or columns == 2, "full-width selection requires two columns")
-    eligible = {b.locator for p, b in zip(document.blocks, evidence.blocks, strict=True)
-                if b.parent is None and (p.decision.action == "group"
-                    or (p.decision.action == "preserve" and b.role in ("visual_body", "equation")))}
-    require(selected <= eligible, "unsupported full-width block")
-    full_width_bp = body_width_bp
-    if selected:
-        _, _, full_width_bp = _page_configuration(
-            paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
     units = document.require_complete_units()
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
@@ -301,10 +283,6 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         assets[asset.path] = blob.sha256
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)
-    if columns == 2:
-        gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
-        preamble = preamble.replace(r"\begin{document}",
-                                    rf"\setlength{{\columnsep}}{{{gap}mm}}" + "\n" + r"\begin{document}")
     preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
     if page_numbering != "arabic":
         preamble = preamble.replace(r"\begin{document}", r"\begin{document}" + "\n"
@@ -312,19 +290,13 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     lines = [preamble]
     group: str | None = None
     bookmark_path: list[int] = []
-    full_width = False
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
                 "unsupported locator/anchor/continuation")
         if block.parent is None and group is not None:
-            lines.append(r"\end{samepage}")
+            lines.append(r"\end{sourcegroup}")
             group = None
-        if block.parent is None:
-            next_full_width = block.locator in selected
-            if next_full_width != full_width:
-                lines.append(r"\onecolumn" if next_full_width else r"\twocolumn")
-                full_width = next_full_width
         require(block.parent == group, "noncontiguous document group")
         action = prepared.decision.action
         if action == "continue":
@@ -335,7 +307,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             lines.extend("% source " + member for member in prepared.unit.members[1:])
         if action == "group":
             group = block.locator
-            lines.append(r"\begin{samepage}")
+            lines.append(r"\begin{sourcegroup}{" + block.locator + "}")
         elif action == "translate":
             body = rendered[block.locator]
             if block.role in ("heading", "document_title"):
@@ -347,8 +319,6 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     raise ValueError("unsupported heading level")
                 if block.role == "document_title":
                     lines.append(r"\begin{center}")
-                else:
-                    lines.append(command + "{" + body + "}")
                 spans = restorations[block.locator].spans
                 # A bookmark is navigation, not a new heading or an inferred hierarchy.
                 if all(span.kind == "text" for span in spans) and all(
@@ -377,8 +347,10 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"{\LARGE\bfseries " + anchor + body + r"\par}")
                     lines.append(r"\end{center}")
                 else:
-                    lines.append(bookmark if bookmark is not None else
-                                 "% navigation: heading PDF string not supported")
+                    anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
+                    lines.append(command + "{" + anchor + body + "}")
+                    if bookmark is None:
+                        lines.append("% navigation: heading PDF string not supported")
             else:
                 if block.role == "caption":
                     alignment = _CAPTION_ALIGNMENTS[caption_alignment]
@@ -406,13 +378,12 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     raise ValueError("missing visual asset")
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
-                options = _asset_options(block, evidence.pages[block.page_number - 1],
-                                         full_width_bp if full_width else body_width_bp)
+                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + assets[block.asset_path] + r".jpg}}\par")
         else:
             raise ValueError("unresolved composition block")
     if group is not None:
-        lines.append(r"\end{samepage}")
+        lines.append(r"\end{sourcegroup}")
     lines.append(r"\end{document}")
     return "\n".join(lines) + "\n"
