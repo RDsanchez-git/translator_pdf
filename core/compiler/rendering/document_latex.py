@@ -28,6 +28,13 @@ Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float,
 Orientation = Literal["portrait", "landscape"]
 Navigation = Literal["flat", "hierarchical"]
 Columns = Literal[1, 2]
+Margins = int | tuple[int, int, int, int]
+PageStyle = Literal["plain", "empty", "header-number"]
+PageNumbering = Literal["arabic", "roman", "Roman"]
+CaptionAlignment = Literal["normal", "center", "left"]
+CaptionSize = Literal["small", "footnotesize", "normalsize"]
+_PAGE_STYLES = {"plain": "plain", "empty": "empty", "header-number": "myheadings"}
+_CAPTION_ALIGNMENTS = {"normal": "", "center": r"\centering", "left": r"\raggedright"}
 _DEFAULT_COLUMN_GAP_MM = 10
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
@@ -165,15 +172,24 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
 
 
 def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
-                        margin_mm: int, *, columns: Columns = 1,
-                        column_gap_mm: int | None = None) -> tuple[str, str, float]:
+                        margin_mm: Margins, *, columns: Columns = 1,
+                        column_gap_mm: int | None = None, binding_mm: int = 0,
+                        two_sided: bool = False) -> tuple[str, str, float]:
     """Return closed native options and the effective line width in PDF points."""
     require(type(columns) is int and columns in (1, 2), "unsupported columns")
     require(column_gap_mm is None or (columns == 2 and type(column_gap_mm) is int
             and 5 <= column_gap_mm <= 20), "unsupported column gap")
     require(orientation in ("portrait", "landscape"), "unsupported orientation")
     require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
-    require(type(margin_mm) is int and 15 <= margin_mm <= 40, "unsupported margin")
+    require(type(binding_mm) is int and 0 <= binding_mm <= 20, "unsupported binding margin")
+    require(type(two_sided) is bool, "unsupported sidedness")
+    if type(margin_mm) is int:
+        margins = (margin_mm,) * 4
+    else:
+        require(isinstance(margin_mm, tuple) and len(margin_mm) == 4, "unsupported margin")
+        margins = margin_mm
+    require(all(type(v) is int and 15 <= v <= 40 for v in margins), "unsupported margin")
+    left, right, top, bottom = margins
     class_options = f"{font_size}pt"
     if isinstance(paper, str):
         require(paper in _PAPER_DIMENSIONS_MM, "unsupported paper")
@@ -193,9 +209,17 @@ def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
         if orientation == "landscape":
             width, height = height, width
         geometry_options = f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm"
-    require(min(width, height) - 2 * margin_mm >= 70, "insufficient page body")
-    geometry_options += f",margin={margin_mm}mm"
-    body_width_mm = width - 2 * margin_mm
+    body_width_mm = width - left - right - binding_mm
+    require(min(body_width_mm, height - top - bottom) >= 70, "insufficient page body")
+    if left == right == top == bottom:
+        geometry_options += f",margin={left}mm"
+    else:
+        geometry_options += f",left={left}mm,right={right}mm,top={top}mm,bottom={bottom}mm"
+    if binding_mm:
+        geometry_options += f",bindingoffset={binding_mm}mm"
+    if two_sided:
+        class_options += ",twoside"
+        geometry_options += ",twoside"
     if columns == 2:
         gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
         body_width_mm = (body_width_mm - gap) / 2
@@ -223,16 +247,24 @@ def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: floa
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
-                    margin_mm: int = 25, navigation: Navigation = "flat",
-                    columns: Columns = 1, column_gap_mm: int | None = None) -> str:
+                    margin_mm: Margins = 25, navigation: Navigation = "flat",
+                    columns: Columns = 1, column_gap_mm: int | None = None,
+                    binding_mm: int = 0, two_sided: bool = False,
+                    page_style: PageStyle = "plain", page_numbering: PageNumbering = "arabic",
+                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
     require(navigation in ("flat", "hierarchical"), "unsupported navigation")
+    require(page_style in ("plain", "empty", "header-number"), "unsupported page style")
+    require(page_numbering in ("arabic", "roman", "Roman"), "unsupported page numbering")
+    require(caption_alignment in ("normal", "center", "left"), "unsupported caption alignment")
+    require(caption_size in ("small", "footnotesize", "normalsize"), "unsupported caption size")
     class_options, geometry_options, body_width_bp = _page_configuration(
-        paper, orientation, font_size, margin_mm, columns=columns, column_gap_mm=column_gap_mm)
+        paper, orientation, font_size, margin_mm, columns=columns, column_gap_mm=column_gap_mm,
+        binding_mm=binding_mm, two_sided=two_sided)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
@@ -258,6 +290,10 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
         preamble = preamble.replace(r"\begin{document}",
                                     rf"\setlength{{\columnsep}}{{{gap}mm}}" + "\n" + r"\begin{document}")
+    preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
+    if page_numbering != "arabic":
+        preamble = preamble.replace(r"\begin{document}", r"\begin{document}" + "\n"
+                                    + r"\pagenumbering{" + page_numbering + "}")
     lines = [preamble]
     group: str | None = None
     bookmark_path: list[int] = []
@@ -324,7 +360,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                                  "% navigation: heading PDF string not supported")
             else:
                 if block.role == "caption":
-                    lines.append(r"{\small " + body + r"\par}")
+                    alignment = _CAPTION_ALIGNMENTS[caption_alignment]
+                    lines.append("{\\" + caption_size + alignment + " " + body + r"\par}")
                 elif block.role == "footnote":
                     if group is None:
                         lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
