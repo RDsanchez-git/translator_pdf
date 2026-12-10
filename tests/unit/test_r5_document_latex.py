@@ -8,7 +8,7 @@ import pytest
 
 from core.chunking.document_preparation import BlockDecision, prepare_document
 from core.chunking.protected_unit import RestoredSpan, RestoredUnit
-from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, Columns, render_document, _math, _url, _page_configuration
+from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, render_document, _math, _url, _page_configuration
 from core.extraction.document_evidence import (
     DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
 )
@@ -68,11 +68,11 @@ def test_document(subject):
     document, restored, objectives = subject
     tex = render_document(document, restored, objectives)
     assert tex.count("% source ") == 5
-    assert r"\subsection*{Título}" in tex
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
     assert r"50\% \$x\$ \textbackslash{}input " in tex
     assert r"\(" + FORMULA + r"\)\textsubscript{0}\url{" + URL + "}" in tex
     assert "assets/" + document.evidence.assets[0].evidence.sha256 + ".jpg" in tex
-    assert tex.index(r"\begin{samepage}") < tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{sourcegroup}")
     assert "Folio de origen: 91" in tex
     assert document.scientific_problems == ("source finding",)
 
@@ -187,7 +187,7 @@ def test_role_presentation_preserves_restored_content(subject, role, prefix, suf
     tex = render_document(doc, restored, objectives)
     assert prefix + "Título" + suffix in tex
     assert tex.count("Título") == 1
-    assert tex.index("Título") < tex.index(r"\begin{samepage}")
+    assert tex.index("Título") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
     assert r"\footnote{" not in tex and r"\caption{" not in tex
 
 
@@ -265,7 +265,7 @@ def test_common_typography_and_language(subject):
 
 def test_plain_heading_navigation(subject):
     tex = render_document(*subject)
-    assert r"\subsection*{Título}" + "\n" + r"\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}" in tex
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
     assert tex.count(r"\pdfbookmark[") == 1
 
 
@@ -288,7 +288,7 @@ def test_auxiliary_block_retains_position_and_small_type(subject, role):
     blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{samepage}")
+    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
     assert tex.count("Título") == 1 and r"\footnotesize" in tex
     assert r"\footnote{" not in tex
     if role == "footnote":
@@ -300,7 +300,7 @@ def test_group_note_keeps_existing_association(subject):
     blocks = (*doc.evidence.blocks[:2], replace(doc.evidence.blocks[2], role="footnote", native_kind="footnote"), *doc.evidence.blocks[3:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{samepage}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{sourcegroup}")
     assert r"\begin{sourceauxiliary}" not in tex
     assert "Nota de origen:" not in tex
 
@@ -339,8 +339,8 @@ def test_document_title_has_distinct_presentation(subject):
     assert r"\begin{center}" + "\n" + visible + "\n" + r"\end{center}" in tex
     assert tex.replace(bookmark, "").count("Título") == 1
     assert r"\section*{Título}" not in tex and r"\subsection*{Título}" not in tex
-    assert tex.index("% source /pages/0/blocks/0") < tex.index(visible) < tex.index(r"\begin{samepage}")
-    assert r"\subsection*{Título}" in render_document(*subject)
+    assert tex.index("% source /pages/0/blocks/0") < tex.index(visible) < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in render_document(*subject)
 
 
 def test_protected_document_title_retains_literal(subject):
@@ -412,7 +412,7 @@ def test_native_paper_options_and_asset_limit(subject, paper, width, height, ori
     assert rf"\includegraphics[width={cap:.6f}bp,height=\textheight,keepaspectratio]" in tex
     assert tex.count("% source ") == len(doc.blocks)
     assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
-    assert r"\subsection*{Título}" in tex
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
 
 
 @pytest.mark.parametrize("orientation,width,height", [
@@ -491,73 +491,17 @@ def test_invalid_navigation_rejected(subject):
         render_document(*subject, navigation=cast(Navigation, "auto"))
 
 
-@pytest.mark.parametrize("paper,orientation,margin,gap,expected_width", [
-    ("a4", "portrait", 25, 10, 75),
-    ("a4", "landscape", 25, 8, 119.5),
-    ((300, 400), "portrait", 30, 15, 112.5),
-])
-def test_two_column_asset_limit(subject, paper, orientation, margin, gap, expected_width):
-    doc, restored, objectives = subject
-    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
-              doc.evidence.blocks[4])
-    ev = replace(doc.evidence, blocks=blocks, pages=(ObservedPage(1, 2000, 2000),))
-    doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
-    tex = render_document(doc, restored, objectives, paper=paper, orientation=orientation,
-                          margin_mm=margin, columns=2, column_gap_mm=gap)
-    assert ",twocolumn]{article}" in tex
-    assert rf"\setlength{{\columnsep}}{{{gap}mm}}" in tex
-    cap = expected_width * 72 / 25.4
-    assert rf"\includegraphics[width={cap:.6f}bp,height=\textheight,keepaspectratio]" in tex
-    assert tex.count("% source ") == len(doc.blocks)
-    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
-    assert tex.index(r"\begin{samepage}") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
-    assert r"\(" + FORMULA + r"\)" in tex
-
-
-def test_two_columns_default_and_narrow_asset(subject):
-    doc, restored, objectives = subject
-    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(.2, .1, .3, .4)),
-              doc.evidence.blocks[4])
-    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
-    tex = render_document(doc, restored, objectives, columns=2)
-    assert tex == render_document(doc, restored, objectives, columns=2, column_gap_mm=10)
-    assert r"\includegraphics[width=60.000000bp,height=\textheight,keepaspectratio]" in tex
-    assert render_document(*subject, columns=1) == render_document(*subject)
-    assert r"width=\linewidth,height=.32\textheight,keepaspectratio" in render_document(*subject, columns=2)
-
-
-@pytest.mark.parametrize("columns,gap,reason", [
-    (True, None, "unsupported columns"),
-    (0, None, "unsupported columns"),
-    (3, None, "unsupported columns"),
-    (1, 10, "unsupported column gap"),
-    (2, True, "unsupported column gap"),
-    (2, 4, "unsupported column gap"),
-    (2, 21, "unsupported column gap"),
-    (2, 10.5, "unsupported column gap"),
-])
-def test_invalid_column_configuration(columns, gap, reason):
-    with pytest.raises(ValueError, match=reason):
-        _page_configuration("a4", "portrait", 11, 25, columns=cast(Columns, columns), column_gap_mm=gap)
-
-
-def test_insufficient_column_width_rejected(subject):
-    with pytest.raises(ValueError, match="insufficient column width"):
-        render_document(*subject, paper="a5", columns=2)
-
-
 @pytest.mark.parametrize("two_sided", [False, True])
-@pytest.mark.parametrize("columns,expected", [(1, 160), (2, 75)])
-def test_independent_margins_binding_and_columns(subject, two_sided, columns, expected):
+def test_independent_margins_binding(subject, two_sided):
     doc, restored, objectives = subject
     blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
               doc.evidence.blocks[4])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives, paper=(210, 300), margin_mm=(15, 25, 30, 35),
-                          binding_mm=10, two_sided=two_sided, columns=columns)
+                          binding_mm=10, two_sided=two_sided)
     assert "left=15mm,right=25mm,top=30mm,bottom=35mm,bindingoffset=10mm" in tex
     assert tex.count(",twoside") == (2 if two_sided else 0)
-    assert rf"\includegraphics[width={expected * 72 / 25.4:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert rf"\includegraphics[width={160 * 72 / 25.4:.6f}bp,height=\textheight,keepaspectratio]" in tex
     assert tex.count("% source ") == len(doc.blocks)
 
 
@@ -579,7 +523,7 @@ def test_caption_typography_is_local(subject, alignment, command, size):
     prefix = "{\\" + size + command + " 50\\%"
     assert prefix in tex
     assert tex.replace(prefix, r"{\small 50\%", 1) == default
-    assert tex.index(r"\begin{samepage}") < tex.index(prefix) < tex.index(r"\end{samepage}")
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(prefix) < tex.index(r"\end{sourcegroup}")
 
 
 @pytest.mark.parametrize("kwargs,reason", [
@@ -592,7 +536,7 @@ def test_caption_typography_is_local(subject, alignment, command, size):
     ({"binding_mm": 21}, "unsupported binding margin"),
     ({"two_sided": 1}, "unsupported sidedness"),
     ({"paper": (100, 200), "margin_mm": (15, 15, 15, 15), "binding_mm": 1}, "insufficient page body"),
-    ({"columns": 2, "binding_mm": 11}, "insufficient column width"),
+    ({"paper": (110, 200), "margin_mm": 20, "binding_mm": 1}, "insufficient page body"),
     ({"page_style": r"plain}\input{x}"}, "unsupported page style"),
     ({"page_numbering": "alph"}, "unsupported page numbering"),
     ({"caption_alignment": "right"}, "unsupported caption alignment"),
@@ -609,72 +553,33 @@ def test_explicit_editorial_defaults_identical(subject):
                            caption_alignment="normal", caption_size="small") == render_document(*subject)
 
 
-def test_full_width_group_keeps_caption_and_note_scope(subject):
+
+@pytest.mark.parametrize("kwargs", [{"columns": 1}, {"columns": 2}, {"column_gap_mm": 10},
+                                    {"full_width_blocks": ()}])
+def test_retired_output_column_options_rejected(subject, kwargs):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        render_document(*subject, **kwargs)
+
+
+def test_measured_group_is_emitted_once_with_oversize_diagnostic(subject):
+    tex = render_document(*subject)
+    assert r"\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth" in tex
+    assert r"\ifdim\dimexpr\ht\sourcegroupbox+\dp\sourcegroupbox\relax>\textheight" in tex
+    assert r"\PackageWarningNoLine{sourcegroup}{Group \sourcegrouplocator\space exceeds page body; allowing breaks}" in tex
+    assert r"\unvbox\sourcegroupbox" in tex
+    assert r"\penalty0\box\sourcegroupbox" in tex
+    assert tex.count(r"\begin{sourcegroup}{/pages/0/blocks/1}") == tex.count(r"\end{sourcegroup}") == 1
+    assert tex.count(r"\includegraphics") == 1
+    assert tex.count(FORMULA) == 1
+    assert tex.count(r"\url{" + URL + "}") == 1
+    assert all(token not in tex for token in (r"\onecolumn", r"\twocolumn", "twocolumn]", r"\columnsep"))
+
+
+@pytest.mark.parametrize("level,command", [(1, "section"), (2, "subsection"), (3, "subsubsection")])
+def test_heading_bookmark_is_inside_visible_heading(subject, level, command):
     doc, restored, objectives = subject
-    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
-              doc.evidence.blocks[4])
+    blocks = (replace(doc.evidence.blocks[0], reported_level=level), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
-    normal = render_document(doc, restored, objectives, columns=2)
-    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=(blocks[1].locator,))
-    assert tex.index(r"\onecolumn") < tex.index(r"\begin{samepage}") < tex.index(r"\url{")
-    assert tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}") < tex.index(r"\twocolumn")
-    assert tex.index(r"\twocolumn") < tex.index("Folio de origen: 91")
-    assert r"width=453.543307bp,height=\textheight" in tex
-    assert tex.replace("\\onecolumn\n", "").replace("\\twocolumn\n", "").replace(
-        "width=453.543307bp", "width=212.598425bp") == normal
-
-
-@pytest.mark.parametrize("role", ["equation", "visual_body"])
-@pytest.mark.parametrize("terminal", [False, True])
-def test_full_width_independent_visual(subject, role, terminal):
-    doc, restored, objectives = subject
-    image = replace(block(2, role, literal="", asset="image.jpg"), bbox=(0., 0., 1., 1.))
-    folio = replace(doc.evidence.blocks[4], locator="/pages/0/blocks/3", native_index=3)
-    blocks = (*doc.evidence.blocks[:4], image) + (() if terminal else (folio,))
-    actions = ("translate", "group", "translate", "preserve", "preserve") + (() if terminal else ("preserve",))
-    doc = prepare(replace(doc.evidence, blocks=blocks), actions)
-    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=(image.locator,))
-    assert tex.index(r"\end{samepage}") < tex.index(r"\onecolumn") < tex.index("% source " + image.locator)
-    assert r"width=453.543307bp,height=\textheight" in tex
-    assert tex.count(r"\onecolumn") == 1
-    assert tex.count(r"\twocolumn") == (0 if terminal else 1)
-    assert tex.count("% source ") == len(blocks)
-    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 2
-
-
-def test_adjacent_full_width_roots_share_one_transition(subject):
-    doc, restored, objectives = subject
-    image = replace(block(2, "equation", literal="", asset="image.jpg"), bbox=(0., 0., 1., 1.))
-    folio = replace(doc.evidence.blocks[4], locator="/pages/0/blocks/3", native_index=3)
-    blocks = (*doc.evidence.blocks[:4], image, folio)
-    doc = prepare(replace(doc.evidence, blocks=blocks),
-                  ("translate", "group", "translate", "preserve", "preserve", "preserve"))
-    selected = (blocks[1].locator, image.locator)
-    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=selected)
-    assert tex == render_document(doc, restored, objectives, columns=2, full_width_blocks=selected[::-1])
-    assert tex.count(r"\onecolumn") == tex.count(r"\twocolumn") == 1
-    assert tex.index(r"\onecolumn") < tex.index(r"\begin{samepage}") < tex.index(r"\end{samepage}")
-    assert tex.index(r"\end{samepage}") < tex.index("% source " + image.locator) < tex.index(r"\twocolumn")
-    assert r"width=\linewidth,height=.32\textheight,keepaspectratio" in tex
-
-
-@pytest.mark.parametrize("selection,columns,reason", [
-    (("/pages/0/blocks/99",), 2, "unsupported full-width block"),
-    (("/pages/0/blocks/1/content/1",), 2, "unsupported full-width block"),
-    (("/pages/0/blocks/0",), 2, "unsupported full-width block"),
-    (("/pages/0/blocks/2",), 2, "unsupported full-width block"),
-    (("/pages/0/blocks/1",) * 2, 2, "duplicate full-width selection"),
-    (["/pages/0/blocks/1"], 2, "invalid full-width selection"),
-    ((r"/pages/0/blocks/1\input{x}",), 2, "invalid full-width selection"),
-    ((True,), 2, "invalid full-width selection"),
-    (("/pages/0/blocks/1",), 1, "full-width selection requires two columns"),
-])
-def test_invalid_full_width_selection(subject, selection, columns, reason):
-    with pytest.raises(ValueError, match=reason):
-        render_document(*subject, columns=columns, full_width_blocks=cast(tuple[str, ...], selection))
-
-
-def test_empty_full_width_selection_is_unchanged(subject):
-    for columns in (1, 2):
-        assert render_document(*subject, columns=columns) == render_document(
-            *subject, columns=columns, full_width_blocks=())
+    tex = render_document(doc, restored, objectives)
+    assert ("\\" + command + r"*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}") in tex
+    assert tex.count(r"\pdfbookmark[") == 1
