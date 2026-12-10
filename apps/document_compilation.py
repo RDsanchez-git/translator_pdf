@@ -19,6 +19,7 @@ from apps.lab.r5_t2_effect import ROOT_NAME
 from apps.lab.r5_t2_preparation import sha
 from core.chunking.protected_unit import identity, require
 from infra.adapters.mineru_capture import read_regular
+from infra.adapters import r5_miktex as miktex
 
 AUTHORITY_NAME = "pprof_r5_pdf_compilation_authority_v1"
 LIMIT = 64 * 1024 * 1024
@@ -33,6 +34,7 @@ class CompilationResult:
     state: Literal["COMPILED_PENDING_REVIEW", "FAILED_CLOSED"]
     pdf_path: Path | None
     pdf_sha256: str | None
+    evidence_sha256: str | None = None
 
 
 def _directory(path: Path) -> None:
@@ -103,10 +105,12 @@ def _verify_inputs(folder: Path, composition: RecoveredComposition, attempt: byt
 
 
 def _receipt(folder: Path, key: str, number: int, attempt: bytes, compiler_sha256: str,
-             closure: dict[str, object]) -> tuple[bytes, CompilationResult]:
+             closure: dict[str, object], *, native: bool = False) -> tuple[bytes, CompilationResult]:
     common = {"compiler_sha256", "returncode", "job_closed", "active_processes_at_return",
               "active_processes_before_close", "assigned", "exact_job_member",
               "normal_zero_active_verified", "passes", "pdf_sha256", "pdf_bytes", "pages"}
+    if native:
+        common.add("evidence_sha256")
     require(set(closure) == common and closure["compiler_sha256"] == compiler_sha256
             and all(closure[k] is True for k in ("job_closed", "assigned", "exact_job_member",
                                                   "normal_zero_active_verified"))
@@ -114,10 +118,16 @@ def _receipt(folder: Path, key: str, number: int, attempt: bytes, compiler_sha25
                     ("active_processes_at_return", "active_processes_before_close"))
             and type(closure["passes"]) is int and closure["passes"] in (1, 2)
             and type(closure["returncode"]) is int, "compilation closure not verified")
+    evidence = closure.get("evidence_sha256")
+    if native:
+        require(isinstance(evidence, str) and re.fullmatch(r"[0-9a-f]{64}", evidence) is not None,
+                "invalid native evidence identity")
+        miktex.verify_evidence(folder / "work", compiler_sha256, closure)
     if closure["returncode"] != 0:
         require(all(closure[k] is None for k in ("pdf_sha256", "pdf_bytes", "pages")),
                 "failed closure claims PDF")
-        result = CompilationResult(key, number, "FAILED_CLOSED", None, None)
+        result = CompilationResult(key, number, "FAILED_CLOSED", None, None,
+                                   evidence if isinstance(evidence, str) else None)
     else:
         path = folder / "work" / "document.pdf"
         pdf = _read(path)
@@ -131,14 +141,17 @@ def _receipt(folder: Path, key: str, number: int, attempt: bytes, compiler_sha25
                     "compiled PDF structure mismatch")
             for page in doc:
                 require(not page.rect.is_empty and not page.rect.is_infinite, "invalid compiled page")
-        result = CompilationResult(key, number, "COMPILED_PENDING_REVIEW", path, digest)
-    record = _json({"contract": "r5.compilation-receipt.v1", "attempt_sha256": sha(attempt),
+        result = CompilationResult(key, number, "COMPILED_PENDING_REVIEW", path, digest,
+                                   evidence if isinstance(evidence, str) else None)
+    record = _json({"contract": "r5.compilation-receipt.miktex.v1" if native else "r5.compilation-receipt.v1",
+                    "attempt_sha256": sha(attempt),
                     "state": result.state, "closure": closure})
     return record, result
 
 
-def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
-                       supervisor: Supervisor, *, retake: bool = False) -> CompilationResult:
+def _compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
+                        supervisor: Supervisor, *, retake: bool = False,
+                        native: bool = False, before_reserve: Callable[[], None] | None = None) -> CompilationResult:
     """Recover a confirmed result or invoke a trusted supervisor once per attempt.
 
     An absent/invalid receipt after reservation is uncertain; never replay it.
@@ -147,7 +160,9 @@ def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
     """
     require(type(retake) is bool, "invalid retake")
     binding = _inputs(composition, compiler_sha256)
-    key = identity({"contract": "r5.compilation.v1",
+    if native:
+        binding["contract"] = miktex.NATIVE_CONTRACT
+    key = identity({"contract": binding["contract"],
                     "composition": composition.composition_digest, "compiler": compiler_sha256})
     root = Path.home().absolute() / ROOT_NAME
     _directory(root)
@@ -168,7 +183,7 @@ def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
             require(_exists(folder / "receipt.json"), "compilation attempt uncertain")
             saved = _read(folder / "receipt.json", RECORD_LIMIT)
             record = json.loads(saved)
-            expected, result = _receipt(folder, key, number, attempt, compiler_sha256, record["closure"])
+            expected, result = _receipt(folder, key, number, attempt, compiler_sha256, record["closure"], native=native)
             require(saved == expected, "compilation receipt differs")
             if number == 1 and result.state == "FAILED_CLOSED" and (retake or _exists(generation / "2")):
                 previous = sha(saved)
@@ -177,6 +192,8 @@ def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
             return result
         require(number == 2 or not _exists(generation / "2"), "orphan compilation retake")
         require(number == 1 or (retake and previous is not None), "retake not authorized")
+        if before_reserve is not None:
+            before_reserve()
         folder.mkdir(exist_ok=False)
         work = folder / "work"
         (work / "assets").mkdir(parents=True)
@@ -187,10 +204,37 @@ def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
         _verify_inputs(folder, composition, attempt)
         closure = supervisor(work, compiler_sha256)
         _verify_inputs(folder, composition, attempt)
-        record, result = _receipt(folder, key, number, attempt, compiler_sha256, closure)
+        record, result = _receipt(folder, key, number, attempt, compiler_sha256, closure, native=native)
         if result.pdf_path is not None:
             with result.pdf_path.open("r+b") as stream:
                 os.fsync(stream.fileno())
         _write(folder / "receipt.json", record)
         return result
     raise AssertionError("unreachable compilation attempt")
+
+
+def compile_or_recover(composition: RecoveredComposition, compiler_sha256: str,
+                       supervisor: Supervisor, *, retake: bool = False) -> CompilationResult:
+    """Development-only trusted supervisor; never establishes native evidence."""
+    return _compile_or_recover(composition, compiler_sha256, supervisor, retake=retake)
+
+
+def compile_miktex_or_recover(composition: RecoveredComposition, compiler_sha256: str,
+                              *, offline_confirmed: bool = False,
+                              retake: bool = False) -> CompilationResult:
+    """Common native entry. Recovery requires retained evidence, not an installed compiler.
+
+    A new effect requires an explicit offline declaration and the historical pin.
+    No caller-supplied supervisor is accepted on this entry.
+    """
+    require(compiler_sha256 == miktex.PIN, "unsupported native compiler identity")
+    require(type(offline_confirmed) is bool, "invalid offline declaration")
+
+    def authorize() -> None:
+        miktex.authorize(compiler_sha256, offline_confirmed)
+
+    def supervise(work: Path, pin: str) -> dict[str, object]:
+        return miktex.supervise_miktex(work, pin, offline_confirmed=offline_confirmed)
+
+    return _compile_or_recover(composition, compiler_sha256, supervise, retake=retake,
+                               native=True, before_reserve=authorize)
