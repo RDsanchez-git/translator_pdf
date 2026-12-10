@@ -5,6 +5,7 @@ No scientific admission, effect authority, compilation or product publication.
 import re
 from hashlib import sha256
 from math import isfinite
+from typing import Literal
 from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
@@ -18,8 +19,21 @@ _COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
                        r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
-# A4 (210 mm) with 25 mm body margins; PDF big points, not TeX points.
-_BODY_WIDTH_BP = 160 * 72 / 25.4
+# Native article/geometry sizes, in mm before orientation is applied.
+_PAPER_DIMENSIONS_MM = {
+    "a4": (210, 297), "a5": (148, 210), "b5": (176, 250),
+    "letter": (215.9, 279.4), "legal": (215.9, 355.6), "executive": (184.15, 266.7),
+}
+Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
+Orientation = Literal["portrait", "landscape"]
+Navigation = Literal["flat", "hierarchical"]
+Margins = int | tuple[int, int, int, int]
+PageStyle = Literal["plain", "empty", "header-number"]
+PageNumbering = Literal["arabic", "roman", "Roman"]
+CaptionAlignment = Literal["normal", "center", "left"]
+CaptionSize = Literal["small", "footnotesize", "normalsize"]
+_PAGE_STYLES = {"plain": "plain", "empty": "empty", "header-number": "myheadings"}
+_CAPTION_ALIGNMENTS = {"normal": "", "center": r"\centering", "left": r"\raggedright"}
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -55,6 +69,16 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
     \setlength{\parsep}{0pt}
     \setlength{\itemsep}{0pt}}\item\relax}
   {\endlist}
+\newbox\sourcegroupbox
+\newenvironment{sourcegroup}[1]
+  {\par\def\sourcegrouplocator{#1}\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth}
+  {\par\egroup
+    \ifdim\dimexpr\ht\sourcegroupbox+\dp\sourcegroupbox\relax>\textheight
+      \PackageWarningNoLine{sourcegroup}{Group \sourcegrouplocator\space exceeds page body; allowing breaks}%
+      \unvbox\sourcegroupbox
+    \else
+      \penalty0\box\sourcegroupbox
+    \fi}
 \pagestyle{plain}
 \begin{document}
 """
@@ -155,7 +179,55 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
     return "".join(fragments)
 
 
-def _asset_options(block: ObservedBlock, page: ObservedPage) -> str:
+def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
+                        margin_mm: Margins, *, binding_mm: int = 0,
+                        two_sided: bool = False) -> tuple[str, str, float]:
+    """Return closed native options and the effective line width in PDF points."""
+    require(orientation in ("portrait", "landscape"), "unsupported orientation")
+    require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
+    require(type(binding_mm) is int and 0 <= binding_mm <= 20, "unsupported binding margin")
+    require(type(two_sided) is bool, "unsupported sidedness")
+    if isinstance(margin_mm, int):
+        margins = (margin_mm,) * 4
+    else:
+        require(isinstance(margin_mm, tuple) and len(margin_mm) == 4, "unsupported margin")
+        margins = margin_mm
+    require(all(type(v) is int and 15 <= v <= 40 for v in margins), "unsupported margin")
+    left, right, top, bottom = margins
+    class_options = f"{font_size}pt"
+    if isinstance(paper, str):
+        require(paper in _PAPER_DIMENSIONS_MM, "unsupported paper")
+        width, height = _PAPER_DIMENSIONS_MM[paper]
+        class_options += "," + paper + "paper"
+        geometry_options = paper + "paper"
+        if orientation == "landscape":
+            class_options += ",landscape"
+            geometry_options += ",landscape"
+            width, height = height, width
+    else:
+        require(isinstance(paper, tuple) and len(paper) == 2, "unsupported paper")
+        width, height = paper
+        require(all(type(v) in (int, float) and 100 <= v <= 1500
+                    and isfinite(v) and round(v, 6) == v for v in (width, height))
+                and width <= height, "unsupported paper dimensions")
+        if orientation == "landscape":
+            width, height = height, width
+        geometry_options = f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm"
+    body_width_mm = width - left - right - binding_mm
+    require(min(body_width_mm, height - top - bottom) >= 70, "insufficient page body")
+    if left == right == top == bottom:
+        geometry_options += f",margin={left}mm"
+    else:
+        geometry_options += f",left={left}mm,right={right}mm,top={top}mm,bottom={bottom}mm"
+    if binding_mm:
+        geometry_options += f",bindingoffset={binding_mm}mm"
+    if two_sided:
+        class_options += ",twoside"
+        geometry_options += ",twoside"
+    return class_options, geometry_options, body_width_mm * 72 / 25.4
+
+
+def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: float) -> str:
     """Use observed physical width, without claiming semantic bbox fidelity."""
     if block.bbox is None:
         return r"width=\linewidth,height=.32\textheight,keepaspectratio"
@@ -166,18 +238,30 @@ def _asset_options(block: ObservedBlock, page: ObservedPage) -> str:
     require(page.number == block.page_number and isfinite(page.width_pt)
             and isfinite(page.height_pt) and page.width_pt > 0 and page.height_pt > 0,
             "invalid visual page geometry")
-    width = round(min((x1 - x0) * page.width_pt, _BODY_WIDTH_BP), 6)
+    width = round(min((x1 - x0) * page.width_pt, body_width_bp), 6)
     require(width > 0, "visual width below rendering precision")
     return rf"width={width:.6f}bp,height=\textheight,keepaspectratio"
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
-                    objectives: tuple[str, ...]) -> str:
+                    objectives: tuple[str, ...], *, paper: Paper = "a4",
+                    orientation: Orientation = "portrait", font_size: int = 11,
+                    margin_mm: Margins = 25, navigation: Navigation = "flat",
+                    binding_mm: int = 0, two_sided: bool = False,
+                    page_style: PageStyle = "plain", page_numbering: PageNumbering = "arabic",
+                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
+    require(navigation in ("flat", "hierarchical"), "unsupported navigation")
+    require(page_style in ("plain", "empty", "header-number"), "unsupported page style")
+    require(page_numbering in ("arabic", "roman", "Roman"), "unsupported page numbering")
+    require(caption_alignment in ("normal", "center", "left"), "unsupported caption alignment")
+    require(caption_size in ("small", "footnotesize", "normalsize"), "unsupported caption size")
+    class_options, geometry_options, body_width_bp = _page_configuration(
+        paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
@@ -197,14 +281,21 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 and blob.data.startswith(b"\xff\xd8\xff") and blob.data.endswith(b"\xff\xd9"),
                 "asset identity or JPEG envelope mismatch")
         assets[asset.path] = blob.sha256
-    lines = [_PREAMBLE]
+    preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
+        "a4paper,margin=25mm", geometry_options)
+    preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
+    if page_numbering != "arabic":
+        preamble = preamble.replace(r"\begin{document}", r"\begin{document}" + "\n"
+                                    + r"\pagenumbering{" + page_numbering + "}")
+    lines = [preamble]
     group: str | None = None
+    bookmark_path: list[int] = []
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
                 "unsupported locator/anchor/continuation")
         if block.parent is None and group is not None:
-            lines.append(r"\end{samepage}")
+            lines.append(r"\end{sourcegroup}")
             group = None
         require(block.parent == group, "noncontiguous document group")
         action = prepared.decision.action
@@ -216,7 +307,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             lines.extend("% source " + member for member in prepared.unit.members[1:])
         if action == "group":
             group = block.locator
-            lines.append(r"\begin{samepage}")
+            lines.append(r"\begin{sourcegroup}{" + block.locator + "}")
         elif action == "translate":
             body = rendered[block.locator]
             if block.role in ("heading", "document_title"):
@@ -226,19 +317,44 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 command = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*"}.get(level)
                 if command is None:
                     raise ValueError("unsupported heading level")
-                lines.append(command + "{" + body + "}")
+                if block.role == "document_title":
+                    lines.append(r"\begin{center}")
                 spans = restorations[block.locator].spans
                 # A bookmark is navigation, not a new heading or an inferred hierarchy.
                 if all(span.kind == "text" for span in spans) and all(
                     c.isalnum() or c in " .,:;!?¿¡()-–—" for span in spans for c in span.text
                 ):
                     destination = "r5.heading" + block.locator.replace("/", ".")
-                    lines.append(r"\pdfbookmark[0]{" + body + "}{" + destination + "}")
+                    depth = 0
+                    if navigation == "hierarchical":
+                        if block.role == "document_title":
+                            bookmark_path.clear()
+                        else:
+                            while bookmark_path and bookmark_path[-1] >= level:
+                                bookmark_path.pop()
+                            if bookmark_path and bookmark_path[-1] != level - 1:
+                                bookmark_path.clear()
+                            depth = len(bookmark_path)
+                            bookmark_path.append(level)
+                    bookmark = rf"\pdfbookmark[{depth}]{{" + body + "}{" + destination + "}"
                 else:
-                    lines.append("% navigation: heading PDF string not supported")
+                    bookmark = None
+                    bookmark_path.clear()
+                if block.role == "document_title":
+                    anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
+                    if bookmark is None:
+                        lines.append("% navigation: heading PDF string not supported")
+                    lines.append(r"{\LARGE\bfseries " + anchor + body + r"\par}")
+                    lines.append(r"\end{center}")
+                else:
+                    anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
+                    lines.append(command + "{" + anchor + body + "}")
+                    if bookmark is None:
+                        lines.append("% navigation: heading PDF string not supported")
             else:
                 if block.role == "caption":
-                    lines.append(r"{\small " + body + r"\par}")
+                    alignment = _CAPTION_ALIGNMENTS[caption_alignment]
+                    lines.append("{\\" + caption_size + alignment + " " + body + r"\par}")
                 elif block.role == "footnote":
                     if group is None:
                         lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
@@ -262,12 +378,12 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     raise ValueError("missing visual asset")
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
-                options = _asset_options(block, evidence.pages[block.page_number - 1])
+                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + assets[block.asset_path] + r".jpg}}\par")
         else:
             raise ValueError("unresolved composition block")
     if group is not None:
-        lines.append(r"\end{samepage}")
+        lines.append(r"\end{sourcegroup}")
     lines.append(r"\end{document}")
     return "\n".join(lines) + "\n"

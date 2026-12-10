@@ -1,12 +1,14 @@
 """Composition contract; no compiler or scientific acceptance in these tests."""
 from dataclasses import replace
 from hashlib import sha256
+from typing import cast
+import re
 
 import pytest
 
 from core.chunking.document_preparation import BlockDecision, prepare_document
 from core.chunking.protected_unit import RestoredSpan, RestoredUnit
-from core.compiler.rendering.document_latex import render_document, _math, _url
+from core.compiler.rendering.document_latex import Paper, Orientation, Navigation, render_document, _math, _url, _page_configuration
 from core.extraction.document_evidence import (
     DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
 )
@@ -66,11 +68,11 @@ def test_document(subject):
     document, restored, objectives = subject
     tex = render_document(document, restored, objectives)
     assert tex.count("% source ") == 5
-    assert r"\subsection*{Título}" in tex
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
     assert r"50\% \$x\$ \textbackslash{}input " in tex
     assert r"\(" + FORMULA + r"\)\textsubscript{0}\url{" + URL + "}" in tex
     assert "assets/" + document.evidence.assets[0].evidence.sha256 + ".jpg" in tex
-    assert tex.index(r"\begin{samepage}") < tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{sourcegroup}")
     assert "Folio de origen: 91" in tex
     assert document.scientific_problems == ("source finding",)
 
@@ -185,7 +187,7 @@ def test_role_presentation_preserves_restored_content(subject, role, prefix, suf
     tex = render_document(doc, restored, objectives)
     assert prefix + "Título" + suffix in tex
     assert tex.count("Título") == 1
-    assert tex.index("Título") < tex.index(r"\begin{samepage}")
+    assert tex.index("Título") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
     assert r"\footnote{" not in tex and r"\caption{" not in tex
 
 
@@ -263,7 +265,7 @@ def test_common_typography_and_language(subject):
 
 def test_plain_heading_navigation(subject):
     tex = render_document(*subject)
-    assert r"\subsection*{Título}" + "\n" + r"\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}" in tex
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
     assert tex.count(r"\pdfbookmark[") == 1
 
 
@@ -286,7 +288,7 @@ def test_auxiliary_block_retains_position_and_small_type(subject, role):
     blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{samepage}")
+    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
     assert tex.count("Título") == 1 and r"\footnotesize" in tex
     assert r"\footnote{" not in tex
     if role == "footnote":
@@ -298,7 +300,7 @@ def test_group_note_keeps_existing_association(subject):
     blocks = (*doc.evidence.blocks[:2], replace(doc.evidence.blocks[2], role="footnote", native_kind="footnote"), *doc.evidence.blocks[3:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{samepage}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}")
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(r"{\footnotesize 50\%") < tex.index(r"\includegraphics") < tex.index(r"\end{sourcegroup}")
     assert r"\begin{sourceauxiliary}" not in tex
     assert "Nota de origen:" not in tex
 
@@ -324,3 +326,260 @@ def test_complete_delimiter_unicode_mappings(subject):
     for glyph, code in expected.items():
         command = r"\pdfglyphtounicode{" + glyph + "}{" + code + "}"
         assert tex.index(r"\input{glyphtounicode.tex}") < tex.index(command) < tex.index(r"\pdfgentounicode=1")
+
+
+def test_document_title_has_distinct_presentation(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=1), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    bookmark = r"\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}"
+    visible = r"{\LARGE\bfseries \leavevmode" + bookmark + r"Título\par}"
+    assert r"\begin{center}" + "\n" + visible + "\n" + r"\end{center}" in tex
+    assert tex.replace(bookmark, "").count("Título") == 1
+    assert r"\section*{Título}" not in tex and r"\subsection*{Título}" not in tex
+    assert tex.index("% source /pages/0/blocks/0") < tex.index(visible) < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in render_document(*subject)
+
+
+def test_protected_document_title_retains_literal(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=1, spans=(span("/t", "text", "Heading "), span("/tm", "math", FORMULA))),
+              *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    unit = doc.require_complete_units()[0]
+    first = RestoredUnit(unit.digest, objectives[0], (RestoredSpan("text", "Título "), RestoredSpan("math", FORMULA, "/tm", 0)))
+    tex = render_document(doc, (first, restored[1]), objectives)
+    assert r"{\LARGE\bfseries Título \(" + FORMULA + r"\)\par}" in tex
+    assert r"\pdfbookmark[" not in tex
+    assert "% navigation: heading PDF string not supported" in tex
+
+
+@pytest.mark.parametrize("level", [None, 0, 4])
+def test_document_title_rejects_unsupported_level(subject, level):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], role="document_title", native_kind="doc_title",
+                      reported_level=level), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    with pytest.raises(ValueError, match="unsupported heading level"):
+        render_document(doc, restored, objectives)
+
+
+@pytest.mark.parametrize("bbox,a4_width,letter_width", [
+    ((.2, .1, .5, .4), "180.000000", "180.000000"),
+    ((0., 0., 1., 1.), "453.543307", "470.267717"),
+])
+def test_explicit_paper_preserves_common_composition(subject, bbox, a4_width, letter_width):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=bbox), doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    a4 = render_document(doc, restored, objectives)
+    assert a4 == render_document(doc, restored, objectives, paper="a4")
+    letter = render_document(doc, restored, objectives, paper="letter")
+    assert r"\documentclass[11pt,letterpaper]{article}" in letter
+    assert r"\usepackage[letterpaper,margin=25mm]{geometry}" in letter
+    assert rf"\includegraphics[width={letter_width}bp,height=\textheight,keepaspectratio]" in letter
+    assert letter.replace("letterpaper", "a4paper").replace(
+        "width=" + letter_width + "bp", "width=" + a4_width + "bp") == a4
+
+
+@pytest.mark.parametrize("invalid", ["unknown", r"a4paper]{article}\input{x}"])
+def test_unsupported_paper_is_rejected(subject, invalid):
+    with pytest.raises(ValueError, match="unsupported paper"):
+        render_document(*subject, paper=cast(Paper, invalid))
+
+
+@pytest.mark.parametrize("paper,width,height", [
+    ("a4", 210, 297), ("a5", 148, 210), ("b5", 176, 250),
+    ("letter", 215.9, 279.4), ("legal", 215.9, 355.6), ("executive", 184.15, 266.7),
+])
+@pytest.mark.parametrize("orientation", ["portrait", "landscape"])
+def test_native_paper_options_and_asset_limit(subject, paper, width, height, orientation):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    ev = replace(doc.evidence, blocks=blocks, pages=(ObservedPage(1, 2000, 2000),))
+    doc = prepare(ev, tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, paper=paper, orientation=orientation,
+                          font_size=12, margin_mm=20)
+    suffix = ",landscape" if orientation == "landscape" else ""
+    effective = height if orientation == "landscape" else width
+    cap = (effective - 40) * 72 / 25.4
+    assert rf"\documentclass[12pt,{paper}paper{suffix}]{{article}}" in tex
+    assert rf"\usepackage[{paper}paper{suffix},margin=20mm]{{geometry}}" in tex
+    assert rf"\includegraphics[width={cap:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert tex.count("% source ") == len(doc.blocks)
+    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 1
+    assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex
+
+
+@pytest.mark.parametrize("orientation,width,height", [
+    ("portrait", 120.123456, 841), ("landscape", 841, 120.123456),
+])
+def test_custom_paper_dimensions(orientation, width, height):
+    cls, geo, cap = _page_configuration((120.123456, 841), orientation, 10, 15)
+    assert cls == "10pt"
+    assert geo == f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm,margin=15mm"
+    assert cap == pytest.approx((width - 30) * 72 / 25.4)
+
+
+def test_explicit_canonical_configuration_is_identical(subject):
+    assert render_document(*subject) == render_document(
+        *subject, paper="a4", orientation="portrait", font_size=11, margin_mm=25)
+
+
+@pytest.mark.parametrize("paper,orientation,font_size,margin,reason", [
+    ("a4", "diagonal", 11, 25, "unsupported orientation"),
+    ("a4", "portrait", True, 25, "unsupported font size"),
+    ("a4", "portrait", 9, 25, "unsupported font size"),
+    ("a4", "portrait", 11, True, "unsupported margin"),
+    ("a4", "portrait", 11, 14, "unsupported margin"),
+    ("a4", "portrait", 11, 41, "unsupported margin"),
+    ((True, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((float("nan"), 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, float("inf")), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, 199), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((99, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((200, 1501), "portrait", 11, 25, "unsupported paper dimensions"),
+    ((120.1234567, 200), "portrait", 11, 25, "unsupported paper dimensions"),
+    ("a5", "portrait", 11, 40, "insufficient page body"),
+    ((100, 200), "portrait", 11, 16, "insufficient page body"),
+])
+def test_invalid_page_configuration(paper, orientation, font_size, margin, reason):
+    with pytest.raises(ValueError, match=reason):
+        _page_configuration(cast(Paper, paper), cast(Orientation, orientation), font_size, margin)
+
+
+@pytest.mark.parametrize("levels,expected", [
+    ((1, 2, 3, 2, 3, 1, 2), (0, 1, 2, 1, 2, 0, 1)),
+    ((2, 3, 2, 3), (0, 1, 0, 1)),
+    ((1, 3, 2, 3), (0, 0, 0, 1)),
+    ((3, 3, 1), (0, 0, 0)),
+    ((1, 2, -3, 3, 2, 3), (0, 1, 0, 0, 1)),
+    ((1, 2, 0, 3, 2, 3), (0, 1, 0, 0, 0, 1)),
+    ((1, -2, 3, 3, 1), (0, 0, 0, 0)),
+])
+def test_hierarchical_navigation_observed_levels(subject, levels, expected):
+    doc, _, _ = subject
+    blocks = tuple(block(i, "document_title" if level == 0 else "heading",
+                         level=abs(level) or 1,
+                         spans=(span(f"/t{i}", "text", "Heading"),) +
+                         ((span(f"/m{i}", "math", FORMULA),) if level < 0 else ()))
+                   for i, level in enumerate(levels))
+    doc = prepare(replace(doc.evidence, blocks=blocks, assets=()), ("translate",) * len(blocks))
+    units = doc.require_complete_units()
+    objectives = tuple(f"{i + 1:064x}" for i in range(len(blocks)))
+    restored = tuple(RestoredUnit(u.digest, o, (RestoredSpan("text", "Título"),) +
+                     ((RestoredSpan("math", FORMULA, f"/m{i}", 0),) if levels[i] < 0 else ()))
+                     for i, (u, o) in enumerate(zip(units, objectives, strict=True)))
+    flat = render_document(doc, restored, objectives)
+    assert flat == render_document(doc, restored, objectives, navigation="flat")
+    hierarchical = render_document(doc, restored, objectives, navigation="hierarchical")
+    marks = re.findall(r"\\pdfbookmark\[(\d+)\]\{Título\}\{([^}]+)\}", hierarchical)
+    assert tuple(int(depth) for depth, _ in marks) == expected
+    assert tuple(dest for _, dest in marks) == tuple(
+        f"r5.heading.pages.0.blocks.{i}" for i, level in enumerate(levels) if level >= 0)
+    assert hierarchical.count("% source ") == len(blocks)
+    assert hierarchical.count(FORMULA) == sum(level < 0 for level in levels)
+    assert re.sub(r"\\pdfbookmark\[\d+\]", lambda _: r"\pdfbookmark[0]", hierarchical) == flat
+
+
+def test_invalid_navigation_rejected(subject):
+    with pytest.raises(ValueError, match="unsupported navigation"):
+        render_document(*subject, navigation=cast(Navigation, "auto"))
+
+
+@pytest.mark.parametrize("two_sided", [False, True])
+def test_independent_margins_binding(subject, two_sided):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, paper=(210, 300), margin_mm=(15, 25, 30, 35),
+                          binding_mm=10, two_sided=two_sided)
+    assert "left=15mm,right=25mm,top=30mm,bottom=35mm,bindingoffset=10mm" in tex
+    assert tex.count(",twoside") == (2 if two_sided else 0)
+    assert rf"\includegraphics[width={160 * 72 / 25.4:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert tex.count("% source ") == len(doc.blocks)
+
+
+@pytest.mark.parametrize("style,native", [("plain", "plain"), ("empty", "empty"), ("header-number", "myheadings")])
+@pytest.mark.parametrize("numbering", ["arabic", "roman", "Roman"])
+def test_generated_page_style_does_not_replace_source_folio(subject, style, native, numbering):
+    tex = render_document(*subject, page_style=style, page_numbering=numbering)
+    assert r"\pagestyle{" + native + "}" in tex
+    assert (r"\pagenumbering{" + numbering + "}" in tex) == (numbering != "arabic")
+    assert r"{\small Folio de origen: 91\par}" in tex
+    assert r"\markboth{" not in tex and r"\markright{" not in tex
+
+
+@pytest.mark.parametrize("alignment,command", [("normal", ""), ("center", r"\centering"), ("left", r"\raggedright")])
+@pytest.mark.parametrize("size", ["small", "footnotesize", "normalsize"])
+def test_caption_typography_is_local(subject, alignment, command, size):
+    default = render_document(*subject)
+    tex = render_document(*subject, caption_alignment=alignment, caption_size=size)
+    prefix = "{\\" + size + command + " 50\\%"
+    assert prefix in tex
+    assert tex.replace(prefix, r"{\small 50\%", 1) == default
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(prefix) < tex.index(r"\end{sourcegroup}")
+
+
+@pytest.mark.parametrize("kwargs,reason", [
+    ({"margin_mm": (15, 25, 30)}, "unsupported margin"),
+    ({"margin_mm": [15, 25, 30, 35]}, "unsupported margin"),
+    ({"margin_mm": (15, True, 30, 35)}, "unsupported margin"),
+    ({"margin_mm": (15, 25, 30, 41)}, "unsupported margin"),
+    ({"binding_mm": True}, "unsupported binding margin"),
+    ({"binding_mm": -1}, "unsupported binding margin"),
+    ({"binding_mm": 21}, "unsupported binding margin"),
+    ({"two_sided": 1}, "unsupported sidedness"),
+    ({"paper": (100, 200), "margin_mm": (15, 15, 15, 15), "binding_mm": 1}, "insufficient page body"),
+    ({"paper": (110, 200), "margin_mm": 20, "binding_mm": 1}, "insufficient page body"),
+    ({"page_style": r"plain}\input{x}"}, "unsupported page style"),
+    ({"page_numbering": "alph"}, "unsupported page numbering"),
+    ({"caption_alignment": "right"}, "unsupported caption alignment"),
+    ({"caption_size": "tiny"}, "unsupported caption size"),
+])
+def test_invalid_editorial_configuration(subject, kwargs, reason):
+    with pytest.raises(ValueError, match=reason):
+        render_document(*subject, **kwargs)
+
+
+def test_explicit_editorial_defaults_identical(subject):
+    assert render_document(*subject, margin_mm=(25, 25, 25, 25), binding_mm=0,
+                           two_sided=False, page_style="plain", page_numbering="arabic",
+                           caption_alignment="normal", caption_size="small") == render_document(*subject)
+
+
+
+@pytest.mark.parametrize("kwargs", [{"columns": 1}, {"columns": 2}, {"column_gap_mm": 10},
+                                    {"full_width_blocks": ()}])
+def test_retired_output_column_options_rejected(subject, kwargs):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        render_document(*subject, **kwargs)
+
+
+def test_measured_group_is_emitted_once_with_oversize_diagnostic(subject):
+    tex = render_document(*subject)
+    assert r"\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth" in tex
+    assert r"\ifdim\dimexpr\ht\sourcegroupbox+\dp\sourcegroupbox\relax>\textheight" in tex
+    assert r"\PackageWarningNoLine{sourcegroup}{Group \sourcegrouplocator\space exceeds page body; allowing breaks}" in tex
+    assert r"\unvbox\sourcegroupbox" in tex
+    assert r"\penalty0\box\sourcegroupbox" in tex
+    assert tex.count(r"\begin{sourcegroup}{/pages/0/blocks/1}") == tex.count(r"\end{sourcegroup}") == 1
+    assert tex.count(r"\includegraphics") == 1
+    assert tex.count(FORMULA) == 1
+    assert tex.count(r"\url{" + URL + "}") == 1
+    assert all(token not in tex for token in (r"\onecolumn", r"\twocolumn", "twocolumn]", r"\columnsep"))
+
+
+@pytest.mark.parametrize("level,command", [(1, "section"), (2, "subsection"), (3, "subsubsection")])
+def test_heading_bookmark_is_inside_visible_heading(subject, level, command):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], reported_level=level), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives)
+    assert ("\\" + command + r"*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}") in tex
+    assert tex.count(r"\pdfbookmark[") == 1
