@@ -223,3 +223,91 @@ def supervise_miktex(work: Path, pin: str, *, offline_confirmed: bool = False) -
     closure["evidence_sha256"] = win.sha(evidence / "manifest.json")
     guard(work, start, stats)
     return closure
+
+
+def verify_evidence(work: Path, pin: str, closure: dict[str, object]) -> None:
+    """Verify retained native records, without touching installed TeX or Win32.
+
+    The supervisor is trusted to report actual OS observations. This validates
+    record integrity and coherence, not independent attestation of Windows.
+    """
+    win.require(pin == PIN and closure.get("compiler_sha256") == pin, "Native compiler identity differs")
+    evidence = work / "native_evidence"
+    manifest = evidence / "manifest.json"
+    win.require(win.sha(manifest) == closure.get("evidence_sha256"), "Native manifest identity differs")
+    rows = evidence_inventory(evidence)
+    win.require(read_object(manifest) == rows, "Native evidence inventory differs")
+    passes = closure.get("passes")
+    if type(passes) is not int or passes not in (1, 2):
+        raise RuntimeError("Invalid native pass count")
+    win.require({name for name in rows if "/" not in name} == TOP
+                and {p.name for p in evidence.iterdir() if p.is_dir()}
+                    == {f"pass_{i}" for i in range(1, passes+1)}, "Native evidence coverage differs")
+    launch = read_object(evidence / "launch.json")
+    sources = {label: rows[label + ".py"]["sha256"] for label in ("worker", "helper", "launcher")}
+    win.require(launch.get("sources") == sources and launch.get("compiler") == pin
+                and launch.get("offline_confirmed") is True
+                and launch.get("attempt_sha256") == win.sha(work.parent / "attempt.json"),
+                "Native launch binding differs")
+    gate = read_object(evidence / "gate.json")
+    win.verify_gate(gate, gate["job_name"], str(sources["worker"]), str(sources["helper"]),
+                    pin, gate["launcher_pid"], gate["worker_pid"])
+    win.verify_proof(read_object(evidence / "membership.json"), gate)
+    command = launch.get("command")
+    win.require(isinstance(command, list) and len(command) == 13
+                and command[1:5] == ["-I", "-B", "-u", "-c"]
+                and command[8:] == [gate["job_name"], pin, sources["worker"],
+                                    sources["helper"], str(gate["launcher_pid"])],
+                "Native worker command differs")
+    job = read_object(evidence / "job.json")
+    win.require(type(job.get("worker_returncode")) is int and job["worker_returncode"] == 0
+                and all(job.get(k) == closure.get(k) and type(job.get(k)) is type(closure.get(k))
+                        for k in CLOSURE_FIELDS), "Native Job closure differs")
+    staged = read_object(evidence / "inputs.json")
+    win.require(staged == worker.inputs(work), "Native input inventory differs")
+    stats = read_object(evidence / "resources.json")
+    minima = {"ram_min": 6*GIB+128*MIB, "commit_min": 512*MIB, "disk_min": 10*GIB+128*MIB}
+    win.require(all(type(stats.get(k)) is int and stats[k] >= v for k, v in minima.items())
+                and type(stats.get("workspace_max")) is int
+                and 0 <= stats["workspace_max"] <= 128*MIB, "Native resource evidence differs")
+    preflight = read_object(evidence / "preflight.json")
+    win.require(preflight["compiler"]["sha256"] == pin and preflight["flags"] == list(worker.FLAGS)
+                and preflight["network"] == "OWNER_DISCONNECTED_REQUIRED"
+                and set(preflight["resources"]) == set(worker.resources((work / "document.tex").read_bytes())),
+                "Native preflight differs")
+    win.require(b"MiKTeX-pdfTeX 4.21 (MiKTeX 25.4)" in (evidence / "version.log").read_bytes(),
+                "Native version evidence differs")
+    worker.validate_help((evidence / "help.log").read_bytes())
+    outcome = read_object(evidence / "outcome.json")
+    win.require(set(outcome) == set(OUTCOME_FIELDS) | {"rerun_requested_after_final"}
+                and all(outcome[k] == closure[k] and type(outcome[k]) is type(closure[k])
+                        for k in OUTCOME_FIELDS)
+                and type(outcome["rerun_requested_after_final"]) is bool, "Native outcome differs")
+    for i in range(1, passes+1):
+        folder = evidence / f"pass_{i}"
+        started = read_object(folder / "started.json")
+        returned = read_object(folder / "return.json")
+        expected_rc = outcome["returncode"] if i == passes else 0
+        win.require(started.get("compiler") == pin and started.get("inputs") == staged
+                    and started.get("command") == [preflight["compiler"]["path"], *worker.FLAGS, "document.tex"],
+                    "Native pass input differs")
+        win.require(type(returned.get("returncode")) is int and returned["returncode"] == expected_rc
+                    and type(returned.get("elapsed_seconds")) in (int, float)
+                    and 0 <= returned["elapsed_seconds"] <= 65
+                    and (folder / "console.log").is_file(), "Native pass return differs")
+        if expected_rc != 0:
+            win.require(not (folder / "confirmed.json").exists()
+                        and not outcome["rerun_requested_after_final"], "Failed native pass claims confirmation")
+            continue
+        pdf = worker.pdf_receipt(folder)
+        win.require(read_object(folder / "confirmed.json") == pdf
+                    and (folder / "fls_inventory.json").is_file(), "Native pass confirmation differs")
+        rerun = worker.rerun_needed((folder / "document.log").read_bytes())
+        if i < passes:
+            win.require(rerun, "Unexpected additional native pass")
+        else:
+            win.require(outcome["pdf_sha256"] == pdf["sha256"] and outcome["pdf_bytes"] == pdf["bytes"]
+                        and outcome["pages"] == pdf["pages"]
+                        and worker.record(work / "document.pdf") == worker.record(folder / "document.pdf")
+                        and outcome["rerun_requested_after_final"] is rerun
+                        and (passes == 2 or not rerun), "Native final PDF differs")
