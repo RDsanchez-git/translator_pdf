@@ -22,6 +22,19 @@ pytestmark = pytest.mark.unit
 PIN = native.PIN
 JOB_NAME = "Local\\R5-Compile-" + "a" * 32
 
+# Synthetic help in the observed PR114 B V2 declaration format (not a command list).
+# Keep independent of worker.FLAGS so missing/changed declarations cannot self-validate.
+HELP_TEXT = (
+    b"Usage: pdflatex [OPTION...] [COMMAND...]\r\n"
+    b"      -disable-installer              Disable the package installer.\r\n"
+    b"      -disable-write18                Disable shell escape.\r\n"
+    b"      -dont-parse-first-line          Do not parse first line options.\r\n"
+    b"      -halt-on-error                  Stop after the first error.\r\n"
+    b"      -interaction=MODE               Set the interaction mode.\r\n"
+    b"      -record-package-usages=FILE     Enable the package usage recorder.\r\n"
+    b"      -recorder                       Turn on the file name recorder.\r\n"
+)
+
 
 @pytest.fixture
 def composition(subject):
@@ -62,7 +75,7 @@ def simulated(tmp_path, monkeypatch):
         if cmd == [str(exe), "--version"]:
             return 0, b"MiKTeX-pdfTeX 4.21 (MiKTeX 25.4)"
         if cmd == [str(exe), "--help"]:
-            return 0, "\n".join(worker.FLAGS).encode()
+            return 0, HELP_TEXT
         assert cmd[0] == str(finder)
         path = resource_dir / cmd[1]
         if path.is_file() and cmd[1] != state.missing:
@@ -142,7 +155,8 @@ def simulated(tmp_path, monkeypatch):
                     worker.worker(self.cwd, self.cmd[8], self.cmd[9],
                                   self.cmd[10], self.cmd[11], int(self.cmd[12]))
                 self.returncode = 0
-            except RuntimeError:
+            except RuntimeError as exc:
+                print(f"Simulated worker failed: {exc}")
                 self.returncode = 1
             return self.returncode
 
@@ -289,10 +303,14 @@ def test_reject_unknown_document_class(tex):
 
 
 def test_help_requires_flag_declarations():
-    valid = "\n".join(worker.FLAGS).encode()
-    worker.validate_help(valid)
+    worker.validate_help(HELP_TEXT)
     with pytest.raises(RuntimeError, match="Required compiler flags"):
-        worker.validate_help(valid.replace(b"-disable-write18", b"mention -disable-write18"))
+        worker.validate_help("\n".join(worker.FLAGS).encode())
+    for flag in worker.FLAGS:
+        name = flag.split("=")[0].encode()
+        assert name in HELP_TEXT
+        with pytest.raises(RuntimeError, match="Required compiler flags"):
+            worker.validate_help(HELP_TEXT.replace(name, b"mention " + name))
 
 
 def test_native_guard_rejects_memory_before_worker(composition, simulated, monkeypatch):
