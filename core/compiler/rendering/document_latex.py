@@ -26,6 +26,7 @@ _PAPER_DIMENSIONS_MM = {
 }
 Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
 Orientation = Literal["portrait", "landscape"]
+Navigation = Literal["flat", "hierarchical"]
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -210,12 +211,13 @@ def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: floa
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
-                    margin_mm: int = 25) -> str:
+                    margin_mm: int = 25, navigation: Navigation = "flat") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
+    require(navigation in ("flat", "hierarchical"), "unsupported navigation")
     class_options, geometry_options, body_width_bp = _page_configuration(
         paper, orientation, font_size, margin_mm)
     evidence = document.evidence
@@ -240,6 +242,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     lines = [_PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)]
     group: str | None = None
+    bookmark_path: list[int] = []
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
@@ -277,9 +280,21 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     c.isalnum() or c in " .,:;!?¿¡()-–—" for span in spans for c in span.text
                 ):
                     destination = "r5.heading" + block.locator.replace("/", ".")
-                    bookmark = r"\pdfbookmark[0]{" + body + "}{" + destination + "}"
+                    depth = 0
+                    if navigation == "hierarchical":
+                        if block.role == "document_title":
+                            bookmark_path.clear()
+                        else:
+                            while bookmark_path and bookmark_path[-1] >= level:
+                                bookmark_path.pop()
+                            if bookmark_path and bookmark_path[-1] != level - 1:
+                                bookmark_path.clear()
+                            depth = len(bookmark_path)
+                            bookmark_path.append(level)
+                    bookmark = rf"\pdfbookmark[{depth}]{{" + body + "}{" + destination + "}"
                 else:
                     bookmark = None
+                    bookmark_path.clear()
                 if block.role == "document_title":
                     anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
                     if bookmark is None:
