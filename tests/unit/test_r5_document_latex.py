@@ -544,3 +544,66 @@ def test_invalid_column_configuration(columns, gap, reason):
 def test_insufficient_column_width_rejected(subject):
     with pytest.raises(ValueError, match="insufficient column width"):
         render_document(*subject, paper="a5", columns=2)
+
+
+@pytest.mark.parametrize("two_sided", [False, True])
+@pytest.mark.parametrize("columns,expected", [(1, 160), (2, 75)])
+def test_independent_margins_binding_and_columns(subject, two_sided, columns, expected):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, paper=(210, 300), margin_mm=(15, 25, 30, 35),
+                          binding_mm=10, two_sided=two_sided, columns=columns)
+    assert "left=15mm,right=25mm,top=30mm,bottom=35mm,bindingoffset=10mm" in tex
+    assert tex.count(",twoside") == (2 if two_sided else 0)
+    assert rf"\includegraphics[width={expected * 72 / 25.4:.6f}bp,height=\textheight,keepaspectratio]" in tex
+    assert tex.count("% source ") == len(doc.blocks)
+
+
+@pytest.mark.parametrize("style,native", [("plain", "plain"), ("empty", "empty"), ("header-number", "myheadings")])
+@pytest.mark.parametrize("numbering", ["arabic", "roman", "Roman"])
+def test_generated_page_style_does_not_replace_source_folio(subject, style, native, numbering):
+    tex = render_document(*subject, page_style=style, page_numbering=numbering)
+    assert r"\pagestyle{" + native + "}" in tex
+    assert (r"\pagenumbering{" + numbering + "}" in tex) == (numbering != "arabic")
+    assert r"{\small Folio de origen: 91\par}" in tex
+    assert r"\markboth{" not in tex and r"\markright{" not in tex
+
+
+@pytest.mark.parametrize("alignment,command", [("normal", ""), ("center", r"\centering"), ("left", r"\raggedright")])
+@pytest.mark.parametrize("size", ["small", "footnotesize", "normalsize"])
+def test_caption_typography_is_local(subject, alignment, command, size):
+    default = render_document(*subject)
+    tex = render_document(*subject, caption_alignment=alignment, caption_size=size)
+    prefix = "{\\" + size + command + " 50\\%"
+    assert prefix in tex
+    assert tex.replace(prefix, r"{\small 50\%", 1) == default
+    assert tex.index(r"\begin{samepage}") < tex.index(prefix) < tex.index(r"\end{samepage}")
+
+
+@pytest.mark.parametrize("kwargs,reason", [
+    ({"margin_mm": (15, 25, 30)}, "unsupported margin"),
+    ({"margin_mm": [15, 25, 30, 35]}, "unsupported margin"),
+    ({"margin_mm": (15, True, 30, 35)}, "unsupported margin"),
+    ({"margin_mm": (15, 25, 30, 41)}, "unsupported margin"),
+    ({"binding_mm": True}, "unsupported binding margin"),
+    ({"binding_mm": -1}, "unsupported binding margin"),
+    ({"binding_mm": 21}, "unsupported binding margin"),
+    ({"two_sided": 1}, "unsupported sidedness"),
+    ({"paper": (100, 200), "margin_mm": (15, 15, 15, 15), "binding_mm": 1}, "insufficient page body"),
+    ({"columns": 2, "binding_mm": 11}, "insufficient column width"),
+    ({"page_style": r"plain}\input{x}"}, "unsupported page style"),
+    ({"page_numbering": "alph"}, "unsupported page numbering"),
+    ({"caption_alignment": "right"}, "unsupported caption alignment"),
+    ({"caption_size": "tiny"}, "unsupported caption size"),
+])
+def test_invalid_editorial_configuration(subject, kwargs, reason):
+    with pytest.raises(ValueError, match=reason):
+        render_document(*subject, **kwargs)
+
+
+def test_explicit_editorial_defaults_identical(subject):
+    assert render_document(*subject, margin_mm=(25, 25, 25, 25), binding_mm=0,
+                           two_sided=False, page_style="plain", page_numbering="arabic",
+                           caption_alignment="normal", caption_size="small") == render_document(*subject)
