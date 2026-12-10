@@ -27,6 +27,8 @@ _PAPER_DIMENSIONS_MM = {
 Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
 Orientation = Literal["portrait", "landscape"]
 Navigation = Literal["flat", "hierarchical"]
+Columns = Literal[1, 2]
+_DEFAULT_COLUMN_GAP_MM = 10
 _AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
                      "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
@@ -163,8 +165,12 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
 
 
 def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
-                        margin_mm: int) -> tuple[str, str, float]:
-    """Return closed native options and the effective body width in PDF points."""
+                        margin_mm: int, *, columns: Columns = 1,
+                        column_gap_mm: int | None = None) -> tuple[str, str, float]:
+    """Return closed native options and the effective line width in PDF points."""
+    require(type(columns) is int and columns in (1, 2), "unsupported columns")
+    require(column_gap_mm is None or (columns == 2 and type(column_gap_mm) is int
+            and 5 <= column_gap_mm <= 20), "unsupported column gap")
     require(orientation in ("portrait", "landscape"), "unsupported orientation")
     require(type(font_size) is int and font_size in (10, 11, 12), "unsupported font size")
     require(type(margin_mm) is int and 15 <= margin_mm <= 40, "unsupported margin")
@@ -189,7 +195,13 @@ def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
         geometry_options = f"paperwidth={width:.6f}mm,paperheight={height:.6f}mm"
     require(min(width, height) - 2 * margin_mm >= 70, "insufficient page body")
     geometry_options += f",margin={margin_mm}mm"
-    return class_options, geometry_options, (width - 2 * margin_mm) * 72 / 25.4
+    body_width_mm = width - 2 * margin_mm
+    if columns == 2:
+        gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
+        body_width_mm = (body_width_mm - gap) / 2
+        require(body_width_mm >= 70, "insufficient column width")
+        class_options += ",twocolumn"
+    return class_options, geometry_options, body_width_mm * 72 / 25.4
 
 
 def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: float) -> str:
@@ -211,7 +223,8 @@ def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: floa
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
-                    margin_mm: int = 25, navigation: Navigation = "flat") -> str:
+                    margin_mm: int = 25, navigation: Navigation = "flat",
+                    columns: Columns = 1, column_gap_mm: int | None = None) -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
@@ -219,7 +232,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     """
     require(navigation in ("flat", "hierarchical"), "unsupported navigation")
     class_options, geometry_options, body_width_bp = _page_configuration(
-        paper, orientation, font_size, margin_mm)
+        paper, orientation, font_size, margin_mm, columns=columns, column_gap_mm=column_gap_mm)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
@@ -239,8 +252,13 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 and blob.data.startswith(b"\xff\xd8\xff") and blob.data.endswith(b"\xff\xd9"),
                 "asset identity or JPEG envelope mismatch")
         assets[asset.path] = blob.sha256
-    lines = [_PREAMBLE.replace("11pt,a4paper", class_options).replace(
-        "a4paper,margin=25mm", geometry_options)]
+    preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
+        "a4paper,margin=25mm", geometry_options)
+    if columns == 2:
+        gap = _DEFAULT_COLUMN_GAP_MM if column_gap_mm is None else column_gap_mm
+        preamble = preamble.replace(r"\begin{document}",
+                                    rf"\setlength{{\columnsep}}{{{gap}mm}}" + "\n" + r"\begin{document}")
+    lines = [preamble]
     group: str | None = None
     bookmark_path: list[int] = []
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
