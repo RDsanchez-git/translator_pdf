@@ -230,4 +230,5 @@ def worker(work: Path, name: str, pin: str, source_pin: str, helper_pin: str, pa
 if __name__ == "__main__":
     if len(sys.argv) != 7:
         raise SystemExit("Invalid isolated worker arguments")
-    worker(Path(sys.argv[1]), *sys.argv[2:6], int(sys.argv[6]))
+    worker(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4],
+           sys.argv[5], int(sys.argv[6]))
