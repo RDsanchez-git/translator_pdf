@@ -1,6 +1,5 @@
 """Application composition boundary: real custody checks, synthetic responses."""
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,34 +8,73 @@ from apps.document_reconstruction import recover_composition
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import BlockDecision, prepare_document
-from infra.adapters.mineru_capture import admit_capture
-from tests.unit.test_r5_t2_effect import session, run, stream
-from tests.unit.test_r5_t2_preparation import candidate, captured, encode
+from core.extraction.document_evidence import (
+    DerivedAsset, EvidenceBlob, ExtractionEvidence, ObservedBlock, ObservedPage, ObservedSpan,
+)
+from tests.unit.test_r5_t2_effect import run
 
 pytestmark = pytest.mark.unit
 
 
+def blob(data):
+    return EvidenceBlob(prep.sha(data), data)
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False).encode("utf-8")
+
+
 @pytest.fixture
-def confirmed_document(session, candidate, captured, monkeypatch):
-    case, source, aggregate, ref = captured
-    evidence = admit_capture(case, source, ref["receipt_sha256"], aggregate, ref["aggregate_sha256"])
-    # The capture fixture can contain other blocks; use a single admitted
-    # linguistic unit here, with the same reference identity as its objective.
-    block = evidence.blocks[0]
-    evidence = replace(evidence, blocks=(block,), assets=())
+def confirmed_document(tmp_path, monkeypatch):
+    # Synthetic complete document, not a selected-unit capture or physical evidence.
+    locator = "/pages/0/blocks/0"
+    spans = tuple(ObservedSpan(f"{locator}/content/{i}", kind, text, (), None)
+                  for i, (kind, text) in enumerate((
+                      ("text", "A basis of "), ("math", "R^2"),
+                      ("text", " remains independent."))))
+    block = ObservedBlock(locator, None, 1, 0, "text", "text", None, None, False,
+                          spans, None, None, None)
+    visual = ObservedBlock("/pages/0/blocks/1", None, 1, 1, "equation", "equation",
+                           None, None, None, (), "", "image.jpg", None)
+    asset = DerivedAsset("image.jpg", blob(b"\xff\xd8\xfftest\xff\xd9"))
+    evidence = ExtractionEvidence("test", blob(b"source"), blob(b"receipt"),
+                                  blob(b"native"), blob(b"materialized"),
+                                  (ObservedPage(1, 600, 800),), (block, visual), (asset,))
     document = prepare_document(
         evidence, source_sha256=evidence.source.sha256,
-        native_sha256=evidence.native.sha256,
-        reference_sha256=prep.sha(encode(ref)),
-        decisions=(BlockDecision(block.locator, "translate", "test"),),
+        native_sha256=evidence.native.sha256, reference_sha256=prep.sha(b"test reference"),
+        decisions=(BlockDecision(block.locator, "translate", "test"),
+                   BlockDecision(visual.locator, "preserve", "test")),
         problems=(), scientific_problems=("synthetic source finding",),
     )
-    request, mandate, pin, prompt, objective = session
-    assert prep.prepare_document_objectives(document) == (objective,)
+    (objective,) = prep.prepare_document_objectives(document)
+    attrs = [4] * 248320
+    attrs[248044:] = [2] * 276
+    vocab = encode({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
+                    "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))})
+    monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(vocab))
+    prompt = ("<|im_start|>user\n" + objective.user_message
+              + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode()
+    ids = [*prep.PREFIX, 123, 456, *prep.SUFFIX]
+    raw = encode({"prompt_sha256": prep.sha(prompt), "input_tokens": len(ids), "token_ids": ids,
+                  "reserve": 2048, "context": 4096, "fits": True, "add_special": True,
+                  "parse_special": True, "enable_thinking": False,
+                  "objective_digest": objective.digest, "profile_digest": prep.profile_digest()})
+    measurements = ((prompt, raw, prep.sha(raw)),)
+    (request,) = prep.prepare_document_requests(document, measurements, vocab)
+    mandate = encode(effect.mandate_fields(request))
+    pin = prep.sha(mandate)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    session = (request, mandate, pin, prompt, objective)
     reservation, closure, calls = run(session, monkeypatch)
     effect.confirm(*session[:4], closure)
-    raw = encode(candidate[2])
-    args = (document, ((prompt, raw, prep.sha(raw)),), candidate[3], ((mandate, pin),))
+
+    def forbidden(*args):
+        pytest.fail("recovery must not dispatch another effect")
+
+    monkeypatch.setattr(effect, "send_once", forbidden)
+    args = (document, measurements, vocab, ((mandate, pin),))
     return args, reservation.directory, calls
 
 
@@ -52,7 +90,9 @@ def test_common_reconstruction_is_read_only(confirmed_document):
     assert first.scientific_problems == ("synthetic source finding",)
     assert b"Una base de " in first.tex
     assert rb"\(R^2\)" in first.tex
-    assert first.assets == ()
+    asset = args[0].evidence.assets[0].evidence
+    assert first.assets == (("assets/" + asset.sha256 + ".jpg", asset.data),)
+    assert first.assets[0][0].encode() in first.tex
     assert snapshot(folder) == before and len(calls) == 1
 
 
