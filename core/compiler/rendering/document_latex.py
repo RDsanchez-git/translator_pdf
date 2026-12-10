@@ -251,7 +251,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     columns: Columns = 1, column_gap_mm: int | None = None,
                     binding_mm: int = 0, two_sided: bool = False,
                     page_style: PageStyle = "plain", page_numbering: PageNumbering = "arabic",
-                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small") -> str:
+                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small",
+                    full_width_blocks: tuple[str, ...] = ()) -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
@@ -271,6 +272,20 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         reference_sha256=document.reference_sha256, decisions=tuple(b.decision for b in document.blocks),
         problems=document.problems, scientific_problems=document.scientific_problems),
         "prepared document differs")
+    require(isinstance(full_width_blocks, tuple)
+            and all(isinstance(v, str) and _LOCATOR.fullmatch(v) is not None for v in full_width_blocks),
+            "invalid full-width selection")
+    selected = frozenset(full_width_blocks)
+    require(len(selected) == len(full_width_blocks), "duplicate full-width selection")
+    require(not selected or columns == 2, "full-width selection requires two columns")
+    eligible = {b.locator for p, b in zip(document.blocks, evidence.blocks, strict=True)
+                if b.parent is None and (p.decision.action == "group"
+                    or (p.decision.action == "preserve" and b.role in ("visual_body", "equation")))}
+    require(selected <= eligible, "unsupported full-width block")
+    full_width_bp = body_width_bp
+    if selected:
+        _, _, full_width_bp = _page_configuration(
+            paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
     units = document.require_complete_units()
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
@@ -297,6 +312,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     lines = [preamble]
     group: str | None = None
     bookmark_path: list[int] = []
+    full_width = False
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
@@ -304,6 +320,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         if block.parent is None and group is not None:
             lines.append(r"\end{samepage}")
             group = None
+        if block.parent is None:
+            next_full_width = block.locator in selected
+            if next_full_width != full_width:
+                lines.append(r"\onecolumn" if next_full_width else r"\twocolumn")
+                full_width = next_full_width
         require(block.parent == group, "noncontiguous document group")
         action = prepared.decision.action
         if action == "continue":
@@ -385,7 +406,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     raise ValueError("missing visual asset")
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
-                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
+                options = _asset_options(block, evidence.pages[block.page_number - 1],
+                                         full_width_bp if full_width else body_width_bp)
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + assets[block.asset_path] + r".jpg}}\par")
         else:
