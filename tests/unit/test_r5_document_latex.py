@@ -607,3 +607,74 @@ def test_explicit_editorial_defaults_identical(subject):
     assert render_document(*subject, margin_mm=(25, 25, 25, 25), binding_mm=0,
                            two_sided=False, page_style="plain", page_numbering="arabic",
                            caption_alignment="normal", caption_size="small") == render_document(*subject)
+
+
+def test_full_width_group_keeps_caption_and_note_scope(subject):
+    doc, restored, objectives = subject
+    blocks = (*doc.evidence.blocks[:3], replace(doc.evidence.blocks[3], bbox=(0., 0., 1., 1.)),
+              doc.evidence.blocks[4])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    normal = render_document(doc, restored, objectives, columns=2)
+    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=(blocks[1].locator,))
+    assert tex.index(r"\onecolumn") < tex.index(r"\begin{samepage}") < tex.index(r"\url{")
+    assert tex.index(r"\url{") < tex.index(r"\includegraphics") < tex.index(r"\end{samepage}") < tex.index(r"\twocolumn")
+    assert tex.index(r"\twocolumn") < tex.index("Folio de origen: 91")
+    assert r"width=453.543307bp,height=\textheight" in tex
+    assert tex.replace("\\onecolumn\n", "").replace("\\twocolumn\n", "").replace(
+        "width=453.543307bp", "width=212.598425bp") == normal
+
+
+@pytest.mark.parametrize("role", ["equation", "visual_body"])
+@pytest.mark.parametrize("terminal", [False, True])
+def test_full_width_independent_visual(subject, role, terminal):
+    doc, restored, objectives = subject
+    image = replace(block(2, role, literal="", asset="image.jpg"), bbox=(0., 0., 1., 1.))
+    folio = replace(doc.evidence.blocks[4], locator="/pages/0/blocks/3", native_index=3)
+    blocks = (*doc.evidence.blocks[:4], image) + (() if terminal else (folio,))
+    actions = ("translate", "group", "translate", "preserve", "preserve") + (() if terminal else ("preserve",))
+    doc = prepare(replace(doc.evidence, blocks=blocks), actions)
+    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=(image.locator,))
+    assert tex.index(r"\end{samepage}") < tex.index(r"\onecolumn") < tex.index("% source " + image.locator)
+    assert r"width=453.543307bp,height=\textheight" in tex
+    assert tex.count(r"\onecolumn") == 1
+    assert tex.count(r"\twocolumn") == (0 if terminal else 1)
+    assert tex.count("% source ") == len(blocks)
+    assert tex.count(doc.evidence.assets[0].evidence.sha256 + ".jpg") == 2
+
+
+def test_adjacent_full_width_roots_share_one_transition(subject):
+    doc, restored, objectives = subject
+    image = replace(block(2, "equation", literal="", asset="image.jpg"), bbox=(0., 0., 1., 1.))
+    folio = replace(doc.evidence.blocks[4], locator="/pages/0/blocks/3", native_index=3)
+    blocks = (*doc.evidence.blocks[:4], image, folio)
+    doc = prepare(replace(doc.evidence, blocks=blocks),
+                  ("translate", "group", "translate", "preserve", "preserve", "preserve"))
+    selected = (blocks[1].locator, image.locator)
+    tex = render_document(doc, restored, objectives, columns=2, full_width_blocks=selected)
+    assert tex == render_document(doc, restored, objectives, columns=2, full_width_blocks=selected[::-1])
+    assert tex.count(r"\onecolumn") == tex.count(r"\twocolumn") == 1
+    assert tex.index(r"\onecolumn") < tex.index(r"\begin{samepage}") < tex.index(r"\end{samepage}")
+    assert tex.index(r"\end{samepage}") < tex.index("% source " + image.locator) < tex.index(r"\twocolumn")
+    assert r"width=\linewidth,height=.32\textheight,keepaspectratio" in tex
+
+
+@pytest.mark.parametrize("selection,columns,reason", [
+    (("/pages/0/blocks/99",), 2, "unsupported full-width block"),
+    (("/pages/0/blocks/1/content/1",), 2, "unsupported full-width block"),
+    (("/pages/0/blocks/0",), 2, "unsupported full-width block"),
+    (("/pages/0/blocks/2",), 2, "unsupported full-width block"),
+    (("/pages/0/blocks/1",) * 2, 2, "duplicate full-width selection"),
+    (["/pages/0/blocks/1"], 2, "invalid full-width selection"),
+    ((r"/pages/0/blocks/1\input{x}",), 2, "invalid full-width selection"),
+    ((True,), 2, "invalid full-width selection"),
+    (("/pages/0/blocks/1",), 1, "full-width selection requires two columns"),
+])
+def test_invalid_full_width_selection(subject, selection, columns, reason):
+    with pytest.raises(ValueError, match=reason):
+        render_document(*subject, columns=columns, full_width_blocks=cast(tuple[str, ...], selection))
+
+
+def test_empty_full_width_selection_is_unchanged(subject):
+    for columns in (1, 2):
+        assert render_document(*subject, columns=columns) == render_document(
+            *subject, columns=columns, full_width_blocks=())
