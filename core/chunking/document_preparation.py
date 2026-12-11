@@ -1,10 +1,10 @@
 """Document preparation over admitted evidence, without scientific adjudication or I/O."""
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import re
 from typing import Literal
 
 from core.chunking.protected_unit import (
-    ProtectedUnit, SelectedPiece, combine_continued_units, prepare_block_unit, require,
+    ProtectedUnit, SelectedPiece, combine_continued_units, identity, prepare_block_unit, require,
 )
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
@@ -145,3 +145,45 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     for index, fragments in continuations.items():
         prepared[index] = replace(prepared[index], unit=combine_continued_units(tuple(fragments)))
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
+
+
+def prepare_observed_document(
+    evidence: ExtractionEvidence, *, scientific_problems: tuple[str, ...] = (),
+) -> PreparedDocument:
+    """Prepare supported observed roles, without a manually authored reference.
+
+    This is mechanical preparation, not adjudication of the extractor's claims.
+    Reported continuations need independent corroboration; do not join them here.
+    """
+    decisions: list[BlockDecision] = []
+    for block in evidence.blocks:
+        action: BlockAction
+        if block.reported_continuation is True:
+            action = "unresolved"
+        elif block.role in _LINGUISTIC:
+            action = "translate"
+        elif block.role in _GROUPS:
+            action = "group"
+        elif block.role in ("visual_body", "equation", "page_number"):
+            action = "preserve"
+        else:
+            action = "unresolved"
+        decisions.append(BlockDecision(block.locator, action, "observed-role:" + action))
+    plan = identity({
+        "contract": "r5.observed-preparation.v1",
+        "profile": evidence.profile,
+        "source": evidence.source.sha256,
+        "native": evidence.native.sha256,
+        "receipt": evidence.receipt.sha256,
+        "materialized": evidence.materialized.sha256,
+        "pages": [asdict(page) for page in evidence.pages],
+        "blocks": [asdict(block) for block in evidence.blocks],
+        "assets": [(asset.path, asset.evidence.sha256) for asset in evidence.assets],
+        "decisions": [asdict(decision) for decision in decisions],
+        "scientific_problems": scientific_problems,
+    })
+    return prepare_document(
+        evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
+        reference_sha256=plan, decisions=tuple(decisions), problems=(),
+        scientific_problems=scientific_problems,
+    )
