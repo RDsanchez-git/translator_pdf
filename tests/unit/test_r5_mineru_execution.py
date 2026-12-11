@@ -9,6 +9,7 @@ import pytest
 from apps.bootstrap import provider_factory as factory
 from apps.bootstrap.extraction_config import DocumentExtractionConfiguration, ExtractionProviderId
 from apps.lab.r5_t2_preparation import prepare_document_objectives
+from core.chunking.protected_unit import ProtectedUnitError
 from infra.adapters import mineru_execution as execution, mineru_host as host
 from infra.adapters.mineru_middle import PROFILE, EvidenceError
 from tests.unit import test_r5_mineru_middle as fixture
@@ -17,7 +18,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture
-def simulated(tmp_path, monkeypatch):
+def simulated(tmp_path, monkeypatch, request):
     """Real supervisor state machine and file admission, fake OS and SDK."""
     root = tmp_path.resolve()
     venv, models = root / "venv", root / "models"
@@ -26,7 +27,16 @@ def simulated(tmp_path, monkeypatch):
     models.mkdir()
     config = execution.MinerUConfiguration(venv, models, 60)
     source, middle = fixture._fixture()
-    middle["pages"][0]["blocks"][0].pop("continues_prev")
+    paragraph = middle["pages"][0]["blocks"][0]
+    paragraph.pop("continues_prev")
+    # The original adapter fixture has only protected spans, suitable for
+    # evidence admission but not a positive linguistic preparation witness.
+    if getattr(request, "param", None) != "protected_only":
+        paragraph["content"] = [
+            {"type": "text", "content": "Given "},
+            *paragraph["content"],
+            {"type": "text", "content": ", proceed."},
+        ]
     expected = fixture._kwargs(source, middle)
     versions = {"mineru": "4.2.0", "docvortex": "0.6.21"}
     state = SimpleNamespace(config=config, source=source, launches=[], imports=[],
@@ -181,7 +191,16 @@ def test_configured_capture_uses_supervisor_and_common_preparation(simulated):
     assert all(j.closed for j in s.jobs)
     assert document.evidence.source.data == s.source and document.evidence.profile == PROFILE
     assert document.scientific_problems == ("synthetic finding",)
-    assert len(prepare_document_objectives(document)) == 2
+    objectives = prepare_document_objectives(document)
+    assert len(objectives) == 2
+    assert "Given {v0}{v1}{v2}, proceed." in objectives[0].user_message
+    assert [(p.kind, p.raw, p.occurrence) for p in objectives[0].unit.pieces
+            if p.occurrence is not None] == [
+        ("subscript", "x", 0),
+        ("math", r"\mu_p=", 1),
+        ("math", r"(\sqrt{n-1}+\sqrt p)^2", 2),
+    ]
+    assert objectives[1].user_message.endswith("\n\nCaption")
     assert document.evidence.assets[0].evidence.data == b"synthetic asset bytes"
     aggregate = host.load(s.output / "r5_native_summary.json")
     assert aggregate["status"] == "CASES_COMPLETE_PENDING_REVIEW"
@@ -190,6 +209,23 @@ def test_configured_capture_uses_supervisor_and_common_preparation(simulated):
     case = aggregate["cases"][0]
     assert case["normal_zero_active_verified"] is True
     assert case["job_membership"]["worker_pid"] != case["job_membership"]["launcher_pid"]
+
+
+@pytest.mark.parametrize("simulated", ["protected_only"], indirect=True)
+def test_configured_capture_without_prose_is_rejected_after_confirmed_extraction(simulated):
+    s = simulated
+    invocation = probe(s)
+    with pytest.raises(ProtectedUnitError, match="translated prose required"):
+        factory.prepare_configured_document(selected(s), s.source, invocation=invocation)
+    # Extraction completed, but cannot be promoted to a linguistic objective.
+    # Preserve the capture, distinguish preparation failure, and never retry.
+    assert s.launches == ["probe", "capture"]
+    assert len(s.parses) == len(s.closes) == 1
+    assert all(j.closed for j in s.jobs)
+    report = host.load(s.output / "r5_native_summary.json")
+    assert report["status"] == "CASES_COMPLETE_PENDING_REVIEW"
+    assert report["cases"][0]["normal_zero_active_verified"] is True
+    assert (s.output / "document/capture/worker_result.json").is_file()
 
 
 @pytest.mark.parametrize("provider,profile", [
