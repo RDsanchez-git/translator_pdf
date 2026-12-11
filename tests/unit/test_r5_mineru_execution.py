@@ -1,0 +1,277 @@
+"""Supervised native execution witnesses, with simulated Windows and SDK only."""
+from dataclasses import replace
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from apps.bootstrap import provider_factory as factory
+from apps.bootstrap.extraction_config import DocumentExtractionConfiguration, ExtractionProviderId
+from apps.lab.r5_t2_preparation import prepare_document_objectives
+from infra.adapters import mineru_execution as execution, mineru_host as host
+from infra.adapters.mineru_middle import PROFILE, EvidenceError
+from tests.unit import test_r5_mineru_middle as fixture
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def simulated(tmp_path, monkeypatch):
+    """Real supervisor state machine and file admission, fake OS and SDK."""
+    root = tmp_path.resolve()
+    venv, models = root / "venv", root / "models"
+    (venv / "Scripts").mkdir(parents=True)
+    (venv / "Scripts/python.exe").write_bytes(b"fake interpreter")
+    models.mkdir()
+    config = execution.MinerUConfiguration(venv, models, 60)
+    source, middle = fixture._fixture()
+    middle["pages"][0]["blocks"][0].pop("continues_prev")
+    expected = fixture._kwargs(source, middle)
+    versions = {"mineru": "4.2.0", "docvortex": "0.6.21"}
+    state = SimpleNamespace(config=config, source=source, launches=[], imports=[],
+                            parses=[], closes=[], jobs=[], failure=None,
+                            preflight=root / "preflight", output=root / "attempt")
+    monkeypatch.setattr(host, "require_host", lambda: None)
+    monkeypatch.setattr(host, "sample", lambda *a: None)
+    monkeypatch.setattr(host, "offline", lambda *a: None)
+    monkeypatch.setattr(host, "check_versions", lambda p: versions)
+    monkeypatch.setattr(host, "verify_models", lambda p, check: [])
+    monkeypatch.setattr(host, "VERSIONS_SHA256", host.version_digest(versions))
+    monkeypatch.setattr(host, "in_exact_job", lambda n: state.failure != "membership")
+    # No real SDK import even if the probe accidentally attempts one.
+    class Result:
+        def __init__(self, data):
+            self.data = data
+
+        def to_json(self):
+            return self.data.decode()
+
+        def save(self, writer):
+            writer.write("middle_json.json", expected["official_json"])
+            writer.write("markdown.md", b"synthetic")
+            writer.write("structured_content.json", b"[]")
+            writer.write("images/figure.jpg", expected["assets"]["images/figure.jpg"])
+
+    class Parser:
+        tier, effort, parse_mode, image_analysis = "basic", "medium", "txt", True
+
+        def __init__(self, **kwargs):
+            assert kwargs == {"tier": "basic", "parse_mode": "txt", "image_analysis": True}
+
+        def parse(self, path, *, page_range):
+            assert path.read_bytes() == source and page_range == ""
+            state.parses.append(path)
+            if state.failure == "parse":
+                raise RuntimeError("synthetic parse failure")
+            return Result(expected["native_json"])
+
+        def close(self):
+            state.closes.append(True)
+
+    model = SimpleNamespace(source="local", base_dir=str(models), small_backend="onnx", onnx_device="cpu",
+                            vlm=SimpleNamespace(engine="llama-cpp", server_url="", max_concurrency=1))
+    llm = SimpleNamespace(features=SimpleNamespace(title_leveling=False, cross_page_table_cell_merge=False))
+    modules = {
+        "mineru.config": SimpleNamespace(get_config=lambda: SimpleNamespace(model=model, llm_aided=llm)),
+        "mineru.parser.mineru_parser": SimpleNamespace(MinerUParser=Parser),
+        "mineru.parser.base": SimpleNamespace(ParseResult=SimpleNamespace(from_json=lambda text: Result(text.encode()))),
+        "onnxruntime": SimpleNamespace(get_available_providers=lambda: ["CPUExecutionProvider"]),
+    }
+
+    def import_module(name):
+        state.imports.append(name)
+        return modules[name]
+
+    # Substitute only the import_module call in the worker, not the global import system.
+    monkeypatch.setattr(execution, "importlib", SimpleNamespace(import_module=import_module))
+
+    class Job:
+        name = "Local\\R5-extraction-" + "a" * 32
+
+        def __init__(self):
+            self.assigned = False
+            self.closed = False
+            self.queries = 0
+            state.jobs.append(self)
+
+        def assign(self, process):
+            assert not (process.folder / "job_assigned.json").exists()
+            self.assigned = True
+
+        def active(self):
+            self.queries += 1
+            if state.failure == "active":
+                return 1
+            if state.failure == "late_active" and self.queries > 1:
+                return 1
+            return 0
+
+        def peak(self):
+            return 123
+
+        def close(self):
+            self.closed = True
+            if state.failure == "close":
+                raise RuntimeError("synthetic close failure")
+
+    class Process:
+        pid = 123456
+        returncode = None
+
+        def __init__(self, command, **kwargs):
+            self.folder = Path(command[command.index("--folder") + 1])
+            self.mode = command[command.index("--mode") + 1]
+            self.name = command[command.index("--job-name") + 1]
+            state.launches.append(self.mode)
+            assert command[1:3] == ["-I", "-B"]
+
+        def poll(self):
+            if self.returncode is None:
+                assert state.jobs[-1].assigned
+                with monkeypatch.context() as m:
+                    m.setattr(execution.sys, "prefix", str(venv))
+                    # Ensure worker-only environment changes do not leak to the test process.
+                    for key in ("MINERU_HOME", "MINERU_CONFIG", "MINERU_LLAMA_CPP_BACKEND",
+                                "MINERU_INTRA_OP_NUM_THREADS", "MINERU_INTER_OP_NUM_THREADS"):
+                        m.setenv(key, "test")
+                    try:
+                        execution._worker(self.folder, self.name, self.mode)
+                        self.returncode = 0
+                        if state.failure == "effective":
+                            (self.folder / "effective_config.json").write_text("{}")
+                        elif state.failure == "receipt":
+                            (self.folder / "capture/worker_result.json").write_text("{}")
+                    except Exception as exc:
+                        state.worker_error = str(exc)
+                        self.returncode = 1
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -1
+
+        def wait(self, timeout):
+            assert self.returncode is not None
+            return self.returncode
+
+    monkeypatch.setattr(host, "Job", Job)
+    monkeypatch.setattr(execution, "subprocess", SimpleNamespace(Popen=Process, STDOUT=-2))
+    return state
+
+
+def probe(s):
+    pin = execution.preflight_mineru(s.config, s.source, s.preflight,
+                                    digital_layer_declared_reliable=True, offline_confirmed=True)
+    assert s.launches == ["probe"] and s.imports == s.parses == []
+    assert s.jobs[-1].closed
+    return execution.MinerUInvocation(s.output, s.preflight, pin, True, True, True, True)
+
+
+def selected(s):
+    return DocumentExtractionConfiguration(ExtractionProviderId.MINERU, PROFILE, s.config)
+
+
+def test_configured_capture_uses_supervisor_and_common_preparation(simulated):
+    s = simulated
+    invocation = probe(s)
+    document = factory.prepare_configured_document(selected(s), s.source, invocation=invocation,
+                                                   scientific_problems=("synthetic finding",))
+    assert s.launches == ["probe", "capture"]
+    assert len(s.parses) == len(s.closes) == 1
+    assert all(j.closed for j in s.jobs)
+    assert document.evidence.source.data == s.source and document.evidence.profile == PROFILE
+    assert document.scientific_problems == ("synthetic finding",)
+    assert len(prepare_document_objectives(document)) == 2
+    assert document.evidence.assets[0].evidence.data == b"synthetic asset bytes"
+    aggregate = host.load(s.output / "r5_native_summary.json")
+    assert aggregate["status"] == "CASES_COMPLETE_PENDING_REVIEW"
+    assert aggregate["preflight_sha256"] == invocation.expected_preflight_sha256
+    assert host.load(s.output / "invocation.json")["execution_authorized"] is True
+    case = aggregate["cases"][0]
+    assert case["normal_zero_active_verified"] is True
+    assert case["job_membership"]["worker_pid"] != case["job_membership"]["launcher_pid"]
+
+
+@pytest.mark.parametrize("provider,profile", [
+    (ExtractionProviderId.PYMUPDF, PROFILE), (ExtractionProviderId.DOCLING, PROFILE),
+    (ExtractionProviderId.MINERU, "unaccredited"),
+])
+def test_configured_selection_rejects_unsupported(simulated, provider, profile):
+    s = simulated
+    invocation = execution.MinerUInvocation(s.output, s.preflight, "0" * 64, True, True, True, True)
+    config = replace(selected(s), provider_id=provider, profile=profile)
+    with pytest.raises(ValueError, match="unsupported extraction"):
+        factory.prepare_configured_document(config, s.source, invocation=invocation)
+    assert not s.launches and not s.output.exists()
+
+
+@pytest.mark.parametrize("flag", ["digital_layer_declared_reliable", "offline_confirmed",
+                                   "personal_use_license_confirmed", "execution_authorized"])
+def test_capture_requires_explicit_authority(simulated, flag):
+    s = simulated
+    invocation = replace(probe(s), **{flag: False})
+    with pytest.raises(RuntimeError, match="explicit digital eligibility"):
+        execution.extract_mineru(s.config, invocation, s.source)
+    assert s.launches == ["probe"] and not s.output.exists()
+
+
+@pytest.mark.parametrize("mutation", ["pin", "source", "gate", "log", "existing_output"])
+def test_capture_rejects_preflight_mismatch_or_reused_output(simulated, mutation):
+    s = simulated
+    invocation = probe(s)
+    source = s.source
+    if mutation == "pin":
+        invocation = replace(invocation, expected_preflight_sha256="0" * 64)
+    elif mutation == "source":
+        source, _ = fixture._fixture()
+        # Guaranteed different bytes; PDFium accepts trailing whitespace.
+        source = s.source + b"\n"
+    elif mutation == "gate":
+        (s.preflight / "document/job_assigned.json").write_text("{}")
+    elif mutation == "log":
+        (s.preflight / "document/worker.log").write_bytes(b"changed")
+    else:
+        s.output.mkdir()
+    with pytest.raises((RuntimeError, FileExistsError)):
+        execution.extract_mineru(s.config, invocation, source)
+    assert s.launches == ["probe"] and not s.parses
+
+
+@pytest.mark.parametrize("failure,parse_count", [
+    ("membership", 0), ("parse", 1), ("active", 1), ("late_active", 1),
+    ("close", 1), ("effective", 1), ("receipt", 1),
+])
+def test_failed_capture_never_reaches_preparation_or_retries(simulated, failure, parse_count):
+    s = simulated
+    invocation = probe(s)
+    s.failure = failure
+    with pytest.raises((RuntimeError, KeyError, EvidenceError)):
+        factory.prepare_configured_document(selected(s), s.source, invocation=invocation)
+    assert s.launches == ["probe", "capture"] and len(s.parses) == parse_count
+    assert len(s.closes) == parse_count and s.jobs[-1].closed
+    report = host.load(s.output / "r5_native_summary.json")
+    assert report["status"] == "STOPPED" and report["errors"]
+    if failure == "membership":
+        assert s.imports == []
+
+
+def test_preflight_refuses_rotated_pdf_before_launch(simulated):
+    s = simulated
+    source, _ = fixture._fixture(rotation=90)
+    with pytest.raises(EvidenceError, match="rotated"):
+        execution.preflight_mineru(s.config, source, s.preflight,
+                                  digital_layer_declared_reliable=True, offline_confirmed=True)
+    assert not s.launches and not s.preflight.exists()
+
+
+def test_gate_requires_exact_membership_not_launcher_pid(monkeypatch):
+    name = "Local\\R5-extraction-" + "b" * 32
+    gate = {"job_name": name, "launcher_pid": 100, "helper_sha256": "1" * 64, "mode": "probe"}
+    monkeypatch.setattr(host.os, "getpid", lambda: 200)
+    proof = host.gate_proof(gate, name, "1" * 64, "probe", lambda n: n == name)
+    host.verify_proof(proof, gate)
+    assert proof["worker_pid"] == 200
+    with pytest.raises(RuntimeError, match="not in assigned Job"):
+        host.gate_proof(gate, name, "1" * 64, "probe", lambda n: False)
+    with pytest.raises(RuntimeError, match="invalid exact Job proof"):
+        host.verify_proof(dict(proof, exact_job_member=False), gate)
