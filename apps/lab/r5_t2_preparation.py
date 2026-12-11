@@ -7,13 +7,15 @@ import re
 from typing import Any, Callable, cast
 
 from core.chunking.document_preparation import (
-    BlockAction, BlockDecision, PreparedDocument, prepare_document, prepare_observed_document,
+    BlockAction, BlockDecision, PreparedDocument, prepare_document,
 )
 
 from core.chunking.protected_unit import SelectedPiece, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
 from core.chunking.protected_unit import prepare_unit
 from infra.adapters.mineru_capture import admit_capture
+from infra.adapters.mineru_middle import PROFILE
+from apps.document_extraction import extract_and_prepare
 
 VOCABULARY_SHA256 = "72251835bda7de3857a904b9b86016aba8e5d7d009698ee82d31f3b6edab39a1"
 MODEL_SHA256 = "21c65d2f8402ee03cb90135b29d8b9eceba7d6ed4ef680c8fcede2def77b5184"
@@ -97,9 +99,14 @@ def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path
     if reference_json is None and expected_reference_sha256 is None:
         if expected_receipt_sha256 is None or expected_aggregate_sha256 is None:
             raise ValueError("observed preparation requires both capture pins")
-        evidence = admit_capture(case_dir, source, expected_receipt_sha256, aggregate_path,
-                                 expected_aggregate_sha256)
-        return prepare_observed_document(evidence, scientific_problems=scientific_problems)
+        # Explicit replay of already confirmed capture, not a live extractor.
+        return extract_and_prepare(
+            source,
+            lambda data: admit_capture(case_dir, data, expected_receipt_sha256, aggregate_path,
+                                       expected_aggregate_sha256),
+            expected_profile=PROFILE,
+            scientific_problems=scientific_problems,
+        )
     if (reference_json is None or expected_reference_sha256 is None
             or expected_receipt_sha256 is not None or expected_aggregate_sha256 is not None
             or scientific_problems):
