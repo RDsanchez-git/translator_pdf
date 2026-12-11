@@ -7,7 +7,7 @@ import re
 from typing import Any, Callable, cast
 
 from core.chunking.document_preparation import (
-    BlockAction, BlockDecision, PreparedDocument, prepare_document,
+    BlockAction, BlockDecision, PreparedDocument, prepare_document, prepare_observed_document,
 )
 
 from core.chunking.protected_unit import SelectedPiece, identity, require
@@ -88,8 +88,22 @@ def prepare_capture_objective(case_dir: Path, source: bytes, aggregate_path: Pat
 
 
 def prepare_capture_document(case_dir: Path, source: bytes, aggregate_path: Path,
-                             reference_json: bytes, expected_reference_sha256: str) -> PreparedDocument:
-    """One admitted capture and one complete caller-pinned development reference."""
+                             reference_json: bytes | None = None,
+                             expected_reference_sha256: str | None = None, *,
+                             expected_receipt_sha256: str | None = None,
+                             expected_aggregate_sha256: str | None = None,
+                             scientific_problems: tuple[str, ...] = ()) -> PreparedDocument:
+    """Prepare one admitted capture; references are only for historical replay."""
+    if reference_json is None and expected_reference_sha256 is None:
+        if expected_receipt_sha256 is None or expected_aggregate_sha256 is None:
+            raise ValueError("observed preparation requires both capture pins")
+        evidence = admit_capture(case_dir, source, expected_receipt_sha256, aggregate_path,
+                                 expected_aggregate_sha256)
+        return prepare_observed_document(evidence, scientific_problems=scientific_problems)
+    if (reference_json is None or expected_reference_sha256 is None
+            or expected_receipt_sha256 is not None or expected_aggregate_sha256 is not None
+            or scientific_problems):
+        raise ValueError("incomplete or mixed preparation inputs")
     ref = _read_object(reference_json, expected_reference_sha256)
     fields = {"contract", "source_sha256", "native_sha256", "receipt_sha256",
               "aggregate_sha256", "decisions", "problems", "reference"}
