@@ -7,7 +7,7 @@ import pytest
 
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
-from core.chunking.document_preparation import prepare_document
+from core.chunking.document_preparation import prepare_document, prepare_observed_document
 from core.chunking.protected_unit import ProtectedUnitError, SelectedPiece, prepare_unit, prepare_block_unit
 from infra.adapters.index_translate_unit import restore_objective
 from infra.adapters.mineru_middle import EvidenceError
@@ -631,3 +631,97 @@ def test_unsupported_subscript(captured, mutation):
                            native_sha256=document.evidence.native.sha256,
                            reference_sha256=document.reference_sha256, selection=selection,
                            require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
+
+
+def _prepare_observed(captured, **changes):
+    case, source, aggregate, ref = captured
+    pins = {"expected_receipt_sha256": ref["receipt_sha256"],
+            "expected_aggregate_sha256": ref["aggregate_sha256"]}
+    pins.update(changes)
+    return prep.prepare_capture_document(case, source, aggregate, **pins)
+
+
+def test_observed_capture_consumes_all_blocks_without_manual_reference(captured):
+    historical = prepare(captured)
+    # The manual decisions/reference are deliberately absent from the new call.
+    captured[3]["decisions"] = []
+    captured[3]["reference"] = {}
+    observed = _prepare_observed(captured, scientific_problems=("known source finding",))
+    assert observed.evidence == historical.evidence
+    assert observed == _prepare_observed(captured, scientific_problems=("known source finding",))
+    assert observed.reference_sha256 != historical.reference_sha256
+    assert observed.scientific_problems == ("known source finding",)
+    assert tuple(b.decision.action for b in observed.blocks) == (
+        "translate", "group", "translate", "preserve", "translate", "preserve")
+    assert tuple(b.decision.locator for b in observed.blocks) == tuple(b.locator for b in observed.evidence.blocks)
+    assert observed.evidence.assets == historical.evidence.assets
+    actual = prep.prepare_document_objectives(observed)
+    previous = prep.prepare_document_objectives(historical)
+    assert len(actual) == len(previous) == 3
+    assert tuple(o.user_message for o in actual) == tuple(o.user_message for o in previous)
+    assert all(a.digest != b.digest for a, b in zip(actual, previous, strict=True))
+    with pytest.raises(ProtectedUnitError, match="objective identity"):
+        restore_objective(actual[0], "Dados {v0} y {v1}, siga.", previous[0].digest)
+    restored = restore_objective(actual[0], "Dados {v0} y {v1}, siga.", actual[0].digest)
+    assert [s.text for s in restored.spans if s.kind == "math"] == ["x^2", "x^2"]
+    assert restored.scientific_admission == "NOT_EVALUATED"
+
+
+@pytest.mark.parametrize("field", ["expected_receipt_sha256", "expected_aggregate_sha256"])
+def test_observed_capture_requires_independent_pins(captured, field):
+    with pytest.raises(ValueError, match="requires both capture pins"):
+        _prepare_observed(captured, **{field: None})
+    with pytest.raises(EvidenceError, match="identity mismatch"):
+        _prepare_observed(captured, **{field: "0" * 64})
+
+
+@pytest.mark.parametrize("kind", ["reference", "reference_pin", "both"])
+def test_observed_capture_rejects_mixed_inputs(captured, kind):
+    raw = json.dumps(captured[3]).encode()
+    changes = {}
+    if kind in ("reference", "both"):
+        changes["reference_json"] = raw
+    if kind in ("reference_pin", "both"):
+        changes["expected_reference_sha256"] = prep.sha(raw)
+    with pytest.raises(ValueError, match="mixed preparation inputs"):
+        _prepare_observed(captured, **changes)
+
+
+def test_common_preparation_independent_of_producer(captured):
+    original = _prepare_observed(captured)
+    # Synthetic second producer, not a supported extractor/profile.
+    evidence = replace(original.evidence, profile="synthetic alternate producer")
+    other = prepare_observed_document(evidence)
+    assert tuple(b.decision for b in other.blocks) == tuple(b.decision for b in original.blocks)
+    assert other.reference_sha256 != original.reference_sha256
+    assert other.evidence is evidence
+    assert tuple(o.user_message for o in prep.prepare_document_objectives(other)) == tuple(
+        o.user_message for o in prep.prepare_document_objectives(original))
+
+
+def test_observed_continuation_is_not_automatically_adjudicated(captured):
+    evidence = _prepare_observed(captured).evidence
+    first, *rest = evidence.blocks
+    evidence = replace(evidence, blocks=(replace(first, reported_continuation=True), *rest))
+    document = prepare_observed_document(evidence)
+    assert document.blocks[0].decision.action == "unresolved"
+    assert document.blocks[0].unit is None and document.evidence is evidence
+    with pytest.raises(ProtectedUnitError, match="unresolved document"):
+        prep.prepare_document_objectives(document)
+
+
+@pytest.mark.parametrize("kind", ["style", "orphan", "missing_asset"])
+def test_observed_preparation_keeps_existing_guards(captured, kind):
+    evidence = _prepare_observed(captured).evidence
+    if kind == "style":
+        first, *rest = evidence.blocks
+        span = replace(first.spans[0], styles=("bold",))
+        evidence = replace(evidence, blocks=(replace(first, spans=(span, *first.spans[1:])), *rest))
+    elif kind == "orphan":
+        blocks = list(evidence.blocks)
+        blocks[2] = replace(blocks[2], parent="/missing")
+        evidence = replace(evidence, blocks=tuple(blocks))
+    else:
+        evidence = replace(evidence, assets=())
+    with pytest.raises(ValueError):
+        prepare_observed_document(evidence)

@@ -583,3 +583,46 @@ def test_heading_bookmark_is_inside_visible_heading(subject, level, command):
     tex = render_document(doc, restored, objectives)
     assert ("\\" + command + r"*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}") in tex
     assert tex.count(r"\pdfbookmark[") == 1
+
+
+def test_observed_preparation_to_composition(subject):
+    """Synthetic responses only; no historical effects, tokenizer or compilation."""
+    from apps.lab.r5_t2_preparation import prepare_document_objectives
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import restore_objective
+
+    previous, _, _ = subject
+    document = prepare_observed_document(
+        previous.evidence, scientific_problems=previous.scientific_problems)
+    objectives = prepare_document_objectives(document)
+    old_objectives = prepare_document_objectives(previous)
+    assert len(objectives) == len(old_objectives) == 2
+    assert document.reference_sha256 != previous.reference_sha256
+    assert tuple(o.user_message for o in objectives) == tuple(
+        o.user_message for o in old_objectives)
+    assert all(a.digest != b.digest and a.unit.digest != b.unit.digest
+               for a, b in zip(objectives, old_objectives, strict=True))
+    responses = ("Título sintético", "Leyenda sintética {v0}{v1} {v2}")
+    with pytest.raises(ValueError, match="objective identity"):
+        restore_objective(objectives[0], responses[0], old_objectives[0].digest)
+    restored = tuple(restore_objective(o, response, o.digest)
+                     for o, response in zip(objectives, responses, strict=True))
+    assert all(u.scientific_admission == "NOT_EVALUATED" for u in restored)
+    assert [(s.kind, s.text, s.locator, s.occurrence) for s in restored[1].spans
+            if s.kind != "text"] == [
+        ("math", FORMULA, "/m", 0), ("subscript", "0", "/s", 1),
+        ("link", URL, "/l", 2)]
+    digests = tuple(o.digest for o in objectives)
+    tex = render_document(document, restored, digests)
+    assert tex == render_document(document, restored, digests)
+    assert [line.removeprefix("% source ") for line in tex.splitlines()
+            if line.startswith("% source ")] == [b.locator for b in document.evidence.blocks]
+    assert "Título sintético" in tex and "Leyenda sintética" in tex
+    assert r"\(" + FORMULA + r"\)\textsubscript{0} \url{" + URL + "}" in tex
+    asset = "assets/" + document.evidence.assets[0].evidence.sha256 + ".jpg"
+    assert tex.count(asset) == 1
+    assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(
+        "Leyenda sintética") < tex.index(asset) < tex.index(r"\end{sourcegroup}")
+    assert "Folio de origen: 91" in tex
+    assert document.evidence is previous.evidence
+    assert document.scientific_problems == ("source finding",)
