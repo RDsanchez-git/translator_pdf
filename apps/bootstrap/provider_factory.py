@@ -1,11 +1,15 @@
-from core.extraction.provider import ExtractionProvider
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from apps.bootstrap.extraction_config import ExtractionProviderId, DocumentExtractionConfiguration
 from apps.document_extraction import extract_and_prepare
 from core.chunking.document_preparation import PreparedDocument
 from infra.adapters.mineru_execution import MinerUInvocation, extract_mineru
 from infra.adapters.mineru_middle import PROFILE
-from infra.extraction.providers.pymupdf_provider import PyMuPDFProvider
-from core.layout.classification import LayoutClassifier, HeuristicLayoutClassifier
+if TYPE_CHECKING:
+    from core.extraction.provider import ExtractionProvider
+    from core.layout.classification import LayoutClassifier
 
 
 class ExtractionProviderFactory:
@@ -24,6 +28,10 @@ class ExtractionProviderFactory:
         classifier: LayoutClassifier | None = None,
     ) -> ExtractionProvider:
         if provider_id == ExtractionProviderId.PYMUPDF:
+            # Import only the selected historical provider, not when wiring MinerU.
+            from infra.extraction.providers.pymupdf_provider import PyMuPDFProvider
+            from core.layout.classification import HeuristicLayoutClassifier
+
             if classifier is None:
                 classifier = HeuristicLayoutClassifier()
             return PyMuPDFProvider(classifier=classifier)

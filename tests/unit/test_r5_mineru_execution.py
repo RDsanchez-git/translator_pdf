@@ -311,3 +311,21 @@ def test_gate_requires_exact_membership_not_launcher_pid(monkeypatch):
         host.gate_proof(gate, name, "1" * 64, "probe", lambda n: False)
     with pytest.raises(RuntimeError, match="invalid exact Job proof"):
         host.verify_proof(dict(proof, exact_job_member=False), gate)
+
+def test_configured_factory_import_does_not_require_legacy_provider(monkeypatch):
+    """The pinned MinerU venv has no PyMuPDF; importing wiring must not need it."""
+    import builtins
+    import runpy
+
+    original = builtins.__import__
+    forbidden = ("fitz", "pymupdf", "infra.extraction.providers.pymupdf_provider",
+                 "core.extraction.provider", "core.layout.classification")
+
+    def guarded(name, *args, **kwargs):
+        if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden):
+            raise AssertionError("unselected legacy dependency imported: " + name)
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    namespace = runpy.run_path(str(Path(factory.__file__).resolve()))
+    assert callable(namespace["prepare_configured_document"])
