@@ -888,3 +888,69 @@ def test_measurement_stops_without_returning_partial_batch(document_measurements
     with pytest.raises((ValueError, RuntimeError)):
         prep.measure_document(document, vocab, tokenize, sink)
     assert len(calls) == 2 and len(saved) == 1
+
+
+@pytest.mark.parametrize("failure", [None, "props", "stops", "prompt", "tokens", "bool", "sink", "dispatch"])
+def test_live_verification_precedes_all_completion(reserved_document, monkeypatch, failure):
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    model = Path(effect._model())
+    template = "synthetic native template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    calls, saved, sent, stops = [], [], [], []
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+
+    def request(port, key, path, body):
+        assert port == 12345 and key == "synthetic"
+        calls.append(path)
+        index = min((len(calls) - 1) // 5, 2)
+        last = index == 2
+        if path == "/props":
+            return 200, {**props, "total_slots": 2} if last and failure == "props" else props
+        if path == "/apply-template":
+            assert body == {"messages": [{"role": "user", "content": objectives[index].user_message}]}
+            return 200, {"prompt": measurements[index][0].decode() + (" " if last and failure == "prompt" else "")}
+        if not body["add_special"]:
+            token = {"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]
+            return 200, {"tokens": [0 if last and failure == "stops" else token]}
+        assert body["content"].encode() == measurements[index][0]
+        ids = json.loads(measurements[index][1])["token_ids"]
+        if last and failure == "tokens":
+            ids[3] += 1
+        if last and failure == "bool":
+            ids[3] = True
+        return 200, {"tokens": ids}
+
+    def sink(i, raw, pin):
+        assert prep.sha(raw) == pin
+        assert json.loads(raw)["objective"] == objectives[i-1].digest
+        if i == 3 and failure == "sink":
+            raise RuntimeError("custody failure")
+        saved.append(raw)
+
+    def fake_send(port, key, body, target, check, stop):
+        assert len(saved) == 3 and len(calls) == 15
+        if failure == "dispatch":
+            stop()
+            raise RuntimeError("send failed")
+        target.write_bytes(streams[len(sent)])
+        sent.append(body)
+
+    monkeypatch.setattr(runtime, "request", request)
+    monkeypatch.setattr(effect, "send_once", fake_send)
+    args = (document, measurements, vocab, reservations, model, 12345, "synthetic",
+            lambda: None, lambda: stops.append(1), sink)
+    if failure is None:
+        assert session.dispatch_verified_document(*args) == tuple(prep.sha(s) for s in streams)
+        assert len(sent) == 3 and stops == []
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            session.dispatch_verified_document(*args)
+        assert stops == [1] and not sent
+        if failure != "dispatch":
+            assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)

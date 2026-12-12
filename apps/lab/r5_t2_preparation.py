@@ -12,15 +12,13 @@ from core.chunking.document_preparation import (
 
 from core.chunking.protected_unit import SelectedPiece, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
+from infra.adapters.index_translate_runtime import MODEL_SHA256, RUNTIME_MANIFEST_SHA256, TEMPLATE_SHA256
 from core.chunking.protected_unit import prepare_unit
 from infra.adapters.mineru_capture import admit_capture
 from infra.adapters.mineru_middle import PROFILE
 from apps.document_extraction import extract_and_prepare
 
 VOCABULARY_SHA256 = "72251835bda7de3857a904b9b86016aba8e5d7d009698ee82d31f3b6edab39a1"
-MODEL_SHA256 = "21c65d2f8402ee03cb90135b29d8b9eceba7d6ed4ef680c8fcede2def77b5184"
-RUNTIME_MANIFEST_SHA256 = "01333e624a61413b2f986d71ca27c6ef87a2ff728f98347aa28adfb0449e00c1"
-TEMPLATE_SHA256 = "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
 PREFIX = (248045, 846, 198)
 SUFFIX = (248046, 198, 248045, 74455, 198, 248068, 271, 248069, 271)
 DELIMITERS = frozenset((248044, 248045, 248046, 248068, 248069))
