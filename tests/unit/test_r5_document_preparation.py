@@ -954,3 +954,71 @@ def test_live_verification_precedes_all_completion(reserved_document, monkeypatc
         if failure != "dispatch":
             assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
     assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+
+
+@pytest.mark.parametrize("failure", [None, "pin", "binding", "props", "stop", "prompt",
+                                     "ids", "request", "order", "coverage", "duplicate_key"])
+def test_replay_live_observations_without_request(reserved_document, monkeypatch, failure):
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, reservations, _ = reserved_document
+    model = Path(effect._model())
+    template = "synthetic replay template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+    rows = []
+    for objective, (prompt, _, pin), (reservation, _) in zip(objectives, measurements, reservations, strict=True):
+        ids = json.loads(reservation.request.body)["prompt"]
+
+        def get(path, body):
+            if path == "/props":
+                return props
+            if path == "/apply-template":
+                return {"prompt": prompt.decode()}
+            if body["add_special"]:
+                return {"tokens": ids}
+            return {"tokens": [{"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]]}
+
+        observed = runtime.inspect_objective(model, objective.user_message, prompt, ids, get)
+        raw = session._observation_bytes(objective.digest, reservation.request, prompt, pin, observed)
+        rows.append((raw, prep.sha(raw)))
+
+    if failure == "pin":
+        rows[-1] = (rows[-1][0], "0" * 64)
+    elif failure == "order":
+        rows[0], rows[1] = rows[1], rows[0]
+    elif failure == "coverage":
+        rows.pop()
+    elif failure == "duplicate_key":
+        raw = rows[-1][0][:-1] + b', "objective": "duplicate"}'
+        rows[-1] = (raw, prep.sha(raw))
+    elif failure is not None:
+        record = json.loads(rows[-1][0])
+        if failure == "binding":
+            record["candidate"] = "0" * 64
+        elif failure == "props":
+            record["props"]["total_slots"] = 2
+        elif failure == "stop":
+            record["stops"][0]["response"]["tokens"] = [0]
+        elif failure == "prompt":
+            record["tokenize_request"]["content"] += " "
+        elif failure == "ids":
+            record["tokens"][3] += 1
+        elif failure == "request":
+            record["template_request"]["messages"][0]["role"] = "system"
+        raw = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode()
+        rows[-1] = (raw, prep.sha(raw))
+
+    monkeypatch.setattr(runtime, "request", lambda *a: pytest.fail("replay must not call server"))
+    monkeypatch.setattr(effect, "send_once", lambda *a: pytest.fail("replay must not send"))
+    args = (document, measurements, vocab, model, tuple(rows))
+    if failure is None:
+        assert session.verify_observations(*args) is None
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            session.verify_observations(*args)
+    assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
