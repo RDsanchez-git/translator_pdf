@@ -230,6 +230,46 @@ def prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_js
                             lambda: admitted_vocabulary(vocabulary_json))
 
 
+def _native_prompt(objective: PreparedObjective) -> bytes:
+    return ("<|im_start|>user\n" + objective.user_message
+            + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
+
+
+def measure_document(
+    document: PreparedDocument, vocabulary_json: bytes,
+    tokenize: Callable[[bytes], list[int]],
+    record_measurement: Callable[[int, bytes, bytes, str], None],
+) -> tuple[tuple[bytes, bytes, str], ...]:
+    """Measure each current objective once, preserving only admitted records.
+
+    The trusted caller supplies a supervised tokenizer and a custody sink.
+    Neither a measurement nor a complete batch grants inference authority.
+    An error stops the batch; already recorded measurements are diagnostic.
+    """
+    objectives = prepare_document_objectives(document)
+    require(len({objective.digest for objective in objectives}) == len(objectives),
+            "duplicate document objective")
+    vocabulary = admitted_vocabulary(vocabulary_json)
+    prompts = tuple(_native_prompt(obj) for obj in objectives)
+    require(all(0 < len(prompt) <= 8192 for prompt in prompts), "native prompt byte bound")
+    profile = profile_digest()
+    measurements = []
+    for ordinal, (objective, prompt) in enumerate(zip(objectives, prompts, strict=True), 1):
+        ids = tokenize(prompt)
+        if not isinstance(ids, list):
+            raise ValueError("invalid token IDs")
+        record = {"prompt_sha256": sha(prompt), "input_tokens": len(ids), "token_ids": ids,
+                  "reserve": RESERVE, "context": CONTEXT, "fits": len(ids) <= CONTEXT - RESERVE,
+                  "add_special": True, "parse_special": True, "objective_digest": objective.digest,
+                  "profile_digest": profile, "enable_thinking": False}
+        _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary)
+        raw = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        pin = sha(raw)
+        record_measurement(ordinal, prompt, raw, pin)
+        measurements.append((prompt, raw, pin))
+    return tuple(measurements)
+
+
 def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
                      expected_tokenization_sha256: str,
                      vocabulary: Callable[[], tuple[int, frozenset[int]]]) -> PreparedRequest:
@@ -240,8 +280,7 @@ def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_j
             and record["objective_digest"] == objective.digest
             and record["profile_digest"] == profile_digest()
             and record["enable_thinking"] is False, "tokenization binding mismatch")
-    expected_prompt = ("<|im_start|>user\n" + objective.user_message
-                       + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
+    expected_prompt = _native_prompt(objective)
     require(prompt == expected_prompt, "native prompt/ objective mismatch")
     ids = _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary())
     # Same body as the accredited R3/R5 T2 path, serialized once for later custody.

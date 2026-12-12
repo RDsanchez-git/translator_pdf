@@ -819,3 +819,72 @@ def test_application_producer_failure_is_not_retried():
     with pytest.raises(RuntimeError, match="provider failed"):
         extract_and_prepare(b"source", failed, expected_profile="synthetic")
     assert calls == [b"source"]
+
+
+def test_measure_observed_document_then_admit_requests(captured, document_measurements):
+    historical, _, _, vocab = document_measurements
+    observed = _prepare_observed(captured)
+    calls, saved = [], []
+
+    def tokenize(prompt):
+        calls.append(prompt)
+        return [*prep.PREFIX, 123, *prep.SUFFIX]
+
+    measured = prep.measure_document(observed, vocab, tokenize, lambda *row: saved.append(row))
+    assert len(measured) == len(calls) == len(saved) == 3
+    assert saved == [(i, *m) for i, m in enumerate(measured, 1)]
+    assert tuple(calls) == tuple(m[0] for m in measured)
+    requests = prep.prepare_document_requests(observed, measured, vocab)
+    objectives = prep.prepare_document_objectives(observed)
+    assert requests == tuple(prep.prepare_request(o, *m, vocab)
+                             for o, m in zip(objectives, measured, strict=True))
+    old = prep.measure_document(historical, vocab, tokenize, lambda *row: None)
+    assert tuple(m[0] for m in old) == tuple(m[0] for m in measured)
+    assert all(a[2] != b[2] for a, b in zip(old, measured, strict=True))
+    with pytest.raises(ProtectedUnitError, match="tokenization binding"):
+        prep.prepare_document_requests(observed, old, vocab)
+
+
+@pytest.mark.parametrize("kind", ["unresolved", "duplicate", "vocabulary"])
+def test_measurement_admits_document_before_tokenizer(document_measurements, kind):
+    document, _, _, vocab = document_measurements
+    if kind == "unresolved":
+        document = replace(document, problems=("unresolved",))
+    elif kind == "duplicate":
+        document = replace(document, blocks=(*document.blocks, document.blocks[0]))
+    else:
+        vocab += b" "
+
+    def unexpected(*args):
+        pytest.fail("measurement must not begin")
+
+    with pytest.raises(ProtectedUnitError):
+        prep.measure_document(document, vocab, unexpected, unexpected)
+
+
+@pytest.mark.parametrize("kind", ["reserved", "overflow", "invalid_type", "native", "sink"])
+def test_measurement_stops_without_returning_partial_batch(document_measurements, kind):
+    document, _, _, vocab = document_measurements
+    calls, saved = [], []
+
+    def tokenize(prompt):
+        calls.append(prompt)
+        if len(calls) == 2:
+            if kind == "native":
+                raise RuntimeError("native failure")
+            if kind == "reserved":
+                return [*prep.PREFIX, 248319, *prep.SUFFIX]
+            if kind == "overflow":
+                return [*prep.PREFIX, *([123] * 2048), *prep.SUFFIX]
+            if kind == "invalid_type":
+                return (1, 2)
+        return [*prep.PREFIX, 123, *prep.SUFFIX]
+
+    def sink(*row):
+        if kind == "sink" and row[0] == 2:
+            raise RuntimeError("custody failure")
+        saved.append(row)
+
+    with pytest.raises((ValueError, RuntimeError)):
+        prep.measure_document(document, vocab, tokenize, sink)
+    assert len(calls) == 2 and len(saved) == 1
