@@ -725,3 +725,97 @@ def test_observed_preparation_keeps_existing_guards(captured, kind):
         evidence = replace(evidence, assets=())
     with pytest.raises(ValueError):
         prepare_observed_document(evidence)
+
+def test_application_consumes_another_producers_opaque_locators(captured):
+    from apps.document_extraction import extract_and_prepare
+    from core.extraction.document_evidence import EvidenceBlob
+
+    original = _prepare_observed(captured)
+    evidence = original.evidence
+    locators = {block.locator: f"block:{i}" for i, block in enumerate(evidence.blocks)}
+    blocks = tuple(replace(
+        block, locator=locators[block.locator],
+        parent=locators[block.parent] if block.parent is not None else None,
+        spans=tuple(replace(span, locator=f"{locators[block.locator]}:span:{i}")
+                    for i, span in enumerate(block.spans)),
+    ) for block in evidence.blocks)
+    native = b"synthetic alternate native serialization"
+    alternate = replace(evidence, profile="synthetic-alternate",
+                        native=EvidenceBlob(prep.sha(native), native),
+                        blocks=blocks)
+    calls = []
+
+    def producer(data):
+        calls.append(data)
+        return alternate
+
+    result = extract_and_prepare(captured[1], producer, expected_profile="synthetic-alternate",
+                                 scientific_problems=("known source finding",))
+    assert calls == [captured[1]]
+    assert result.evidence is alternate
+    assert result.reference_sha256 != original.reference_sha256
+    assert result.scientific_problems == ("known source finding",)
+    assert result.evidence.assets == original.evidence.assets
+    assert result.evidence.blocks[2].parent == result.evidence.blocks[1].locator
+    assert tuple(b.decision.action for b in result.blocks) == tuple(
+        b.decision.action for b in original.blocks)
+    assert tuple(o.user_message for o in prep.prepare_document_objectives(result)) == tuple(
+        o.user_message for o in prep.prepare_document_objectives(original))
+
+
+@pytest.mark.parametrize("kind,reason", [
+    ("profile", "profile mismatch"), ("source", "source identity"),
+    ("source_digest", "source identity"), ("native", "evidence digest"),
+    ("receipt", "evidence digest"), ("materialized", "evidence digest"),
+    ("asset", "evidence digest"),
+])
+def test_application_rejects_unbound_or_corrupted_evidence(captured, kind, reason):
+    from apps.document_extraction import extract_and_prepare
+
+    evidence = _prepare_observed(captured).evidence
+    if kind == "profile":
+        evidence = replace(evidence, profile="wrong-profile")
+    elif kind == "source":
+        evidence = replace(evidence, source=replace(evidence.source, data=b"other PDF"))
+    elif kind == "source_digest":
+        evidence = replace(evidence, source=replace(evidence.source, sha256="0" * 64))
+    elif kind == "asset":
+        asset = evidence.assets[0]
+        evidence = replace(evidence, assets=(replace(
+            asset, evidence=replace(asset.evidence, data=b"corrupt asset")), *evidence.assets[1:]))
+    else:
+        evidence = replace(evidence, **{kind: replace(getattr(evidence, kind), sha256="0" * 64)})
+    calls = []
+
+    def producer(data):
+        calls.append(data)
+        return evidence
+
+    with pytest.raises(ValueError, match=reason):
+        extract_and_prepare(captured[1], producer, expected_profile="mineru-basic-medium-txt")
+    assert calls == [captured[1]]
+
+
+@pytest.mark.parametrize("source,profile", [(b"", "synthetic"), (b"PDF", ""), (b"PDF", " ")])
+def test_application_rejects_missing_explicit_selection_before_effect(source, profile):
+    from apps.document_extraction import extract_and_prepare
+
+    def unexpected(_source):
+        pytest.fail("producer must not be called")
+
+    with pytest.raises(ValueError, match="explicit source and extraction profile"):
+        extract_and_prepare(source, unexpected, expected_profile=profile)
+
+
+def test_application_producer_failure_is_not_retried():
+    from apps.document_extraction import extract_and_prepare
+
+    calls = []
+
+    def failed(data):
+        calls.append(data)
+        raise RuntimeError("provider failed")
+
+    with pytest.raises(RuntimeError, match="provider failed"):
+        extract_and_prepare(b"source", failed, expected_profile="synthetic")
+    assert calls == [b"source"]

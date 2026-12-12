@@ -11,6 +11,8 @@ decisiones de infraestructura que el dominio jamás debe ver.
 from enum import Enum
 from dataclasses import dataclass
 
+from infra.adapters.mineru_execution import MinerUConfiguration
+
 
 class ExtractionProviderId(str, Enum):
     """
@@ -20,6 +22,7 @@ class ExtractionProviderId(str, Enum):
     Este enum vive en el Composition Root porque el dominio
     no debe conocer implementaciones concretas.
     """
+    MINERU = "mineru"
     PYMUPDF = "pymupdf"
     DOCLING = "docling"
     TESSERACT = "tesseract"
@@ -34,3 +37,10 @@ class ExtractionConfiguration:
     en el Composition Root. No es un concepto de dominio.
     """
     provider_id: ExtractionProviderId
+
+@dataclass(frozen=True)
+class DocumentExtractionConfiguration:
+    """Provider/profile selection for the common evidence route, not legacy AST."""
+    provider_id: ExtractionProviderId
+    profile: str
+    resources: MinerUConfiguration
