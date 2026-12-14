@@ -819,3 +819,844 @@ def test_application_producer_failure_is_not_retried():
     with pytest.raises(RuntimeError, match="provider failed"):
         extract_and_prepare(b"source", failed, expected_profile="synthetic")
     assert calls == [b"source"]
+
+
+def test_measure_observed_document_then_admit_requests(captured, document_measurements):
+    historical, _, _, vocab = document_measurements
+    observed = _prepare_observed(captured)
+    calls, saved = [], []
+
+    def tokenize(prompt):
+        calls.append(prompt)
+        return [*prep.PREFIX, 123, *prep.SUFFIX]
+
+    measured = prep.measure_document(observed, vocab, tokenize, lambda *row: saved.append(row))
+    assert len(measured) == len(calls) == len(saved) == 3
+    assert saved == [(i, *m) for i, m in enumerate(measured, 1)]
+    assert tuple(calls) == tuple(m[0] for m in measured)
+    requests = prep.prepare_document_requests(observed, measured, vocab)
+    objectives = prep.prepare_document_objectives(observed)
+    assert requests == tuple(prep.prepare_request(o, *m, vocab)
+                             for o, m in zip(objectives, measured, strict=True))
+    old = prep.measure_document(historical, vocab, tokenize, lambda *row: None)
+    assert tuple(m[0] for m in old) == tuple(m[0] for m in measured)
+    assert all(a[2] != b[2] for a, b in zip(old, measured, strict=True))
+    with pytest.raises(ProtectedUnitError, match="tokenization binding"):
+        prep.prepare_document_requests(observed, old, vocab)
+
+
+@pytest.mark.parametrize("kind", ["unresolved", "duplicate", "vocabulary"])
+def test_measurement_admits_document_before_tokenizer(document_measurements, kind):
+    document, _, _, vocab = document_measurements
+    if kind == "unresolved":
+        document = replace(document, problems=("unresolved",))
+    elif kind == "duplicate":
+        document = replace(document, blocks=(*document.blocks, document.blocks[0]))
+    else:
+        vocab += b" "
+
+    def unexpected(*args):
+        pytest.fail("measurement must not begin")
+
+    with pytest.raises(ProtectedUnitError):
+        prep.measure_document(document, vocab, unexpected, unexpected)
+
+
+@pytest.mark.parametrize("kind", ["reserved", "overflow", "invalid_type", "native", "sink"])
+def test_measurement_stops_without_returning_partial_batch(document_measurements, kind):
+    document, _, _, vocab = document_measurements
+    calls, saved = [], []
+
+    def tokenize(prompt):
+        calls.append(prompt)
+        if len(calls) == 2:
+            if kind == "native":
+                raise RuntimeError("native failure")
+            if kind == "reserved":
+                return [*prep.PREFIX, 248319, *prep.SUFFIX]
+            if kind == "overflow":
+                return [*prep.PREFIX, *([123] * 2048), *prep.SUFFIX]
+            if kind == "invalid_type":
+                return (1, 2)
+        return [*prep.PREFIX, 123, *prep.SUFFIX]
+
+    def sink(*row):
+        if kind == "sink" and row[0] == 2:
+            raise RuntimeError("custody failure")
+        saved.append(row)
+
+    with pytest.raises((ValueError, RuntimeError)):
+        prep.measure_document(document, vocab, tokenize, sink)
+    assert len(calls) == 2 and len(saved) == 1
+
+
+@pytest.mark.parametrize("failure", [None, "props", "stops", "prompt", "tokens", "bool", "sink", "dispatch"])
+def test_live_verification_precedes_all_completion(reserved_document, monkeypatch, failure):
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, reservations, streams = reserved_document
+    model = Path(effect._model())
+    template = "synthetic native template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    calls, saved, sent, stops = [], [], [], []
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+
+    def request(port, key, path, body):
+        assert port == 12345 and key == "synthetic"
+        calls.append(path)
+        index = min((len(calls) - 1) // 5, 2)
+        last = index == 2
+        if path == "/props":
+            return 200, {**props, "total_slots": 2} if last and failure == "props" else props
+        if path == "/apply-template":
+            assert body == {"messages": [{"role": "user", "content": objectives[index].user_message}]}
+            return 200, {"prompt": measurements[index][0].decode() + (" " if last and failure == "prompt" else "")}
+        if not body["add_special"]:
+            token = {"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]
+            return 200, {"tokens": [0 if last and failure == "stops" else token]}
+        assert body["content"].encode() == measurements[index][0]
+        ids = json.loads(measurements[index][1])["token_ids"]
+        if last and failure == "tokens":
+            ids[3] += 1
+        if last and failure == "bool":
+            ids[3] = True
+        return 200, {"tokens": ids}
+
+    def sink(i, raw, pin):
+        assert prep.sha(raw) == pin
+        assert json.loads(raw)["objective"] == objectives[i-1].digest
+        if i == 3 and failure == "sink":
+            raise RuntimeError("custody failure")
+        saved.append(raw)
+
+    def fake_send(port, key, body, target, check, stop):
+        assert len(saved) == 3 and len(calls) == 15
+        if failure == "dispatch":
+            stop()
+            raise RuntimeError("send failed")
+        target.write_bytes(streams[len(sent)])
+        sent.append(body)
+
+    monkeypatch.setattr(runtime, "request", request)
+    monkeypatch.setattr(effect, "send_once", fake_send)
+    args = (document, measurements, vocab, reservations, model, 12345, "synthetic",
+            lambda: None, lambda: stops.append(1), sink)
+    if failure is None:
+        assert session.dispatch_verified_document(*args) == tuple(prep.sha(s) for s in streams)
+        assert len(sent) == 3 and stops == []
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            session.dispatch_verified_document(*args)
+        assert stops == [1] and not sent
+        if failure != "dispatch":
+            assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+
+
+@pytest.mark.parametrize("failure", [None, "pin", "binding", "props", "stop", "prompt",
+                                     "ids", "request", "order", "coverage", "duplicate_key"])
+def test_replay_live_observations_without_request(reserved_document, monkeypatch, failure):
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, reservations, _ = reserved_document
+    model = Path(effect._model())
+    template = "synthetic replay template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+    rows = []
+    for objective, (prompt, _, pin), (reservation, _) in zip(objectives, measurements, reservations, strict=True):
+        ids = json.loads(reservation.request.body)["prompt"]
+
+        def get(path, body):
+            if path == "/props":
+                return props
+            if path == "/apply-template":
+                return {"prompt": prompt.decode()}
+            if body["add_special"]:
+                return {"tokens": ids}
+            return {"tokens": [{"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]]}
+
+        observed = runtime.inspect_objective(model, objective.user_message, prompt, ids, get)
+        raw = session._observation_bytes(objective.digest, reservation.request, prompt, pin, observed)
+        rows.append((raw, prep.sha(raw)))
+
+    if failure == "pin":
+        rows[-1] = (rows[-1][0], "0" * 64)
+    elif failure == "order":
+        rows[0], rows[1] = rows[1], rows[0]
+    elif failure == "coverage":
+        rows.pop()
+    elif failure == "duplicate_key":
+        raw = rows[-1][0][:-1] + b', "objective": "duplicate"}'
+        rows[-1] = (raw, prep.sha(raw))
+    elif failure is not None:
+        record = json.loads(rows[-1][0])
+        if failure == "binding":
+            record["candidate"] = "0" * 64
+        elif failure == "props":
+            record["props"]["total_slots"] = 2
+        elif failure == "stop":
+            record["stops"][0]["response"]["tokens"] = [0]
+        elif failure == "prompt":
+            record["tokenize_request"]["content"] += " "
+        elif failure == "ids":
+            record["tokens"][3] += 1
+        elif failure == "request":
+            record["template_request"]["messages"][0]["role"] = "system"
+        raw = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode()
+        rows[-1] = (raw, prep.sha(raw))
+
+    monkeypatch.setattr(runtime, "request", lambda *a: pytest.fail("replay must not call server"))
+    monkeypatch.setattr(effect, "send_once", lambda *a: pytest.fail("replay must not send"))
+    args = (document, measurements, vocab, model, tuple(rows))
+    if failure is None:
+        assert session.verify_observations(*args) is None
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            session.verify_observations(*args)
+    assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
+    assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+
+
+@pytest.fixture
+def configured_translation(document_measurements, tmp_path, monkeypatch):
+    from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
+    from infra.adapters.index_translate_runtime import IndexTranslateResources
+    document, objectives, measurements, vocab = document_measurements
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measurements, vocab)
+    mandates = tuple((raw, prep.sha(raw)) for raw in
+                     (json.dumps(effect.mandate_fields(r)).encode() for r in requests))
+    resources = IndexTranslateResources(tmp_path, Path(effect._model()), tmp_path / "manifest.json")
+    config = DocumentTranslationConfiguration(TranslationProviderId.INDEX_TRANSLATE,
+                                              prep.profile_digest(), resources)
+    return document, objectives, measurements, vocab, requests, mandates, config
+
+
+@pytest.mark.parametrize("failure", [None, "coverage", "order", "identity", "duplicate", "incomplete"])
+def test_common_translation_boundary(configured_translation, failure):
+    from apps.document_translation import translate_document
+    document, objectives, _, _, _, _, _ = configured_translation
+    restored = tuple(restore_objective(o, text, o.digest) for o, text in
+                     zip(objectives, ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión"), strict=True))
+    calls = []
+    if failure == "coverage":
+        restored = restored[:-1]
+    elif failure == "order":
+        restored = restored[::-1]
+    elif failure == "identity":
+        restored = (*restored[:-1], replace(restored[-1], objective_digest="invalid"))
+    elif failure == "duplicate":
+        restored = (*restored[:-1], replace(restored[-1], objective_digest=restored[0].objective_digest))
+    elif failure == "incomplete":
+        document = replace(document, problems=("unresolved",))
+
+    def producer(prepared):
+        assert prepared is document
+        calls.append(1)
+        return restored
+
+    if failure is None:
+        assert translate_document(document, producer) == restored
+    else:
+        with pytest.raises(ProtectedUnitError):
+            translate_document(document, producer)
+    assert calls == ([] if failure == "incomplete" else [1])
+
+
+@pytest.mark.parametrize("failure", ["provider", "profile", "mandate", "existing", "coverage", "model"])
+def test_configured_translation_rejects_before_supervision(configured_translation, failure):
+    from apps.bootstrap.translation_factory import translate_configured_document
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    if failure == "provider":
+        config = replace(config, provider_id="unknown")
+    elif failure == "profile":
+        config = replace(config, profile="0" * 64)
+    elif failure == "mandate":
+        mandates = (*mandates[:-1], (mandates[-1][0], "0" * 64))
+    elif failure == "existing":
+        effect.reserve(requests[-1], *mandates[-1])
+    elif failure == "coverage":
+        mandates = mandates[:-1]
+    elif failure == "model":
+        config = replace(config, resources=replace(config.resources, model=config.resources.binroot / "other.gguf"))
+    with pytest.raises(ValueError):
+        translate_configured_document(config, document, measurements, vocab, mandates,
+                                      lambda *a: pytest.fail("must not supervise"))
+    assert all(not effect._location(r).exists() for r in requests[:-1])
+    assert effect._location(requests[-1]).exists() is (failure == "existing")
+
+
+@pytest.mark.parametrize("failure", [None, "closure", "observation", "supervisor"])
+def test_configured_translation_uses_existing_confirmation(configured_translation, monkeypatch, failure):
+    from apps.bootstrap.translation_factory import translate_configured_document
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, requests, mandates, config = configured_translation
+    template = "synthetic configured template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(config.resources.model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+    calls, sends = [], []
+    streams = tuple(effect_fixture.stream((r, mandate, pin, prompt, o), text)
+                    for r, (mandate, pin), (prompt, _, _), o, text in
+                    zip(requests, mandates, measurements, objectives,
+                        ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión"), strict=True))
+
+    def send(port, key, body, target, check, stop):
+        target.write_bytes(streams[len(sends)])
+        sends.append(body)
+
+    def supervise(resources, prepared, measured, inventory, reservations):
+        assert (resources, prepared, measured, inventory) == (config.resources, document, measurements, vocab)
+        calls.append(1)
+        assert all(r.directory.is_dir() for r, _ in reservations)
+        if failure == "supervisor":
+            raise RuntimeError("synthetic supervisor failure")
+        rows = []
+        for objective, request, (prompt, _, pin) in zip(objectives, requests, measurements, strict=True):
+            ids = json.loads(request.body)["prompt"]
+
+            def get(path, body):
+                if path == "/props":
+                    return props
+                if path == "/apply-template":
+                    return {"prompt": prompt.decode()}
+                if body["add_special"]:
+                    return {"tokens": ids}
+                return {"tokens": [{"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]]}
+
+            observation = runtime.inspect_objective(resources.model, objective.user_message, prompt, ids, get)
+            raw = session._observation_bytes(objective.digest, request, prompt, pin, observation)
+            rows.append((raw, prep.sha(raw)))
+        observed = effect.dispatch_document(document, measurements, vocab, reservations,
+                                           12345, "synthetic", lambda: None, lambda: None)
+        closure = _synthetic_closure()
+        if failure == "closure":
+            closure["active_processes_before_close"] = 1
+        elif failure == "observation":
+            rows[-1] = (rows[-1][0], "0" * 64)
+        return tuple(rows), observed, closure
+
+    monkeypatch.setattr(effect, "send_once", send)
+    args = (config, document, measurements, vocab, mandates, supervise)
+    if failure is None:
+        restored = translate_configured_document(*args)
+        assert all((effect._location(r) / "receipt.json").is_file() for r in requests)
+        assert effect.recover_document(document, measurements, vocab, mandates) == restored
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            translate_configured_document(*args)
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+    with pytest.raises(ProtectedUnitError, match="already reserved"):
+        translate_configured_document(*args)
+    assert calls == [1]
+    assert len(sends) == (0 if failure == "supervisor" else 3)
+
+
+def test_observed_snapshot_roundtrip(captured):
+    from apps.lab import r5_t2_snapshot as snapshot
+    document = _prepare_observed(captured, scientific_problems=("known source finding",))
+    raw, pin = snapshot.encode_document(document)
+    restored = snapshot.decode_document(raw, pin)
+    assert restored == document
+    assert prep.prepare_document_objectives(restored) == prep.prepare_document_objectives(document)
+    assert snapshot.encode_document(restored) == (raw, pin)
+
+
+def test_snapshot_rejects_historical_reference(captured):
+    from apps.lab import r5_t2_snapshot as snapshot
+    with pytest.raises(ProtectedUnitError, match="observed preparation"):
+        snapshot.encode_document(prepare(captured))
+
+
+@pytest.mark.parametrize("failure", ["pin", "plan", "blob", "schema", "metadata", "duplicate", "size"])
+def test_snapshot_rejects_changed_transfer(captured, monkeypatch, failure):
+    from apps.lab import r5_t2_snapshot as snapshot
+    raw, pin = snapshot.encode_document(_prepare_observed(captured))
+    if failure == "pin":
+        pin = "0" * 64
+    elif failure == "size":
+        monkeypatch.setattr(snapshot, "MAX_SNAPSHOT_BYTES", len(raw) - 1)
+    elif failure == "duplicate":
+        raw = raw[:-1] + b', "plan": "duplicate"}'
+        pin = prep.sha(raw)
+    else:
+        row = json.loads(raw)
+        if failure == "plan":
+            row["plan"] = "0" * 64
+        elif failure == "blob":
+            row["evidence"]["source"]["sha256"] = "0" * 64
+        elif failure == "schema":
+            row["evidence"]["blocks"][0]["unexpected"] = 1
+        elif failure == "metadata":
+            row["evidence"]["pages"][0]["number"] = True
+        raw = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        pin = prep.sha(raw)
+    with pytest.raises(ValueError):
+        snapshot.decode_document(raw, pin)
+
+
+@pytest.mark.parametrize("failure", [None, "mandate", "return", "descendants", "proof", "result", "close",
+                                     "closed_pin", "closed_log", "closed_gate", "closed_row"])
+def test_native_measurement_parent_requires_normal_closure(
+        captured, document_measurements, tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from apps.lab import r5_t2_snapshot as snapshot
+    from infra.adapters import index_translate_runtime as runtime
+    from types import SimpleNamespace
+
+    document = _prepare_observed(captured)
+    vocabulary = document_measurements[-1]
+    root = tmp_path / "resources"
+    root.mkdir()
+    binroot = root / "bin"
+    binroot.mkdir()
+    model, manifest = root / "model.gguf", root / "manifest.json"
+    model.touch()
+    manifest.touch()
+    resources = runtime.IndexTranslateResources(binroot, model, manifest)
+    folder = tmp_path / "measurement"
+    # CI's Linux venv interpreter is a symlink. Represent the admitted native
+    # executable with a regular file; keep the real no-reparse guard enabled.
+    interpreter = root / "python.exe"
+    interpreter.touch()
+    monkeypatch.setattr(sup.sys, "executable", str(interpreter))
+    monkeypatch.setattr(sup.host, "require_host", lambda: None)
+    monkeypatch.setattr(sup.host, "offline", lambda report: None)
+    monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(free=50 * sup.host.GIB))
+    monkeypatch.setattr(sup, "_pins", lambda: {"apps/lab/r5_t2_supervision.py": "a" * 64})
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    request = sup.measurement_request(document, vocabulary, resources)
+    request_pin = prep.sha(sup._canonical(request))
+    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v1",
+                              "request": request_pin, "offline_confirmed": True,
+                              "personal_use_license_confirmed": True,
+                              "vocabulary_only_authorized": True, "generation_authorized": False})
+    mandate_pin = prep.sha(mandate)
+    calls = []
+    name = "Local\\R5-extraction-" + "a" * 32
+
+    class Process:
+        pid = 100
+        returncode = None
+
+        def poll(self):
+            if self.returncode is None:
+                gate = sup.host.load(folder / "job_assigned.json")
+                proof = {**gate, "worker_pid": 101, "parent_pid": 100, "exact_job_member": True}
+                if failure == "proof":
+                    proof["exact_job_member"] = False
+                sup.host.dump(folder / "job_membership.json", proof)
+                sup.host.dump(folder / "vocabulary_started.json", {"vocab_only": True})
+                rows = []
+
+                def record(i, prompt, data, pin):
+                    effect._write(folder / f"{i:06d}.prompt", prompt)
+                    effect._write(folder / f"{i:06d}.json", data)
+                    rows.append({"prompt": prep.sha(prompt), "record": pin})
+
+                prep.measure_document(document, vocabulary,
+                                      lambda prompt: [*prep.PREFIX, 123, *prep.SUFFIX], record)
+                if failure == "result":
+                    rows[-1]["record"] = "0" * 64
+                sup.host.dump(folder / "worker_result.json", {"request": request_pin,
+                              "mandate": mandate_pin, "vocab_only": True,
+                              "vocabulary_released": True, "rows": rows, "guard": {}})
+                self.returncode = 1 if failure == "return" else 0
+            return self.returncode
+
+        def wait(self, timeout):
+            return self.returncode
+
+        def kill(self):
+            pytest.fail("completed synthetic worker must not be killed")
+
+    class Job:
+        def __init__(self):
+            self.name = name
+            calls.append("job")
+
+        def assign(self, proc):
+            calls.append("assign")
+            assert not (folder / "job_assigned.json").exists()
+
+        def active(self):
+            return 1 if failure == "descendants" else 0
+
+        def peak(self):
+            return 100
+
+        def close(self):
+            calls.append("close")
+            if failure == "close":
+                raise RuntimeError("synthetic close failure")
+
+    def launch(command, **kwargs):
+        assert command[0] == request["python"] == str(interpreter)
+        assert command[1:4] == ["-I", "-S", "-B"]
+        assert not (folder / "job_assigned.json").exists()
+        calls.append("launch")
+        return Process()
+
+    monkeypatch.setattr(sup.host, "Job", Job)
+    monkeypatch.setattr(sup.subprocess, "Popen", launch)
+    if failure is None or failure.startswith("closed_"):
+        measured = sup.measure_supervised(document, vocabulary, resources, folder, mandate, mandate_pin)
+        assert len(prep.prepare_document_requests(document, measured, vocabulary)) == 3
+        assert sup.host.load(folder / "supervision.json")["status"] == "MEASUREMENT_COMPLETE_NO_GENERATION"
+        assert snapshot.decode_document((folder / "document.json").read_bytes(),
+                                        request["snapshot_sha256"]) == document
+        pin = sup.host.sha(folder / "supervision.json")
+        assert sup.admit_measurement(folder, pin, document, vocabulary, resources) == measured
+        if failure is not None:
+            if failure == "closed_pin":
+                pin = "0" * 64
+            else:
+                name = {"closed_log": "worker.log", "closed_gate": "job_assigned.json",
+                        "closed_row": "000003.json"}[failure]
+                with (folder / name).open("ab") as stream:
+                    stream.write(b" ")
+            with pytest.raises((RuntimeError, ValueError)):
+                sup.admit_measurement(folder, pin, document, vocabulary, resources)
+    else:
+        with pytest.raises(RuntimeError):
+            sup.measure_supervised(document, vocabulary, resources, folder, mandate,
+                                   "0" * 64 if failure == "mandate" else mandate_pin)
+        if failure == "mandate":
+            assert not folder.exists() and not calls
+        else:
+            assert sup.host.load(folder / "supervision.json")["status"] == "STOPPED"
+    if failure != "mandate":
+        assert calls == ["job", "launch", "assign", "close"]
+
+
+@pytest.mark.parametrize("failure", ["ram", "commit", "disk", "deadline", "workspace"])
+def test_measurement_guard_rejects_before_effect(tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from types import SimpleNamespace
+    monkeypatch.setattr(sup.host, "memory", lambda: (
+        1 if failure == "ram" else 32 * sup.host.GIB,
+        1 if failure == "commit" else 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=1 if failure == "disk" else 50 * sup.host.GIB))
+    monkeypatch.setattr(sup.time, "monotonic", lambda: sup.LIMIT if failure == "deadline" else 1)
+    if failure == "workspace":
+        monkeypatch.setattr(sup, "OUTPUT_BYTES", 1)
+        (tmp_path / "oversize").write_bytes(b"too much")
+    with pytest.raises(RuntimeError, match="measurement"):
+        sup._guard(tmp_path, {"snapshot_bytes": 0, "vocabulary_bytes": 0}, {}, 0)
+
+
+
+@pytest.mark.parametrize("failure", ["ram", "commit", "disk", "deadline", "workspace", "authority"])
+def test_generation_aggregate_guard(tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from types import SimpleNamespace
+    folder, measurement, authority = (tmp_path / x for x in ("generation", "measurement", "effect"))
+    for p in (folder, measurement, authority):
+        p.mkdir()
+        (p / "record").write_bytes(b"x" * 10)
+    monkeypatch.setattr(sup.host, "memory", lambda: (
+        1 if failure == "ram" else 32 * sup.host.GIB,
+        1 if failure == "commit" else 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=1 if failure == "disk" else 50 * sup.host.GIB))
+    monkeypatch.setattr(sup.time, "monotonic", lambda: 21600 if failure == "deadline" else 1)
+    if failure in ("workspace", "authority"):
+        monkeypatch.setattr(sup.host, "GIB", 1024 * 1024 + 29)
+        # Three roots contribute 30 bytes, exceeding the remaining 29.
+        # Keep RAM and disk thresholds otherwise satisfied.
+        if failure == "authority":
+            (authority / "extra").write_bytes(b"x")
+    reservations = ((SimpleNamespace(directory=authority), "synthetic"),)
+    with pytest.raises(RuntimeError, match="generation"):
+        sup._generation_guard(folder, measurement, reservations, {}, 0)
+
+
+def test_native_configuration_admits_measurement_before_reservation(configured_translation, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+    document, _, _, vocab, requests, mandates, config = configured_translation
+    calls = []
+
+    def reject(*args):
+        calls.append(args)
+        raise RuntimeError("measurement provenance rejected")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", reject)
+    with pytest.raises(RuntimeError, match="provenance"):
+        factory.translate_native_document(config, document, vocab, config.resources.binroot / "measure",
+                                          "0" * 64, mandates, config.resources.binroot / "generate")
+    assert len(calls) == 1
+    assert all(not effect._location(r).exists() for r in requests)
+
+
+@pytest.mark.parametrize("failure", [None, "destination", "tokens", "observation", "transport",
+                                     "inventory", "return", "descendants", "proof", "close"])
+def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
+                                                 monkeypatch, failure):
+    """Real parent/worker, authority and server lifecycle; no native process or inference."""
+    from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
+    from apps.bootstrap.translation_factory import translate_native_document
+    from apps.lab import r5_t2_supervision as sup
+    from infra.adapters import index_translate_runtime as runtime
+    from types import SimpleNamespace
+
+    document = _prepare_observed(captured)
+    vocabulary = document_measurements[-1]
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    authority_root = tmp_path / effect.ROOT_NAME
+    authority_root.mkdir()
+    model = Path(effect._model())
+    model.parent.mkdir()
+    model.touch()
+    binroot = model.parent / "bin"
+    binroot.mkdir()
+    manifest = model.parent / "manifest.json"
+    manifest.touch()
+    interpreter = model.parent / "python.exe"
+    interpreter.touch()
+    resources = runtime.IndexTranslateResources(binroot, model, manifest)
+    measurement, generation = tmp_path / "measure", tmp_path / "generate"
+    monkeypatch.setattr(sup.sys, "executable", str(interpreter))
+    monkeypatch.setattr(sup.host, "require_host", lambda: None)
+    monkeypatch.setattr(sup.host, "offline", lambda report: None)
+    monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(free=50 * sup.host.GIB))
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    monkeypatch.setattr(sup.server, "no_other_engines", lambda report: None)
+    monkeypatch.setattr(runtime, "verify_resources", lambda r, check: check())
+    monkeypatch.setattr(sup.server, "_port", lambda: 12345)
+    monkeypatch.setattr(sup.server.secrets, "token_hex", lambda n: "synthetic-key")
+    template = "integral synthetic template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    monkeypatch.setattr(prep, "TEMPLATE_SHA256", runtime.TEMPLATE_SHA256)
+    config = DocumentTranslationConfiguration(TranslationProviderId.INDEX_TRANSLATE,
+                                              prep.profile_digest(), resources)
+    jobs, worker_errors, launches, sends = [], [], [], []
+    requests = ()
+    current_job = None
+    token_calls = []
+
+    def no_receipts():
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+
+    class Vocabulary:
+        def __init__(self, binroot, model, check):
+            self.check = check
+
+        def __enter__(self):
+            self.check()
+            launches.append("vocabulary")
+            return self
+
+        def tokenize(self, prompt):
+            self.check()
+            token_calls.append(prompt)
+            return [*prep.PREFIX, 123 + len(token_calls), *prep.SUFFIX]
+
+        def __exit__(self, *args):
+            launches.append("vocabulary_released")
+
+    monkeypatch.setattr(sup, "NativeVocabulary", Vocabulary)
+
+    class Job:
+        def __init__(self):
+            self.name = "Local\\R5-extraction-" + f"{len(jobs)+1:032x}"
+            self.closed = False
+            self.assigned = False
+            self.generation = len(jobs) == 1
+            jobs.append(self)
+
+        def assign(self, proc):
+            assert not (proc.folder / "job_assigned.json").exists()
+            self.assigned = True
+
+        def active(self):
+            return 1 if self.generation and failure == "descendants" else 0
+
+        def peak(self):
+            return 100
+
+        def close(self):
+            no_receipts()
+            if self.generation and failure == "close":
+                raise RuntimeError("synthetic Job close failure")
+            self.closed = True
+
+    monkeypatch.setattr(sup.host, "Job", Job)
+    monkeypatch.setattr(sup.host, "in_exact_job", lambda name: (
+        current_job is not None and current_job.name == name and current_job.assigned
+        and not current_job.closed))
+
+    class Worker:
+        pid = 101
+
+        def __init__(self, command):
+            self.command = command
+            self.folder = Path(command[command.index("--folder") + 1])
+            self.returncode = None
+
+        def poll(self):
+            nonlocal current_job
+            if self.returncode is not None:
+                return self.returncode
+            gate = sup.host.load(self.folder / "job_assigned.json")
+            current_job = jobs[-1]
+            assert current_job.name == gate["job_name"] and current_job.assigned
+            capture = "--generation" in self.command
+            try:
+                worker = sup._generation_worker if capture else sup._worker
+                worker(self.folder, gate["job_name"],
+                       self.command[self.command.index("--request-pin") + 1],
+                       self.command[self.command.index("--mandate-pin") + 1])
+                no_receipts()
+                if capture:
+                    if failure == "observation":
+                        with (self.folder / "000003.observation.json").open("ab") as stream:
+                            stream.write(b" ")
+                    elif failure == "transport":
+                        with (effect._location(requests[-1]) / "transport.sse").open("ab") as stream:
+                            stream.write(b" ")
+                    elif failure == "inventory":
+                        (self.folder / "unexpected.json").touch()
+                    elif failure == "proof":
+                        path = self.folder / "job_membership.json"
+                        proof = sup.host.load(path)
+                        proof["exact_job_member"] = False
+                        path.write_text(json.dumps(proof), encoding="utf-8")
+                self.returncode = 1 if capture and failure == "return" else 0
+            except Exception as exc:
+                worker_errors.append(exc)
+                self.returncode = 1
+            finally:
+                current_job = None
+            return self.returncode
+
+        def wait(self, timeout):
+            return self.returncode
+
+        def kill(self):
+            pytest.fail("synthetic worker already exited")
+
+    class Server:
+        pid = 102
+
+        def __init__(self):
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            no_receipts()
+            launches.append("server_stopped")
+            self.returncode = 1
+
+        def wait(self, timeout):
+            assert timeout == 10
+            return self.returncode
+
+    def launch(command, **kwargs):
+        if command[0] == str(interpreter):
+            assert command[1:4] == ["-I", "-S", "-B"]
+            launches.append("generation_worker" if "--generation" in command else "measurement_worker")
+            return Worker(command)
+        assert command[0] == str(binroot / "llama-server.exe")
+        assert current_job is jobs[-1] and current_job.generation
+        launches.append("server")
+        return Server()
+
+    monkeypatch.setattr(sup.subprocess, "Popen", launch)
+    request = sup.measurement_request(document, vocabulary, resources)
+    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v1",
+                              "request": prep.sha(sup._canonical(request)),
+                              "offline_confirmed": True, "personal_use_license_confirmed": True,
+                              "vocabulary_only_authorized": True, "generation_authorized": False})
+    measured = sup.measure_supervised(document, vocabulary, resources, measurement,
+                                      mandate, prep.sha(mandate))
+    assert jobs[0].closed and not worker_errors
+    assert len(token_calls) == 3
+    pin = sup.host.sha(measurement / "supervision.json")
+    objectives = prep.prepare_document_objectives(document)
+    requests = prep.prepare_document_requests(document, measured, vocabulary)
+    mandates = tuple((raw, prep.sha(raw)) for raw in
+                     (json.dumps(effect.mandate_fields(r)).encode() for r in requests))
+    streams = tuple(effect_fixture.stream((r, m, p, prompt, o), translated)
+                    for r, (m, p), (prompt, _, _), o, translated in
+                    zip(requests, mandates, measured, objectives,
+                        ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión"), strict=True))
+    messages = {o.user_message: row[0].decode() for o, row in zip(objectives, measured, strict=True)}
+    tokens = {row[0].decode(): json.loads(row[1])["token_ids"] for row in measured}
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+    checked = []
+
+    def http(port, key, path, body=None):
+        assert (port, key) == (12345, "synthetic-key")
+        assert current_job is jobs[-1] and current_job.generation
+        if path == "/health":
+            return 200, {"status": "ok"}
+        if path == "/props":
+            return 200, props
+        if path == "/apply-template":
+            return 200, {"prompt": messages[body["messages"][0]["content"]]}
+        if not body["add_special"]:
+            return 200, {"tokens": [{"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]]}
+        checked.append(body["content"])
+        ids = list(tokens[body["content"]])
+        if failure == "tokens" and len(checked) == len(requests):
+            ids[3] += 1
+        return 200, {"tokens": ids}
+
+    def send(port, key, body, target, check, stop):
+        assert len(checked) == len(requests)
+        no_receipts()
+        check()
+        assert body == requests[len(sends)].body
+        target.write_bytes(streams[len(sends)])
+        sends.append(body)
+
+    monkeypatch.setattr(runtime, "request", http)
+    monkeypatch.setattr(effect, "send_once", send)
+    if failure == "destination":
+        generation.mkdir()
+    args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure is None:
+        restored = translate_native_document(*args)
+        assert len(restored) == 3 and jobs[-1].closed and not worker_errors
+        assert sup.host.load(generation / "supervision.json")["status"] == "GENERATION_COMPLETE_UNCONFIRMED"
+        assert all((effect._location(r) / "receipt.json").is_file() for r in requests)
+        assert effect.recover_document(document, measured, vocabulary, mandates) == restored
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            translate_native_document(*args)
+        no_receipts()
+        if failure == "destination":
+            assert len(jobs) == 1 and all(not effect._location(r).exists() for r in requests)
+            return
+        assert sup.host.load(generation / "supervision.json")["status"] == "STOPPED"
+        if failure == "tokens":
+            assert worker_errors and "live tokenization differs" in str(worker_errors[-1])
+        else:
+            assert not worker_errors
+    assert len(jobs) == 2
+    assert launches == ["measurement_worker", "vocabulary", "vocabulary_released",
+                        "generation_worker", "server", "server_stopped"]
+    assert len(sends) == (0 if failure == "tokens" else 3)
+    assert len(token_calls) == 3
+    with pytest.raises(ProtectedUnitError, match="already reserved"):
+        translate_native_document(*args[:-1], tmp_path / "another_generation")
+    assert len(jobs) == 2
