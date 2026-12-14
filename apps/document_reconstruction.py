@@ -45,14 +45,8 @@ def recover_composition(
     """Rebuild from durable confirmations; failure never grants a dispatch permit."""
     objectives = prep.prepare_document_objectives(document)
     requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
-    require(len(mandates) == len(requests), "document mandate coverage mismatch")
+    restored = effect.recover_document(document, measurements, vocabulary_json, mandates)
     effects = tuple(effect.effect_digest(request) for request in requests)
-    require(len(set(effects)) == len(effects), "duplicate document effect")
-    restored = tuple(
-        effect.recover(request, mandate, pin, prompt, objective)
-        for request, (mandate, pin), (prompt, _, _), objective in
-        zip(requests, mandates, measurements, objectives, strict=True)
-    )
     tex = render_document(
         document, restored, tuple(o.digest for o in objectives),
         paper=paper, orientation=orientation, font_size=font_size,
