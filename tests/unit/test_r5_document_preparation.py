@@ -1022,3 +1022,142 @@ def test_replay_live_observations_without_request(reserved_document, monkeypatch
             session.verify_observations(*args)
     assert all(not (r.directory / "STARTED.json").exists() for r, _ in reservations)
     assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
+
+
+@pytest.fixture
+def configured_translation(document_measurements, tmp_path, monkeypatch):
+    from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
+    from infra.adapters.index_translate_runtime import IndexTranslateResources
+    document, objectives, measurements, vocab = document_measurements
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measurements, vocab)
+    mandates = tuple((raw, prep.sha(raw)) for raw in
+                     (json.dumps(effect.mandate_fields(r)).encode() for r in requests))
+    resources = IndexTranslateResources(tmp_path, Path(effect._model()), tmp_path / "manifest.json")
+    config = DocumentTranslationConfiguration(TranslationProviderId.INDEX_TRANSLATE,
+                                              prep.profile_digest(), resources)
+    return document, objectives, measurements, vocab, requests, mandates, config
+
+
+@pytest.mark.parametrize("failure", [None, "coverage", "order", "identity", "duplicate", "incomplete"])
+def test_common_translation_boundary(configured_translation, failure):
+    from apps.document_translation import translate_document
+    document, objectives, _, _, _, _, _ = configured_translation
+    restored = tuple(restore_objective(o, text, o.digest) for o, text in
+                     zip(objectives, ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión"), strict=True))
+    calls = []
+    if failure == "coverage":
+        restored = restored[:-1]
+    elif failure == "order":
+        restored = restored[::-1]
+    elif failure == "identity":
+        restored = (*restored[:-1], replace(restored[-1], objective_digest="invalid"))
+    elif failure == "duplicate":
+        restored = (*restored[:-1], replace(restored[-1], objective_digest=restored[0].objective_digest))
+    elif failure == "incomplete":
+        document = replace(document, problems=("unresolved",))
+
+    def producer(prepared):
+        assert prepared is document
+        calls.append(1)
+        return restored
+
+    if failure is None:
+        assert translate_document(document, producer) == restored
+    else:
+        with pytest.raises(ProtectedUnitError):
+            translate_document(document, producer)
+    assert calls == ([] if failure == "incomplete" else [1])
+
+
+@pytest.mark.parametrize("failure", ["provider", "profile", "mandate", "existing", "coverage", "model"])
+def test_configured_translation_rejects_before_supervision(configured_translation, failure):
+    from apps.bootstrap.translation_factory import translate_configured_document
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    if failure == "provider":
+        config = replace(config, provider_id="unknown")
+    elif failure == "profile":
+        config = replace(config, profile="0" * 64)
+    elif failure == "mandate":
+        mandates = (*mandates[:-1], (mandates[-1][0], "0" * 64))
+    elif failure == "existing":
+        effect.reserve(requests[-1], *mandates[-1])
+    elif failure == "coverage":
+        mandates = mandates[:-1]
+    elif failure == "model":
+        config = replace(config, resources=replace(config.resources, model=config.resources.binroot / "other.gguf"))
+    with pytest.raises(ValueError):
+        translate_configured_document(config, document, measurements, vocab, mandates,
+                                      lambda *a: pytest.fail("must not supervise"))
+    assert all(not effect._location(r).exists() for r in requests[:-1])
+    assert effect._location(requests[-1]).exists() is (failure == "existing")
+
+
+@pytest.mark.parametrize("failure", [None, "closure", "observation", "supervisor"])
+def test_configured_translation_uses_existing_confirmation(configured_translation, monkeypatch, failure):
+    from apps.bootstrap.translation_factory import translate_configured_document
+    from apps.lab import r5_t2_session as session
+    from infra.adapters import index_translate_runtime as runtime
+    document, objectives, measurements, vocab, requests, mandates, config = configured_translation
+    template = "synthetic configured template"
+    monkeypatch.setattr(runtime, "TEMPLATE_SHA256", prep.sha(template.encode()))
+    props = {"default_generation_settings": {"n_ctx": 4096, "params": {"speculative.types": "none"}},
+             "total_slots": 1, "build_info": "b12024-ddf48f85c", "model_ftype": "Q8_0",
+             "model_path": str(config.resources.model), "chat_template": template, "eos_token": "<|endoftext|>",
+             "modalities": {"vision": False, "video": False, "audio": False}}
+    calls, sends = [], []
+    streams = tuple(effect_fixture.stream((r, mandate, pin, prompt, o), text)
+                    for r, (mandate, pin), (prompt, _, _), o, text in
+                    zip(requests, mandates, measurements, objectives,
+                        ("Dados {v0} y {v1}, siga.", "Leyenda", "Conclusión"), strict=True))
+
+    def send(port, key, body, target, check, stop):
+        target.write_bytes(streams[len(sends)])
+        sends.append(body)
+
+    def supervise(resources, prepared, measured, inventory, reservations):
+        assert (resources, prepared, measured, inventory) == (config.resources, document, measurements, vocab)
+        calls.append(1)
+        assert all(r.directory.is_dir() for r, _ in reservations)
+        if failure == "supervisor":
+            raise RuntimeError("synthetic supervisor failure")
+        rows = []
+        for objective, request, (prompt, _, pin) in zip(objectives, requests, measurements, strict=True):
+            ids = json.loads(request.body)["prompt"]
+
+            def get(path, body):
+                if path == "/props":
+                    return props
+                if path == "/apply-template":
+                    return {"prompt": prompt.decode()}
+                if body["add_special"]:
+                    return {"tokens": ids}
+                return {"tokens": [{"<|im_end|>": 248046, "<|endoftext|>": 248044}[body["content"]]]}
+
+            observation = runtime.inspect_objective(resources.model, objective.user_message, prompt, ids, get)
+            raw = session._observation_bytes(objective.digest, request, prompt, pin, observation)
+            rows.append((raw, prep.sha(raw)))
+        observed = effect.dispatch_document(document, measurements, vocab, reservations,
+                                           12345, "synthetic", lambda: None, lambda: None)
+        closure = _synthetic_closure()
+        if failure == "closure":
+            closure["active_processes_before_close"] = 1
+        elif failure == "observation":
+            rows[-1] = (rows[-1][0], "0" * 64)
+        return tuple(rows), observed, closure
+
+    monkeypatch.setattr(effect, "send_once", send)
+    args = (config, document, measurements, vocab, mandates, supervise)
+    if failure is None:
+        restored = translate_configured_document(*args)
+        assert all((effect._location(r) / "receipt.json").is_file() for r in requests)
+        assert effect.recover_document(document, measurements, vocab, mandates) == restored
+    else:
+        with pytest.raises((RuntimeError, ProtectedUnitError)):
+            translate_configured_document(*args)
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+    with pytest.raises(ProtectedUnitError, match="already reserved"):
+        translate_configured_document(*args)
+    assert calls == [1]
+    assert len(sends) == (0 if failure == "supervisor" else 3)
