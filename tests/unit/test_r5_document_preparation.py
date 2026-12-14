@@ -1204,3 +1204,136 @@ def test_snapshot_rejects_changed_transfer(captured, monkeypatch, failure):
         pin = prep.sha(raw)
     with pytest.raises(ValueError):
         snapshot.decode_document(raw, pin)
+
+
+@pytest.mark.parametrize("failure", [None, "mandate", "return", "descendants", "proof", "result", "close"])
+def test_native_measurement_parent_requires_normal_closure(
+        captured, document_measurements, tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from apps.lab import r5_t2_snapshot as snapshot
+    from infra.adapters import index_translate_runtime as runtime
+    from types import SimpleNamespace
+
+    document = _prepare_observed(captured)
+    vocabulary = document_measurements[-1]
+    root = tmp_path / "resources"
+    root.mkdir()
+    binroot = root / "bin"
+    binroot.mkdir()
+    model, manifest = root / "model.gguf", root / "manifest.json"
+    model.touch()
+    manifest.touch()
+    resources = runtime.IndexTranslateResources(binroot, model, manifest)
+    folder = tmp_path / "measurement"
+    monkeypatch.setattr(sup.host, "require_host", lambda: None)
+    monkeypatch.setattr(sup.host, "offline", lambda report: None)
+    monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(free=50 * sup.host.GIB))
+    monkeypatch.setattr(sup, "_pins", lambda: {"apps/lab/r5_t2_supervision.py": "a" * 64})
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    request = sup.measurement_request(document, vocabulary, resources)
+    request_pin = prep.sha(sup._canonical(request))
+    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v1",
+                              "request": request_pin, "offline_confirmed": True,
+                              "personal_use_license_confirmed": True,
+                              "vocabulary_only_authorized": True, "generation_authorized": False})
+    mandate_pin = prep.sha(mandate)
+    calls = []
+    name = "Local\\R5-extraction-" + "a" * 32
+
+    class Process:
+        pid = 100
+        returncode = None
+
+        def poll(self):
+            if self.returncode is None:
+                gate = sup.host.load(folder / "job_assigned.json")
+                proof = {**gate, "worker_pid": 101, "parent_pid": 100, "exact_job_member": True}
+                if failure == "proof":
+                    proof["exact_job_member"] = False
+                sup.host.dump(folder / "job_membership.json", proof)
+                sup.host.dump(folder / "vocabulary_started.json", {"vocab_only": True})
+                rows = []
+
+                def record(i, prompt, data, pin):
+                    effect._write(folder / f"{i:06d}.prompt", prompt)
+                    effect._write(folder / f"{i:06d}.json", data)
+                    rows.append({"prompt": prep.sha(prompt), "record": pin})
+
+                prep.measure_document(document, vocabulary,
+                                      lambda prompt: [*prep.PREFIX, 123, *prep.SUFFIX], record)
+                if failure == "result":
+                    rows[-1]["record"] = "0" * 64
+                sup.host.dump(folder / "worker_result.json", {"request": request_pin,
+                              "mandate": mandate_pin, "vocab_only": True,
+                              "vocabulary_released": True, "rows": rows, "guard": {}})
+                self.returncode = 1 if failure == "return" else 0
+            return self.returncode
+
+        def wait(self, timeout):
+            return self.returncode
+
+        def kill(self):
+            pytest.fail("completed synthetic worker must not be killed")
+
+    class Job:
+        def __init__(self):
+            self.name = name
+            calls.append("job")
+
+        def assign(self, proc):
+            calls.append("assign")
+            assert not (folder / "job_assigned.json").exists()
+
+        def active(self):
+            return 1 if failure == "descendants" else 0
+
+        def peak(self):
+            return 100
+
+        def close(self):
+            calls.append("close")
+            if failure == "close":
+                raise RuntimeError("synthetic close failure")
+
+    def launch(command, **kwargs):
+        assert command[1:4] == ["-I", "-S", "-B"]
+        assert not (folder / "job_assigned.json").exists()
+        calls.append("launch")
+        return Process()
+
+    monkeypatch.setattr(sup.host, "Job", Job)
+    monkeypatch.setattr(sup.subprocess, "Popen", launch)
+    if failure is None:
+        measured = sup.measure_supervised(document, vocabulary, resources, folder, mandate, mandate_pin)
+        assert len(prep.prepare_document_requests(document, measured, vocabulary)) == 3
+        assert sup.host.load(folder / "supervision.json")["status"] == "MEASUREMENT_COMPLETE_NO_GENERATION"
+        assert snapshot.decode_document((folder / "document.json").read_bytes(),
+                                        request["snapshot_sha256"]) == document
+    else:
+        with pytest.raises(RuntimeError):
+            sup.measure_supervised(document, vocabulary, resources, folder, mandate,
+                                   "0" * 64 if failure == "mandate" else mandate_pin)
+        if failure == "mandate":
+            assert not folder.exists() and not calls
+        else:
+            assert sup.host.load(folder / "supervision.json")["status"] == "STOPPED"
+    if failure != "mandate":
+        assert calls == ["job", "launch", "assign", "close"]
+
+
+@pytest.mark.parametrize("failure", ["ram", "commit", "disk", "deadline", "workspace"])
+def test_measurement_guard_rejects_before_effect(tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from types import SimpleNamespace
+    monkeypatch.setattr(sup.host, "memory", lambda: (
+        1 if failure == "ram" else 32 * sup.host.GIB,
+        1 if failure == "commit" else 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=1 if failure == "disk" else 50 * sup.host.GIB))
+    monkeypatch.setattr(sup.time, "monotonic", lambda: sup.LIMIT if failure == "deadline" else 1)
+    if failure == "workspace":
+        monkeypatch.setattr(sup, "OUTPUT_BYTES", 1)
+        (tmp_path / "oversize").write_bytes(b"too much")
+    with pytest.raises(RuntimeError, match="measurement"):
+        sup._guard(tmp_path, {"snapshot_bytes": 0, "vocabulary_bytes": 0}, {}, 0)
