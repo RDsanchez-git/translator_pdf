@@ -23,6 +23,7 @@ if __name__ == "__main__":
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from apps.lab import r5_t2_snapshot as snapshot
+from apps.lab import r5_t2_session as session
 from core.chunking.document_preparation import PreparedDocument
 from infra.adapters import index_translate_runtime as runtime
 from infra.adapters import index_translate_server as server
@@ -32,7 +33,7 @@ from infra.adapters.index_translate_vocabulary import NativeVocabulary
 ROOT = Path(__file__).resolve().parents[2]
 CODE = (
     "apps/lab/r5_t2_supervision.py", "apps/lab/r5_t2_snapshot.py",
-    "apps/lab/r5_t2_preparation.py", "apps/lab/r5_t2_effect.py",
+    "apps/lab/r5_t2_preparation.py", "apps/lab/r5_t2_effect.py", "apps/lab/r5_t2_session.py",
     "apps/document_extraction.py", "core/chunking/__init__.py",
     "core/chunking/document_preparation.py", "core/chunking/protected_unit.py",
     "core/extraction/document_evidence.py", "infra/adapters/__init__.py",
@@ -177,7 +178,7 @@ def _worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> 
 
 
 def _measurements(folder: Path, document: PreparedDocument, vocabulary: bytes,
-                  request_pin: str, mandate_pin: str) -> tuple[tuple[bytes, bytes, str], ...]:
+                  request_pin: str, mandate_pin: str, *, closed: bool = False) -> tuple[tuple[bytes, bytes, str], ...]:
     result = host.load(folder / "worker_result.json")
     host.require(result["request"] == request_pin and result["mandate"] == mandate_pin
                  and result["vocab_only"] is True and result["vocabulary_released"] is True,
@@ -198,7 +199,7 @@ def _measurements(folder: Path, document: PreparedDocument, vocabulary: bytes,
                 "worker_result.json", "worker.log"}
     expected.update(f"{i:06d}.{suffix}" for i in range(1, count + 1) for suffix in ("prompt", "json"))
     actual = {p.name for p in folder.iterdir()}
-    host.require(actual == expected | {"local_temp"}, "measurement file coverage differs")
+    host.require(actual == expected | {"local_temp"} | ({"supervision.json"} if closed else set()), "measurement file coverage differs")
     prep.prepare_document_requests(document, tuple(measured), vocabulary)
     return tuple(measured)
 
@@ -327,11 +328,199 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
     return result, report
 
 
+def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabulary: bytes,
+                      resources: runtime.IndexTranslateResources
+                      ) -> tuple[tuple[bytes, bytes, str], ...]:
+    """Read only an independently pinned, normally closed measurement dossier."""
+    host.require(folder.is_absolute(), "absolute measurement folder required")
+    report = prep._read_object(_read(folder / "supervision.json", SUMMARY_BYTES), pin)
+    expected = {"status": "MEASUREMENT_COMPLETE_NO_GENERATION", "worker_returncode": 0,
+                "active_processes_at_return": 0, "active_processes_before_close": 0,
+                "job_closed": True, "errors": []}
+    host.require(all(report.get(k) == v and type(report.get(k)) is type(v)
+                     for k, v in expected.items()), "measurement closure differs")
+    for key, name in (("log_sha256", "worker.log"), ("result_sha256", "worker_result.json"),
+                      ("gate_sha256", "job_assigned.json"), ("proof_sha256", "job_membership.json")):
+        host.require(host.sha(folder / name) == report[key], "measurement custody differs")
+    request = measurement_request(document, vocabulary, resources)
+    request_raw = _read(folder / "request.json", OUTPUT_BYTES)
+    host.require(request_raw == _canonical(request), "measurement request differs")
+    mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
+    mandate_pin = prep.sha(mandate)
+    _admit_mandate(request, mandate, mandate_pin)
+    gate = host.load(folder / "job_assigned.json")
+    host.require(gate["mode"] == "probe" and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
+                 "measurement gate differs")
+    host.verify_proof(host.load(folder / "job_membership.json"), gate)
+    host.require(_inputs(folder, request) == (document, vocabulary), "measurement inputs differ")
+    return _measurements(folder, document, vocabulary, prep.sha(request_raw), mandate_pin,
+                         closed=True)
+
+
+def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+                      report: dict[str, Any], start: float) -> None:
+    limit = host.GIB
+    roots = (folder, measurement, *(r.directory for r, _ in reservations))
+    used = 0
+    for root in roots:
+        host.plain(root)
+        host.require(root.is_dir() and root.stat().st_dev == folder.stat().st_dev, "generation volume differs")
+        for p in root.rglob("*"):
+            try:
+                info = p.lstat()
+            except FileNotFoundError:
+                continue
+            host.require(not stat.S_ISLNK(info.st_mode)
+                         and not getattr(info, "st_file_attributes", 0) & 0x400,
+                         "generation reparse")
+            if stat.S_ISREG(info.st_mode):
+                used += info.st_size
+    ram, commit = host.memory()
+    disk = shutil.disk_usage(folder).free
+    host.require(used <= limit - SUMMARY_BYTES, "generation workspace guard")
+    host.require(ram >= 6 * host.GIB + 128 * host.MIB and commit >= 512 * host.MIB,
+                 "generation memory guard")
+    host.require(disk >= 10 * host.GIB + 128 * host.MIB + limit - used + SUMMARY_BYTES,
+                 "generation disk guard")
+    host.require(time.monotonic() - start < 21600, "generation preventive deadline")
+    for k, v in (("min_ram", ram), ("min_commit", commit), ("min_disk", disk)):
+        report[k] = min(report.get(k, v), v)
+    report["max_workspace"] = max(report.get("max_workspace", 0), used)
+
+
+def _generation_request(document: PreparedDocument, vocabulary: bytes,
+                        resources: runtime.IndexTranslateResources, measurement: Path, pin: str,
+                        reservations: tuple[tuple[effect.ReservedEffect, str], ...]) -> dict[str, Any]:
+    return {**measurement_request(document, vocabulary, resources),
+            "contract": "r5.t2.generation.v1", "measurement": str(measurement),
+            "measurement_pin": pin, "effects": [
+                {"candidate": r.request.digest, "mandate": p} for r, p in reservations]}
+
+
+def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> None:
+    host.require_host()
+    tick = time.monotonic()
+    gate_path = folder / "job_assigned.json"
+    while not gate_path.is_file():
+        host.require(time.monotonic() - tick < 30, "generation gate absent")
+        time.sleep(.1)
+    proof = host.gate_proof(host.load(gate_path), job_name, host.sha(Path(__file__).resolve()),
+                           "capture", host.in_exact_job)
+    request = prep._read_object(_read(folder / "request.json", OUTPUT_BYTES), request_pin)
+    binding = _read(folder / "mandate.json", OUTPUT_BYTES)
+    host.require(prep.sha(binding) == mandate_pin and binding == _canonical(request["effects"]),
+                 "generation binding differs")
+    measurement = Path(request["measurement"])
+    resources = _resources(request)
+    raw = _read(folder / "document.json", snapshot.MAX_SNAPSHOT_BYTES)
+    vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
+    document = snapshot.decode_document(raw, request["snapshot_sha256"])
+    measured = admit_measurement(measurement, request["measurement_pin"], document, vocabulary, resources)
+    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    reservations = tuple((effect.ReservedEffect(c, _read(effect._location(c) / "mandate.json", OUTPUT_BYTES),
+                                               effect._location(c)), row["mandate"])
+                         for c, row in zip(candidates, request["effects"], strict=True))
+    host.require(_generation_request(document, vocabulary, resources, measurement,
+                                     request["measurement_pin"], reservations) == request,
+                 "generation request differs")
+    effect._verify_document_reservations(candidates, reservations)
+    for reservation, pin in reservations:
+        effect._validate(reservation.request, reservation.mandate, pin)
+        host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
+        effect._no_effect_artifacts(reservation.directory)
+    host.dump(folder / "job_membership.json", proof)
+    report: dict[str, Any] = {}
+    rows: list[str] = []
+
+    def check() -> None:
+        host.require(host.in_exact_job(job_name), "generation lost Job")
+        _generation_guard(folder, measurement, reservations, report, tick)
+
+    def record(i: int, data: bytes, pin: str) -> None:
+        effect._write(folder / f"{i:06d}.observation.json", data)
+        rows.append(pin)
+        check()
+
+    def consume(port: int, key: str, live: Callable[[], None], stop: Callable[[], None]) -> tuple[str, ...]:
+        return session.dispatch_verified_document(document, measured, vocabulary, reservations,
+                                                  resources.model, port, key, live, stop, record)
+
+    observed = server.run_server(resources, folder, job_name, report, check, consume)
+    host.dump(folder / "worker_result.json", {"request": request_pin, "mandate": mandate_pin,
+              "observations": rows, "transports": observed, "server": report})
+
+
+def supervise_generation(resources: runtime.IndexTranslateResources, document: PreparedDocument,
+                         measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
+                         reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+                         measurement: Path, measurement_pin: str, folder: Path
+                         ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
+    """Concrete trusted supervisor; never writes a confirmed receipt."""
+    host.require_host()
+    start = time.monotonic()
+    host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
+                 "generation measurement differs")
+    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    effect._verify_document_reservations(candidates, reservations)
+    for reservation, pin in reservations:
+        effect._validate(reservation.request, reservation.mandate, pin)
+        host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
+        effect._no_effect_artifacts(reservation.directory)
+    host.require(folder.is_absolute() and ".." not in folder.parts, "fresh absolute workspace required")
+    host.plain(folder.parent)
+    for p in (measurement, resources.binroot, resources.model, resources.runtime_manifest, ROOT,
+              Path(sys.executable), *(r.directory.parent for r, _ in reservations)):
+        host.plain(p)
+        host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
+    request = _generation_request(document, vocabulary, resources, measurement, measurement_pin, reservations)
+    binding = _canonical(request["effects"])
+    raw, _ = snapshot.encode_document(document)
+    inputs = (("request.json", _canonical(request)), ("mandate.json", binding),
+              ("document.json", raw), ("vocabulary.json", vocabulary))
+    folder.mkdir(exist_ok=False)
+
+    def validate(request_pin: str, binding_pin: str) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
+        result = host.load(folder / "worker_result.json")
+        host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
+                     "generation result binding differs")
+        state = result["server"]
+        host.require(state["model_launch_attempted"] is True and state["server_stopped"] is True
+                     and state["intentional_server_termination"] is True
+                     and type(state["server_returncode"]) is int, "generation server closure differs")
+        host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
+                     "generation measurement changed")
+        rows = result["observations"]
+        host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
+        observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
+                             for i, pin in enumerate(rows, 1))
+        session.verify_observations(document, measured, vocabulary, resources.model, observations)
+        transports = tuple(result["transports"])
+        host.require(len(transports) == len(reservations), "generation transport coverage differs")
+        for (reservation, _), (prompt, _, _), pin in zip(reservations, measured, transports, strict=True):
+            effect._started(reservation.request, reservation.mandate, reservation.directory)
+            raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
+            host.require(prep.sha(raw) == pin, "generation transport pin differs")
+            effect.parse_response(raw, reservation.request.body, prompt, effect._model())
+        return observations, transports
+
+    result, report = _supervise(folder, resources, request, inputs, prep.sha(binding), start, "capture",
+                                "GENERATION_COMPLETE_UNCONFIRMED",
+                                lambda guard, tick: _generation_guard(folder, measurement, reservations, guard, tick),
+                                validate, ("--generation",))
+    observations, transports = result
+    closure = {k: report[k] for k in ("worker_returncode", "active_processes_at_return",
+                                     "active_processes_before_close", "job_closed", "errors")}
+    closure["server_stopped"] = True
+    return observations, transports, closure
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--folder", type=Path, required=True)
     parser.add_argument("--job", required=True)
     parser.add_argument("--request-pin", required=True)
     parser.add_argument("--mandate-pin", required=True)
+    parser.add_argument("--generation", action="store_true")
     args = parser.parse_args()
-    _worker(args.folder, args.job, args.request_pin, args.mandate_pin)
+    worker = _generation_worker if args.generation else _worker
+    worker(args.folder, args.job, args.request_pin, args.mandate_pin)
