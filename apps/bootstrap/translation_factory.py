@@ -45,6 +45,8 @@ def translate_native_document(
         raise ValueError("unsupported translation provider/profile")
     measurements = supervision.admit_measurement(
         measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
+    candidates = prep.prepare_document_requests(document, measurements, vocabulary_json)
+    supervision.validate_generation_folder(generation_folder, measurement_folder, config.resources, candidates)
 
     def supervise(resources: IndexTranslateResources, prepared: PreparedDocument,
                   measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
