@@ -1225,6 +1225,11 @@ def test_native_measurement_parent_requires_normal_closure(
     manifest.touch()
     resources = runtime.IndexTranslateResources(binroot, model, manifest)
     folder = tmp_path / "measurement"
+    # CI's Linux venv interpreter is a symlink. Represent the admitted native
+    # executable with a regular file; keep the real no-reparse guard enabled.
+    interpreter = root / "python.exe"
+    interpreter.touch()
+    monkeypatch.setattr(sup.sys, "executable", str(interpreter))
     monkeypatch.setattr(sup.host, "require_host", lambda: None)
     monkeypatch.setattr(sup.host, "offline", lambda report: None)
     monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
@@ -1297,6 +1302,7 @@ def test_native_measurement_parent_requires_normal_closure(
                 raise RuntimeError("synthetic close failure")
 
     def launch(command, **kwargs):
+        assert command[0] == request["python"] == str(interpreter)
         assert command[1:4] == ["-I", "-S", "-B"]
         assert not (folder / "job_assigned.json").exists()
         calls.append("launch")
