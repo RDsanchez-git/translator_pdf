@@ -1206,7 +1206,8 @@ def test_snapshot_rejects_changed_transfer(captured, monkeypatch, failure):
         snapshot.decode_document(raw, pin)
 
 
-@pytest.mark.parametrize("failure", [None, "mandate", "return", "descendants", "proof", "result", "close"])
+@pytest.mark.parametrize("failure", [None, "mandate", "return", "descendants", "proof", "result", "close",
+                                     "closed_pin", "closed_log", "closed_gate", "closed_row"])
 def test_native_measurement_parent_requires_normal_closure(
         captured, document_measurements, tmp_path, monkeypatch, failure):
     from apps.lab import r5_t2_supervision as sup
@@ -1310,12 +1311,24 @@ def test_native_measurement_parent_requires_normal_closure(
 
     monkeypatch.setattr(sup.host, "Job", Job)
     monkeypatch.setattr(sup.subprocess, "Popen", launch)
-    if failure is None:
+    if failure is None or failure.startswith("closed_"):
         measured = sup.measure_supervised(document, vocabulary, resources, folder, mandate, mandate_pin)
         assert len(prep.prepare_document_requests(document, measured, vocabulary)) == 3
         assert sup.host.load(folder / "supervision.json")["status"] == "MEASUREMENT_COMPLETE_NO_GENERATION"
         assert snapshot.decode_document((folder / "document.json").read_bytes(),
                                         request["snapshot_sha256"]) == document
+        pin = sup.host.sha(folder / "supervision.json")
+        assert sup.admit_measurement(folder, pin, document, vocabulary, resources) == measured
+        if failure is not None:
+            if failure == "closed_pin":
+                pin = "0" * 64
+            else:
+                name = {"closed_log": "worker.log", "closed_gate": "job_assigned.json",
+                        "closed_row": "000003.json"}[failure]
+                with (folder / name).open("ab") as stream:
+                    stream.write(b" ")
+            with pytest.raises((RuntimeError, ValueError)):
+                sup.admit_measurement(folder, pin, document, vocabulary, resources)
     else:
         with pytest.raises(RuntimeError):
             sup.measure_supervised(document, vocabulary, resources, folder, mandate,
@@ -1343,3 +1356,46 @@ def test_measurement_guard_rejects_before_effect(tmp_path, monkeypatch, failure)
         (tmp_path / "oversize").write_bytes(b"too much")
     with pytest.raises(RuntimeError, match="measurement"):
         sup._guard(tmp_path, {"snapshot_bytes": 0, "vocabulary_bytes": 0}, {}, 0)
+
+
+
+@pytest.mark.parametrize("failure", ["ram", "commit", "disk", "deadline", "workspace", "authority"])
+def test_generation_aggregate_guard(tmp_path, monkeypatch, failure):
+    from apps.lab import r5_t2_supervision as sup
+    from types import SimpleNamespace
+    folder, measurement, authority = (tmp_path / x for x in ("generation", "measurement", "effect"))
+    for p in (folder, measurement, authority):
+        p.mkdir()
+        (p / "record").write_bytes(b"x" * 10)
+    monkeypatch.setattr(sup.host, "memory", lambda: (
+        1 if failure == "ram" else 32 * sup.host.GIB,
+        1 if failure == "commit" else 16 * sup.host.GIB))
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(
+        free=1 if failure == "disk" else 50 * sup.host.GIB))
+    monkeypatch.setattr(sup.time, "monotonic", lambda: 21600 if failure == "deadline" else 1)
+    if failure in ("workspace", "authority"):
+        monkeypatch.setattr(sup.host, "GIB", 1024 * 1024 + 29)
+        # Three roots contribute 30 bytes, exceeding the remaining 29.
+        # Keep RAM and disk thresholds otherwise satisfied.
+        if failure == "authority":
+            (authority / "extra").write_bytes(b"x")
+    reservations = ((SimpleNamespace(directory=authority), "synthetic"),)
+    with pytest.raises(RuntimeError, match="generation"):
+        sup._generation_guard(folder, measurement, reservations, {}, 0)
+
+
+def test_native_configuration_admits_measurement_before_reservation(configured_translation, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+    document, _, _, vocab, requests, mandates, config = configured_translation
+    calls = []
+
+    def reject(*args):
+        calls.append(args)
+        raise RuntimeError("measurement provenance rejected")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", reject)
+    with pytest.raises(RuntimeError, match="provenance"):
+        factory.translate_native_document(config, document, vocab, config.resources.binroot / "measure",
+                                          "0" * 64, mandates, config.resources.binroot / "generate")
+    assert len(calls) == 1
+    assert all(not effect._location(r).exists() for r in requests)
