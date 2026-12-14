@@ -450,6 +450,29 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
               "observations": rows, "transports": observed, "server": report})
 
 
+def validate_generation_folder(folder: Path, measurement: Path, resources: runtime.IndexTranslateResources,
+                               candidates: tuple[prep.PreparedRequest, ...]) -> None:
+    """Reject deterministic destination errors before any reservation."""
+    host.require(folder.is_absolute() and ".." not in folder.parts, "fresh absolute workspace required")
+    host.require(not effect._exists(folder), "generation workspace already exists")
+    host.plain(folder.parent)
+    authority = Path.home().absolute() / effect.ROOT_NAME / effect.AUTHORITY_NAME
+    for p in (measurement, resources.binroot, resources.model, resources.runtime_manifest, ROOT,
+              Path(sys.executable), authority.parent):
+        host.plain(p)
+    for p in (measurement, resources.binroot, resources.model, resources.runtime_manifest, ROOT,
+              Path(sys.executable), authority):
+        host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
+    host.require(all(effect._location(c).parent == authority for c in candidates),
+                 "generation authority differs")
+    volume = folder.parent.stat().st_dev
+    host.require(measurement.stat().st_dev == volume and authority.parent.stat().st_dev == volume,
+                 "generation volume differs")
+    if effect._exists(authority):
+        host.require(host.plain(authority).is_dir() and authority.stat().st_dev == volume,
+                     "generation authority volume differs")
+
+
 def supervise_generation(resources: runtime.IndexTranslateResources, document: PreparedDocument,
                          measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
                          reservations: tuple[tuple[effect.ReservedEffect, str], ...],
@@ -466,12 +489,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
         effect._validate(reservation.request, reservation.mandate, pin)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
-    host.require(folder.is_absolute() and ".." not in folder.parts, "fresh absolute workspace required")
-    host.plain(folder.parent)
-    for p in (measurement, resources.binroot, resources.model, resources.runtime_manifest, ROOT,
-              Path(sys.executable), *(r.directory.parent for r, _ in reservations)):
-        host.plain(p)
-        host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
+    validate_generation_folder(folder, measurement, resources, candidates)
     request = _generation_request(document, vocabulary, resources, measurement, measurement_pin, reservations)
     binding = _canonical(request["effects"])
     raw, _ = snapshot.encode_document(document)
@@ -480,7 +498,16 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     folder.mkdir(exist_ok=False)
 
     def validate(request_pin: str, binding_pin: str) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
-        result = host.load(folder / "worker_result.json")
+        raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
+        result = prep._read_object(raw_result, prep.sha(raw_result))
+        expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
+                    "job_assigned.json", "job_membership.json", "worker_result.json",
+                    "worker.log", "llama-server.log", "local_temp", "temp"}
+        expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
+        host.require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
+        for p in folder.iterdir():
+            host.require(host.plain(p).is_dir() if p.name in ("local_temp", "temp") else host.plain(p).is_file(),
+                         "generation artifact type differs")
         host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
                      "generation result binding differs")
         state = result["server"]
