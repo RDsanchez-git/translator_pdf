@@ -391,3 +391,40 @@ def confirm_document(
     return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
                  for (reservation, pin), (prompt, _, _), objective in zip(
                      reservations, measurements, objectives, strict=True))
+
+def reserve_document(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
+) -> tuple[tuple[ReservedEffect, str], ...]:
+    """Admit every mandate before reserving. Never roll back a partial reservation."""
+    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    require(len(mandates) == len(requests), "document mandate coverage mismatch")
+    require(len({effect_digest(request) for request in requests}) == len(requests),
+            "duplicate document effect")
+    for request, (mandate, pin) in zip(requests, mandates, strict=True):
+        _validate(request, mandate, pin)
+    for request in requests:
+        folder = _location(request)
+        _directory(folder.parent.parent)
+        if _exists(folder.parent):
+            _directory(folder.parent)
+        require(not _exists(folder), "document effect already reserved")
+    return tuple((reserve(request, mandate, pin), pin)
+                 for request, (mandate, pin) in zip(requests, mandates, strict=True))
+
+
+def recover_document(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
+) -> tuple[RestoredUnit, ...]:
+    """Recover a complete confirmed document, without reservation or dispatch."""
+    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    objectives = prepare_document_objectives(document)
+    require(len(mandates) == len(requests), "document mandate coverage mismatch")
+    require(len({effect_digest(request) for request in requests}) == len(requests),
+            "duplicate document effect")
+    for request, (mandate, pin) in zip(requests, mandates, strict=True):
+        _validate(request, mandate, pin, allow_retake=True)
+    return tuple(recover(request, mandate, pin, prompt, objective)
+                 for request, (mandate, pin), (prompt, _, _), objective in
+                 zip(requests, mandates, measurements, objectives, strict=True))
