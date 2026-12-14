@@ -257,7 +257,9 @@ def _preflight(root: Path, compiler: Path) -> None:
 
 def _verify_resources(root: Path) -> None:
     data = _load(root / "preflight.json")
-    host.require(set(data["resources"]) == set(RESOURCES)
+    host.require(data["compiler"] == {"bytes": COMPILER[0], "sha256": COMPILER[1]}
+                 and data["finder"] == {"bytes": FINDER[0], "sha256": FINDER[1]}
+                 and set(data["resources"]) == set(RESOURCES)
                  and tuple(data["flags"]) == FLAGS, "preflight inventory differs")
     host.require(set(data["font_candidates"]) <= set(FONT_CANDIDATES)
                  and (any(name.startswith("ecrm1095.") for name in data["font_candidates"])
@@ -455,6 +457,7 @@ def materialize(confirmed: str, composition: str, tex: bytes,
     proc: subprocess.Popen[bytes] | None = None
     error: BaseException | None = None
     artifact: CompiledArtifact | None = None
+    evidence: dict[str, dict[str, Any]] = {}
     try:
         _guard(root, start, report["guard"], active=False)
         host.offline(report["guard"])
@@ -498,6 +501,10 @@ def materialize(confirmed: str, composition: str, tex: bytes,
         host.require(_read(root / "request.json") == raw and request["code"] == _code(),
                      "compiler request or code changed")
         artifact = _result(root, request, pin)
+        names = ("request.json", "job_assigned.json", "job_membership.json",
+                 "worker.log", "preflight.json", "worker_result.json",
+                 *(f"pass_{n}/confirmed.json" for n in range(1, artifact.passes + 1)))
+        evidence = {name: _record(root / name) for name in names}
         _binaries(compiler)
         host.offline(report["guard"])
         _guard(root, start, report["guard"], active=False)
@@ -528,8 +535,12 @@ def materialize(confirmed: str, composition: str, tex: bytes,
                 and report.get("active_processes_before_close") == 0
                 and report.get("job_closed") is True):
             try:
+                host.require(evidence == {name: _record(root / name) for name in evidence}
+                             and request["code"] == _code(),
+                             "compilation evidence changed after closure")
                 host.require(artifact == _result(root, request, pin), "artifact changed after closure")
                 _guard(root, start, report["guard"], active=False)
+                report["evidence"] = evidence
                 report["status"] = "COMPILED_PENDING_REVIEW"
             except BaseException as exc:
                 error = exc

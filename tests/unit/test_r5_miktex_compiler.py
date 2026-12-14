@@ -194,3 +194,104 @@ def test_offline_rejection_before_worker(tmp_path, monkeypatch):
         c.materialize(*subject(), root, tmp_path / "pdflatex.exe")
     assert json.loads((root / "supervision.json").read_bytes())["status"] == "STOPPED"
     assert not (root / "work").exists()
+
+
+@pytest.mark.parametrize("fault", [None, "assign", "proof", "active", "close", "changed"])
+def test_supervised_materialization_closure(tmp_path, monkeypatch, fault):
+    """Exercise the actual parent and pass shell with synthetic OS operations."""
+    import os
+
+    root = tmp_path / "new"
+    python = tmp_path / "python.exe"
+    python.write_bytes(b"synthetic interpreter")
+    monkeypatch.setattr(c.sys, "executable", str(python))
+    monkeypatch.setattr(c.host, "require_host", lambda: None)
+    monkeypatch.setattr(c.host, "in_exact_job", lambda name: True)
+    monkeypatch.setattr(c, "_binaries", lambda path: None)
+    monkeypatch.setattr(c, "_verify_resources", lambda path: None)
+    monkeypatch.setattr(c, "_guard", lambda *a, **k: None)
+    monkeypatch.setattr(c.host, "offline", lambda report: None)
+    events = []
+    native_calls = []
+    name = "Local\\R5-extraction-" + "a" * 32
+
+    class Job:
+        def __init__(self):
+            self.name = name
+
+        def assign(self, proc):
+            assert not (root / "job_assigned.json").exists()
+            events.append("assign")
+            if fault == "assign":
+                raise RuntimeError("synthetic assignment failure")
+
+        def active(self):
+            return int(fault == "active")
+
+        def peak(self):
+            return 0
+
+        def close(self):
+            events.append("close")
+            if fault == "close":
+                raise RuntimeError("synthetic close failure")
+            if fault == "changed":
+                (root / "worker.log").write_bytes(b"changed after validation")
+
+    class Process:
+        pid = 123
+        returncode = None
+
+        def poll(self):
+            if self.returncode is None and (root / "job_assigned.json").exists():
+                gate = c._load(root / "job_assigned.json")
+                request_raw = c._read(root / "request.json")
+                request = json.loads(request_raw)
+                proof = dict(gate, worker_pid=self.pid,
+                             parent_pid=os.getpid() + int(fault == "proof"),
+                             exact_job_member=True)
+                c._write(root / "job_membership.json", c._json(proof))
+                c._write(root / "preflight.json", b"{}")
+                calls = synthetic_run(root, request, monkeypatch, (False,))
+                result = c._passes(root, request, name)
+                native_calls.extend(calls)
+                c._write(root / "worker_result.json", c._json({
+                    "request": c._sha(request_raw), **result}))
+                self.returncode = 0
+            return self.returncode
+
+        def kill(self):
+            events.append("kill")
+            self.returncode = -1
+
+        def wait(self, timeout):
+            assert self.returncode is not None
+            return self.returncode
+
+    monkeypatch.setattr(c.host, "Job", Job)
+    monkeypatch.setattr(c.subprocess, "Popen", lambda *a, **k: Process())
+    if fault is None:
+        artifact = c.materialize(*subject(), root, tmp_path / "pdflatex.exe")
+        report = c._load(root / "supervision.json")
+        assert artifact.sha256 == c._sha(artifact.pdf.read_bytes())
+        assert report["status"] == "COMPILED_PENDING_REVIEW"
+        assert report["job_closed"] is True and report["active_processes_before_close"] == 0
+        assert report["evidence"]["worker_result.json"] == c._record(root / "worker_result.json")
+    else:
+        with pytest.raises(RuntimeError):
+            c.materialize(*subject(), root, tmp_path / "pdflatex.exe")
+        assert c._load(root / "supervision.json")["status"] == "STOPPED"
+    assert events.count("assign") == events.count("close") == 1
+    assert len(native_calls) == (0 if fault == "assign" else 1)
+    assert not (root / "pass_2").exists()
+
+
+def test_preflight_binary_record_tampered(tmp_path):
+    c._write(tmp_path / "preflight.json", c._json({
+        "compiler": {"bytes": c.COMPILER[0], "sha256": "0" * 64},
+        "finder": {"bytes": c.FINDER[0], "sha256": c.FINDER[1]},
+        "resources": {name: {} for name in c.RESOURCES},
+        "flags": c.FLAGS, "font_candidates": {},
+    }))
+    with pytest.raises(RuntimeError, match="preflight inventory"):
+        c._verify_resources(tmp_path)
