@@ -1161,3 +1161,46 @@ def test_configured_translation_uses_existing_confirmation(configured_translatio
         translate_configured_document(*args)
     assert calls == [1]
     assert len(sends) == (0 if failure == "supervisor" else 3)
+
+
+def test_observed_snapshot_roundtrip(captured):
+    from apps.lab import r5_t2_snapshot as snapshot
+    document = _prepare_observed(captured, scientific_problems=("known source finding",))
+    raw, pin = snapshot.encode_document(document)
+    restored = snapshot.decode_document(raw, pin)
+    assert restored == document
+    assert prep.prepare_document_objectives(restored) == prep.prepare_document_objectives(document)
+    assert snapshot.encode_document(restored) == (raw, pin)
+
+
+def test_snapshot_rejects_historical_reference(captured):
+    from apps.lab import r5_t2_snapshot as snapshot
+    with pytest.raises(ProtectedUnitError, match="observed preparation"):
+        snapshot.encode_document(prepare(captured))
+
+
+@pytest.mark.parametrize("failure", ["pin", "plan", "blob", "schema", "metadata", "duplicate", "size"])
+def test_snapshot_rejects_changed_transfer(captured, monkeypatch, failure):
+    from apps.lab import r5_t2_snapshot as snapshot
+    raw, pin = snapshot.encode_document(_prepare_observed(captured))
+    if failure == "pin":
+        pin = "0" * 64
+    elif failure == "size":
+        monkeypatch.setattr(snapshot, "MAX_SNAPSHOT_BYTES", len(raw) - 1)
+    elif failure == "duplicate":
+        raw = raw[:-1] + b', "plan": "duplicate"}'
+        pin = prep.sha(raw)
+    else:
+        row = json.loads(raw)
+        if failure == "plan":
+            row["plan"] = "0" * 64
+        elif failure == "blob":
+            row["evidence"]["source"]["sha256"] = "0" * 64
+        elif failure == "schema":
+            row["evidence"]["blocks"][0]["unexpected"] = 1
+        elif failure == "metadata":
+            row["evidence"]["pages"][0]["number"] = True
+        raw = json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        pin = prep.sha(raw)
+    with pytest.raises(ValueError):
+        snapshot.decode_document(raw, pin)
