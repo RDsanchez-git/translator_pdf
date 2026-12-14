@@ -1,4 +1,4 @@
-"""Native Windows measurement supervision; no generation or product dispatch.
+"""Native Windows T2 supervision; no product dispatch.
 
 Temporary child, exact Job gate, bounded custody, independently pinned inputs.
 The trusted caller approves the exact request, not just a boolean setting.
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from collections.abc import Callable
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -217,41 +218,59 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
         host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder),
                      "measurement resource overlap")
     folder.mkdir(exist_ok=False)
+    raw, pin = snapshot.encode_document(document)
+    host.require(pin == request["snapshot_sha256"], "snapshot changed")
+    inputs = (("request.json", _canonical(request)), ("mandate.json", mandate),
+              ("document.json", raw), ("vocabulary.json", vocabulary))
+
+    def validate(request_pin: str, mandate_pin: str) -> tuple[tuple[bytes, bytes, str], ...]:
+        host.require(_inputs(folder, request) == (document, vocabulary), "measurement input changed")
+        return _measurements(folder, document, vocabulary, request_pin, mandate_pin)
+
+    result, _ = _supervise(folder, resources, request, inputs, mandate_pin, start, "probe",
+                          "MEASUREMENT_COMPLETE_NO_GENERATION",
+                          lambda report, tick: _guard(folder, request, report, tick), validate)
+    return result
+
+
+def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request: dict[str, Any],
+               inputs: tuple[tuple[str, bytes], ...], mandate_pin: str, start: float,
+               mode: str, status: str, guard: Callable[[dict[str, Any], float], None],
+               validate: Callable[[str, str], Any], extra_args: tuple[str, ...] = (),
+               ) -> tuple[Any, dict[str, Any]]:
+    """Shared parent lifecycle; mode-specific admission remains with caller."""
     report: dict[str, Any] = {"status": "STOPPED", "errors": [], "guard": {}}
     job: host.Job | None = None
     proc: subprocess.Popen[bytes] | None = None
     failure: BaseException | None = None
-    measured: tuple[tuple[bytes, bytes, str], ...] = ()
+    result: Any = None
     normal = False
     try:
-        _guard(folder, request, report["guard"], start)
+        guard(report["guard"], start)
         host.offline(report["guard"])
-        raw, pin = snapshot.encode_document(document)
-        host.require(pin == request["snapshot_sha256"], "snapshot changed")
         request_raw = _canonical(request)
         request_pin = prep.sha(request_raw)
-        for name, data in (("request.json", request_raw), ("mandate.json", mandate),
-                           ("document.json", raw), ("vocabulary.json", vocabulary)):
+        for name, data in inputs:
             effect._write(folder / name, data)
         temp = folder / "local_temp"
         temp.mkdir()
         env = server._environment(resources.binroot, temp)
-        _guard(folder, request, report["guard"], start)
+        guard(report["guard"], start)
         with (folder / "worker.log").open("xb") as log:
             job = host.Job()
             proc = subprocess.Popen([request["python"], "-I", "-S", "-B", str(Path(__file__).resolve()),
                                      "--folder", str(folder), "--job", job.name,
-                                     "--request-pin", request_pin, "--mandate-pin", mandate_pin],
+                                     "--request-pin", request_pin, "--mandate-pin", mandate_pin, *extra_args],
                                     cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             job.assign(proc)
             gate = {"job_name": job.name, "launcher_pid": proc.pid,
-                    "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": "probe"}
+                    "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
             last_net = time.monotonic()
             while proc.poll() is None:
-                _guard(folder, request, report["guard"], start)
+                guard(report["guard"], start)
                 if time.monotonic() - last_net >= 15:
                     host.offline(report["guard"])
                     last_net = time.monotonic()
@@ -262,13 +281,13 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
                          "measurement abnormal return")
         host.verify_proof(host.load(folder / "job_membership.json"), gate)
         host.require(host.load(folder / "job_assigned.json") == gate, "measurement gate changed")
-        host.require(_read(folder / "request.json", OUTPUT_BYTES) == request_raw
-                     and _read(folder / "mandate.json", OUTPUT_BYTES) == mandate
-                     and _inputs(folder, request) == (document, vocabulary), "measurement input changed")
-        measured = _measurements(folder, document, vocabulary, request_pin, mandate_pin)
-        _guard(folder, request, report["guard"], start)
+        for name, data in inputs:
+            host.require(_read(folder / name, len(data)) == data, "supervision input changed")
+        host.require(request["code"] == _pins(), "supervision code changed")
+        result = validate(request_pin, mandate_pin)
+        guard(report["guard"], start)
         host.offline(report["guard"])
-        _guard(folder, request, report["guard"], start)
+        guard(report["guard"], start)
         report["log_sha256"] = host.sha(folder / "worker.log")
         report["result_sha256"] = host.sha(folder / "worker_result.json")
         report["gate_sha256"] = host.sha(folder / "job_assigned.json")
@@ -300,12 +319,12 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
         if failure is not None:
             report["errors"].append(str(failure))
         if normal:
-            report["status"] = "MEASUREMENT_COMPLETE_NO_GENERATION"
+            report["status"] = status
         host.dump(folder / "supervision.json", report)
     if failure is not None:
         raise failure
     host.require(normal, "measurement closure not verified")
-    return measured
+    return result, report
 
 
 if __name__ == "__main__":
