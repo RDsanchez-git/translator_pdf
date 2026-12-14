@@ -12,7 +12,7 @@ import ntpath
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import PreparedDocument
-from core.chunking.protected_unit import require
+from core.chunking.protected_unit import RestoredUnit, require
 from infra.adapters import index_translate_runtime as runtime
 
 
@@ -100,3 +100,28 @@ def verify_observations(
         require(next(steps, None) is None, "observation coverage differs")
         require(raw == _observation_bytes(objective.digest, candidate, prompt, pin, actual),
                 "observation binding or canonical bytes differ")
+
+def execute_document(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
+    resources: runtime.IndexTranslateResources,
+    supervise: Callable[
+        [runtime.IndexTranslateResources, PreparedDocument,
+         tuple[tuple[bytes, bytes, str], ...], bytes,
+         tuple[tuple[effect.ReservedEffect, str], ...]],
+        tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]],
+    ],
+) -> tuple[RestoredUnit, ...]:
+    """Trusted parent connection. The supervisor must establish physical closure.
+
+    Not an authorization or physical supervisor by itself. No retry, rollback
+    or receipt writes until all returned observations have been revalidated.
+    """
+    require(ntpath.normcase(str(resources.model)) == ntpath.normcase(effect._model()),
+            "model differs from effect authority")
+    reservations = effect.reserve_document(document, measurements, vocabulary_json, mandates)
+    observations, transports, closure = supervise(
+        resources, document, measurements, vocabulary_json, reservations)
+    verify_observations(document, measurements, vocabulary_json, resources.model, observations)
+    return effect.confirm_document(document, measurements, vocabulary_json, reservations,
+                                   transports, closure)
