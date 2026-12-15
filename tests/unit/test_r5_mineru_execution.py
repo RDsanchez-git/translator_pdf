@@ -329,3 +329,51 @@ def test_configured_factory_import_does_not_require_legacy_provider(monkeypatch)
     monkeypatch.setattr(builtins, "__import__", guarded)
     namespace = runpy.run_path(str(Path(factory.__file__).resolve()))
     assert callable(namespace["prepare_configured_document"])
+
+
+def test_common_worker_wait_samples_guard_and_network(monkeypatch):
+    events = []
+    ticks = iter((0, 0, 15, 15))
+    results = iter((None, None, 0))
+    network = {}
+    monkeypatch.setattr(host.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+
+    def offline(report):
+        assert report is network
+        events.append("offline")
+
+    monkeypatch.setattr(host, "offline", offline)
+    host.wait_worker(SimpleNamespace(poll=lambda: next(results)),
+                     lambda: events.append("guard"), network)
+    assert events == ["guard", ("sleep", .5), "guard", "offline", ("sleep", .5)]
+
+
+def test_common_worker_wait_does_not_sample_after_return(monkeypatch):
+    monkeypatch.setattr(host.time, "monotonic", lambda: 0)
+    monkeypatch.setattr(host.time, "sleep", lambda _: pytest.fail("unexpected sleep"))
+    monkeypatch.setattr(host, "offline", lambda _: pytest.fail("unexpected network sample"))
+    host.wait_worker(SimpleNamespace(poll=lambda: 0),
+                     lambda: pytest.fail("unexpected guard"), {})
+
+
+@pytest.mark.parametrize("failure", ["guard", "offline"])
+def test_common_worker_wait_propagates_failure(monkeypatch, failure):
+    events = []
+    ticks = iter((0, 15))
+    monkeypatch.setattr(host.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(host.time, "sleep", lambda _: pytest.fail("sleep after failure"))
+
+    def guard():
+        events.append("guard")
+        if failure == "guard":
+            raise RuntimeError("guard")
+
+    def offline(_):
+        events.append("offline")
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(host, "offline", offline)
+    with pytest.raises(RuntimeError, match=failure):
+        host.wait_worker(SimpleNamespace(poll=lambda: None), guard, {})
+    assert events == (["guard"] if failure == "guard" else ["guard", "offline"])

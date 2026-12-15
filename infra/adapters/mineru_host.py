@@ -169,6 +169,18 @@ def offline(report: dict[str, Any]) -> None:
             "external network active or unknown")
 
 
+def wait_worker(proc: subprocess.Popen[bytes], guard: Callable[[], None],
+                network_report: dict[str, Any]) -> None:
+    """Wait for an already assigned worker; the caller owns validation and cleanup."""
+    last_net = time.monotonic()
+    while proc.poll() is None:
+        guard()
+        if time.monotonic() - last_net >= 15:
+            offline(network_report)
+            last_net = time.monotonic()
+        time.sleep(.5)
+
+
 def sample(root: Path, record: dict[str, Any], start: float, limit: float) -> None:
     ram, commit = memory()
     disk = shutil.disk_usage(root).free
@@ -267,6 +279,29 @@ class Job:
             if not self.k.CloseHandle(self.h):
                 raise _error()
             self.h = None
+
+
+def close_worker(job: Job | None, proc: subprocess.Popen[bytes] | None,
+                 report: dict[str, Any]) -> None:
+    """Collect T2/compiler closure observations; never decide success here."""
+    if job is not None:
+        try:
+            report["active_processes_before_close"] = job.active()
+            report["peak_job_commit_bytes"] = job.peak()
+        except Exception as exc:
+            report["errors"].append(str(exc))
+        try:
+            job.close()
+            report["job_closed"] = True
+        except Exception as exc:
+            report["errors"].append(str(exc))
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+        except Exception as exc:
+            report["errors"].append(str(exc))
 
 
 def in_exact_job(name: str) -> bool:

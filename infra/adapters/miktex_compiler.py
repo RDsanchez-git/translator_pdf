@@ -489,13 +489,8 @@ def materialize(confirmed: str, composition: str, tex: bytes,
                     "helper_sha256": request["code"]["miktex_compiler.py"], "mode": "capture"}
             _write(root / "gate.tmp", _json(gate))
             (root / "gate.tmp").rename(root / "job_assigned.json")
-            last_net = time.monotonic()
-            while proc.poll() is None:
-                _guard(root, start, report["guard"], active=True)
-                if time.monotonic() - last_net >= 15:
-                    host.offline(report["guard"])
-                    last_net = time.monotonic()
-                time.sleep(.5)
+            host.wait_worker(proc, lambda: _guard(root, start, report["guard"], active=True),
+                             report["guard"])
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
@@ -518,24 +513,7 @@ def materialize(confirmed: str, composition: str, tex: bytes,
     except BaseException as exc:
         error = exc
     finally:
-        if job is not None:
-            try:
-                report["active_processes_before_close"] = job.active()
-                report["peak_job_commit_bytes"] = job.peak()
-            except Exception as exc:
-                report["errors"].append(str(exc))
-            try:
-                job.close()
-                report["job_closed"] = True
-            except Exception as exc:
-                report["errors"].append(str(exc))
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=10)
-            except Exception as exc:
-                report["errors"].append(str(exc))
+        host.close_worker(job, proc, report)
         if error is not None:
             report["errors"].append(str(error))
         if (artifact is not None and error is None and not report["errors"]

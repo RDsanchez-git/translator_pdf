@@ -290,13 +290,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
                     "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
-            last_net = time.monotonic()
-            while proc.poll() is None:
-                guard(report["guard"], start)
-                if time.monotonic() - last_net >= 15:
-                    host.offline(report["guard"])
-                    last_net = time.monotonic()
-                time.sleep(.5)
+            host.wait_worker(proc, lambda: guard(report["guard"], start), report["guard"])
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
@@ -318,24 +312,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
     except BaseException as exc:
         failure = exc
     finally:
-        if job is not None:
-            try:
-                report["active_processes_before_close"] = job.active()
-                report["peak_job_commit_bytes"] = job.peak()
-            except Exception as exc:
-                report["errors"].append(str(exc))
-            try:
-                job.close()
-                report["job_closed"] = True
-            except Exception as exc:
-                report["errors"].append(str(exc))
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=10)
-            except Exception as exc:
-                report["errors"].append(str(exc))
+        host.close_worker(job, proc, report)
         normal = (normal and report.get("active_processes_before_close") == 0
                   and report.get("job_closed") is True and not report["errors"])
         if failure is not None:
