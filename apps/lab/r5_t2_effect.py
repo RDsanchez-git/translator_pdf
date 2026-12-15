@@ -304,10 +304,49 @@ def _verify_document_reservations(
                 "attempt protocol missing")
 
 
+def _selected_indices(requests: tuple[PreparedRequest, ...],
+                      selection: tuple[str, ...] | None) -> tuple[int, ...]:
+    effects = tuple(effect_digest(request) for request in requests)
+    require(len(set(effects)) == len(effects), "duplicate document effect")
+    if selection is None:
+        return tuple(range(len(requests)))
+    require(type(selection) is tuple and all(type(item) is str for item in selection)
+            and 0 < len(selection) < len(effects), "invalid document selection")
+    selected = set(selection)
+    indices = tuple(i for i, digest in enumerate(effects) if digest in selected)
+    require(tuple(effects[i] for i in indices) == selection, "document selection differs")
+    return indices
+
+
+def _admit_selection(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
+    selection: tuple[str, ...] | None,
+) -> tuple[tuple[PreparedRequest, ...], tuple[int, ...]]:
+    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    indices = _selected_indices(requests, selection)
+    require(len(mandates) == len(requests), "document mandate coverage mismatch")
+    selected = set(indices)
+    previous = tuple(_validate(request, mandate, pin, allow_retake=i not in selected)
+                     for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)))
+    if selection is not None:
+        objectives = prepare_document_objectives(document)
+        for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)):
+            if i in selected:
+                continue
+            folder = _location(request)
+            _directory(folder)
+            require(previous[i] is not None or not _exists(folder / "retake"),
+                    "selected attempt conflicts with retake")
+            recover(request, mandate, pin, measurements[i][0], objectives[i])
+    return requests, indices
+
+
 def dispatch_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
     port: int, key: str, check: Callable[[], None], stop: Callable[[], None],
+    *, selection: tuple[str, ...] | None = None,
 ) -> tuple[str, ...]:
     """Serial consumption inside one trusted, exclusively supervised worker.
 
@@ -324,7 +363,9 @@ def dispatch_document(
             stop()
 
     try:
-        requests = prepare_document_requests(document, measurements, vocabulary_json)
+        complete = prepare_document_requests(document, measurements, vocabulary_json)
+        indices = _selected_indices(complete, selection)
+        requests = tuple(complete[i] for i in indices)
         # Validate even the last reservation before the first possible send.
         _verify_document_reservations(requests, reservations)
         for reservation, _ in reservations:
@@ -332,7 +373,7 @@ def dispatch_document(
             _no_effect_artifacts(reservation.directory)
 
         observed: list[str] = []
-        for (reservation, _), (prompt, _, _) in zip(reservations, measurements, strict=True):
+        for (reservation, _), (prompt, _, _) in zip(reservations, (measurements[i] for i in indices), strict=True):
             dispatch(reservation, port, key, check, stop_once)
             request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
             _started(request, mandate, folder)
@@ -352,6 +393,7 @@ def confirm_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
     observed: tuple[str, ...], closure: dict, *, allow_existing: bool = False,
+    selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Confirm all observations after the trusted supervisor verifies physical closure.
 
@@ -365,14 +407,17 @@ def confirm_document(
     require(closure == expected
             and all(type(closure[k]) is type(v) for k, v in expected.items()),
             "document supervision closure mismatch")
-    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    complete = prepare_document_requests(document, measurements, vocabulary_json)
+    indices = _selected_indices(complete, selection)
+    requests = tuple(complete[i] for i in indices)
     objectives = prepare_document_objectives(document)
+    selected_measurements = tuple(measurements[i] for i in indices)
     _verify_document_reservations(requests, reservations)
     require(len(observed) == len(requests), "document observation coverage mismatch")
 
     pending: list[tuple[ReservedEffect, bytes]] = []
     for (reservation, _), (prompt, _, _), transport_sha in zip(
-            reservations, measurements, observed, strict=True):
+            reservations, selected_measurements, observed, strict=True):
         request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
         existing = _exists(folder / "receipt.json")
         require(not existing or allow_existing, "document receipt already exists")
@@ -396,27 +441,23 @@ def confirm_document(
 
     return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
                  for (reservation, pin), (prompt, _, _), objective in zip(
-                     reservations, measurements, objectives, strict=True))
+                     reservations, selected_measurements, (objectives[i] for i in indices), strict=True))
 
 def reserve_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
+    *, selection: tuple[str, ...] | None = None,
 ) -> tuple[tuple[ReservedEffect, str], ...]:
     """Admit every mandate before reserving. Never roll back a partial reservation."""
-    requests = prepare_document_requests(document, measurements, vocabulary_json)
-    require(len(mandates) == len(requests), "document mandate coverage mismatch")
-    require(len({effect_digest(request) for request in requests}) == len(requests),
-            "duplicate document effect")
-    for request, (mandate, pin) in zip(requests, mandates, strict=True):
-        _validate(request, mandate, pin)
-    for request in requests:
+    requests, indices = _admit_selection(document, measurements, vocabulary_json, mandates, selection)
+    for i in indices:
+        request = requests[i]
         folder = _location(request)
         _directory(folder.parent.parent)
         if _exists(folder.parent):
             _directory(folder.parent)
         require(not _exists(folder), "document effect already reserved")
-    return tuple((reserve(request, mandate, pin), pin)
-                 for request, (mandate, pin) in zip(requests, mandates, strict=True))
+    return tuple((reserve(requests[i], *mandates[i]), mandates[i][1]) for i in indices)
 
 
 def recover_document(

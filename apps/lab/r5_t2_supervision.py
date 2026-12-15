@@ -64,6 +64,7 @@ _PR117_CODE_SHA256 = "8ef511b9665b8d6e971fe424b8a2c4c4263f58ee81b8f65bdfe7dcda31
 def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
     if raw == _canonical(expected):
         return expected
+    host.require(expected.get("contract") != "r5.t2.generation.v2", "closed producer code differs")
     saved = prep._read_object(raw, prep.sha(raw))
     code = saved.get("code")
     host.require(isinstance(code, dict) and set(code) == set(CODE)
@@ -409,11 +410,17 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
 
 def _generation_request(document: PreparedDocument, vocabulary: bytes,
                         resources: runtime.IndexTranslateResources, measurement: Path, pin: str,
-                        reservations: tuple[tuple[effect.ReservedEffect, str], ...]) -> dict[str, Any]:
-    return {**measurement_request(document, vocabulary, resources),
+                        reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+                        *, selection: tuple[str, ...] | None = None) -> dict[str, Any]:
+    request = {**measurement_request(document, vocabulary, resources),
             "contract": "r5.t2.generation.v1", "measurement": str(measurement),
             "measurement_pin": pin, "effects": [
                 {"candidate": r.request.digest, "mandate": p} for r, p in reservations]}
+    if selection is not None:
+        host.require(tuple(effect.effect_digest(r.request) for r, _ in reservations) == selection,
+                     "generation selection differs")
+        request.update(contract="r5.t2.generation.v2", selection=list(selection))
+    return request
 
 
 def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> None:
@@ -435,12 +442,18 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
     vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
     document = snapshot.decode_document(raw, request["snapshot_sha256"])
     measured = admit_measurement(measurement, request["measurement_pin"], document, vocabulary, resources)
-    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    selection = None
+    if request["contract"] == "r5.t2.generation.v2":
+        host.require(isinstance(request.get("selection"), list), "generation selection differs")
+        selection = tuple(request["selection"])
+    indices = effect._selected_indices(complete, selection)
+    candidates = tuple(complete[i] for i in indices)
     reservations = tuple((effect.ReservedEffect(c, _read(effect._location(c) / "mandate.json", OUTPUT_BYTES),
                                                effect._location(c)), row["mandate"])
                          for c, row in zip(candidates, request["effects"], strict=True))
     host.require(_generation_request(document, vocabulary, resources, measurement,
-                                     request["measurement_pin"], reservations) == request,
+                                     request["measurement_pin"], reservations, selection=selection) == request,
                  "generation request differs")
     effect._verify_document_reservations(candidates, reservations)
     for reservation, pin in reservations:
@@ -462,7 +475,8 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
 
     def consume(port: int, key: str, live: Callable[[], None], stop: Callable[[], None]) -> tuple[str, ...]:
         return session.dispatch_verified_document(document, measured, vocabulary, reservations,
-                                                  resources.model, port, key, live, stop, record)
+                                                  resources.model, port, key, live, stop, record,
+                                                  selection=selection)
 
     observed = server.run_server(resources, folder, job_name, report, check, consume)
     host.dump(folder / "worker_result.json", {"request": request_pin, "mandate": mandate_pin,
@@ -496,9 +510,12 @@ def _generation_outputs(
     folder: Path, document: PreparedDocument, measured: tuple[tuple[bytes, bytes, str], ...],
     vocabulary: bytes, model: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
     request_pin: str, binding_pin: str, *, result_pin: str | None = None,
+    selection: tuple[str, ...] | None = None,
 ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
     """Validate outputs of the same worker before confirmation, live or readmitted."""
-    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    indices = effect._selected_indices(complete, selection)
+    candidates = tuple(complete[i] for i in indices)
     effect._verify_document_reservations(candidates, reservations)
     raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
     result = prep._read_object(raw_result, prep.sha(raw_result) if result_pin is None else result_pin)
@@ -522,11 +539,11 @@ def _generation_outputs(
     host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
     observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
                          for i, pin in enumerate(rows, 1))
-    session.verify_observations(document, measured, vocabulary, model, observations)
+    session.verify_observations(document, measured, vocabulary, model, observations, selection=selection)
     host.require(isinstance(result["transports"], list)
                  and len(result["transports"]) == len(reservations), "generation transport coverage differs")
     transports = tuple(result["transports"])
-    for (reservation, _), (prompt, _, _), pin in zip(reservations, measured, transports, strict=True):
+    for (reservation, _), (prompt, _, _), pin in zip(reservations, (measured[i] for i in indices), transports, strict=True):
         effect._started(reservation.request, reservation.mandate, reservation.directory)
         raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
         host.require(prep.sha(raw) == pin, "generation transport pin differs")
@@ -538,7 +555,8 @@ def _generation_outputs(
 def supervise_generation(resources: runtime.IndexTranslateResources, document: PreparedDocument,
                          measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
                          reservations: tuple[tuple[effect.ReservedEffect, str], ...],
-                         measurement: Path, measurement_pin: str, folder: Path
+                         measurement: Path, measurement_pin: str, folder: Path,
+                         *, selection: tuple[str, ...] | None = None,
                          ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
     """Concrete trusted supervisor; never writes a confirmed receipt."""
     host.require_host()
@@ -546,13 +564,15 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                  "generation measurement differs")
     candidates = prep.prepare_document_requests(document, measured, vocabulary)
-    effect._verify_document_reservations(candidates, reservations)
+    indices = effect._selected_indices(candidates, selection)
+    effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
     for reservation, pin in reservations:
         effect._validate(reservation.request, reservation.mandate, pin)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
     validate_generation_folder(folder, measurement, resources, candidates)
-    request = _generation_request(document, vocabulary, resources, measurement, measurement_pin, reservations)
+    request = _generation_request(document, vocabulary, resources, measurement, measurement_pin,
+                                  reservations, selection=selection)
     binding = _canonical(request["effects"])
     raw, _ = snapshot.encode_document(document)
     inputs = (("request.json", _canonical(request)), ("mandate.json", binding),
@@ -563,7 +583,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
         host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                      "generation measurement changed")
         return _generation_outputs(folder, document, measured, vocabulary, resources.model,
-                                   reservations, request_pin, binding_pin)
+                                   reservations, request_pin, binding_pin, selection=selection)
 
     result, report = _supervise(folder, resources, request, inputs, prep.sha(binding), start, "capture",
                                 "GENERATION_COMPLETE_UNCONFIRMED",

@@ -29,6 +29,7 @@ def translate_configured_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     measurements: tuple[tuple[bytes, bytes, str], ...], vocabulary_json: bytes,
     mandates: tuple[tuple[bytes, str], ...], supervise: Supervisor,
+    *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Development wiring; supervisor and mandates must be established externally."""
     provider = _REGISTRY.get(config.provider_id)
@@ -36,13 +37,14 @@ def translate_configured_document(
         raise ValueError("unsupported translation provider/profile")
     return translate_document(
         document, lambda prepared: provider(prepared, measurements, vocabulary_json,
-                                            mandates, config.resources, supervise))
+                                            mandates, config.resources, supervise, selection=selection))
 
 
 def translate_native_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
+    *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
     if config.provider_id not in _REGISTRY or config.profile != prep.profile_digest():
@@ -58,10 +60,10 @@ def translate_native_document(
                   ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
         return supervision.supervise_generation(resources, prepared, measured, vocabulary,
                                                 reservations, measurement_folder,
-                                                measurement_pin, generation_folder)
+                                                measurement_pin, generation_folder, selection=selection)
 
     return translate_configured_document(config, document, measurements, vocabulary_json,
-                                         mandates, supervise)
+                                         mandates, supervise, selection=selection)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +140,7 @@ def reconcile_native_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path, generation_pin: str,
+    *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Complete missing receipts from an independently pinned normal closure.
 
@@ -150,13 +153,11 @@ def reconcile_native_document(
             "model differs from effect authority")
     measured = supervision.admit_measurement(
         measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
-    candidates = prep.prepare_document_requests(document, measured, vocabulary_json)
-    require(len(candidates) == len(mandates), "document mandate coverage mismatch")
-    for candidate, (mandate, pin) in zip(candidates, mandates, strict=True):
-        effect._validate(candidate, mandate, pin)
-    reservations = tuple((effect.ReservedEffect(c, m, effect._location(c)), p)
-                         for c, (m, p) in zip(candidates, mandates, strict=True))
-    effect._verify_document_reservations(candidates, reservations)
+    candidates, indices = effect._admit_selection(document, measured, vocabulary_json, mandates, selection)
+    reservations = tuple((effect.ReservedEffect(candidates[i], mandates[i][0],
+                                                effect._location(candidates[i])), mandates[i][1])
+                         for i in indices)
+    effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
     require(all(not effect._exists(r.directory / "retake") for r, _ in reservations),
             "selected attempt conflicts with retake")
 
@@ -175,7 +176,8 @@ def reconcile_native_document(
     request_raw = supervision._read(folder / "request.json", supervision.OUTPUT_BYTES)
     request = supervision._closed_request(
         request_raw, supervision._generation_request(document, vocabulary_json, config.resources,
-                                                     measurement_folder, measurement_pin, reservations))
+                                                     measurement_folder, measurement_pin, reservations,
+                                                     selection=selection))
     binding = supervision._canonical(request["effects"])
     raw, _ = snapshot.encode_document(document)
     for name, data in (("request.json", request_raw), ("mandate.json", binding),
@@ -189,10 +191,12 @@ def reconcile_native_document(
     _, transports = supervision._generation_outputs(
         folder, document, measured, vocabulary_json, config.resources.model,
         reservations, prep.sha(request_raw), prep.sha(binding),
-        result_pin=report["result_sha256"])
+        result_pin=report["result_sha256"], selection=selection)
 
     closure = {k: report[k] for k in ("worker_returncode", "active_processes_at_return",
                                      "active_processes_before_close", "job_closed", "errors")}
     closure["server_stopped"] = True
-    return effect.confirm_document(document, measured, vocabulary_json, reservations,
-                                   transports, closure, allow_existing=True)
+    restored = effect.confirm_document(document, measured, vocabulary_json, reservations,
+                                       transports, closure, allow_existing=True, selection=selection)
+    return restored if selection is None else effect.recover_document(
+        document, measured, vocabulary_json, mandates)

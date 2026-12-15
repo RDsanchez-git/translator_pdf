@@ -1407,7 +1407,10 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
                                      "reconcile_request", "reconcile_observation",
                                      "reconcile_transport", "reconcile_receipt",
                                      "reconcile_historical", "reconcile_unknown",
-                                     "reconcile_inventory", "reconcile_proof"])
+                                     "reconcile_inventory", "reconcile_proof",
+                                     "partial", "partial_reconcile", "partial_order", "partial_unknown",
+                                     "partial_missing", "partial_corrupt", "partial_reserved",
+                                     "partial_duplicate", "partial_empty", "partial_full"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1453,8 +1456,11 @@ def test_native_translation_integral_supervision(captured, document_measurements
     current_job = None
     token_calls = []
 
+    confirmed_before = set()
+
     def no_receipts():
-        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+        assert {i for i, r in enumerate(requests)
+                if (effect._location(r) / "receipt.json").exists()} == confirmed_before
 
     class Vocabulary:
         def __init__(self, binroot, model, check):
@@ -1608,6 +1614,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
              "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
              "modalities": {"vision": False, "video": False, "audio": False}}
     checked = []
+    selected_indices = (0, 2) if failure is not None and failure.startswith("partial") else (0, 1, 2)
 
     def http(port, key, path, body=None):
         assert (port, key) == (12345, "synthetic-key")
@@ -1627,11 +1634,12 @@ def test_native_translation_integral_supervision(captured, document_measurements
         return 200, {"tokens": ids}
 
     def send(port, key, body, target, check, stop):
-        assert len(checked) == len(requests)
+        assert len(checked) == len(selected_indices)
         no_receipts()
         check()
-        assert body == requests[len(sends)].body
-        target.write_bytes(streams[len(sends)])
+        index = selected_indices[len(sends)]
+        assert body == requests[index].body
+        target.write_bytes(streams[index])
         sends.append(body)
 
     monkeypatch.setattr(runtime, "request", http)
@@ -1639,6 +1647,87 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure == "destination":
         generation.mkdir()
     args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure is not None and failure.startswith("partial"):
+        from apps.bootstrap.translation_factory import reconcile_native_document
+
+        selection = tuple(effect.effect_digest(requests[i]) for i in selected_indices)
+        # Establish the complement on the same original subject, with the
+        # canonical single-effect protocol and synthetic transport only.
+        if failure != "partial_missing":
+            reservation = effect.reserve(requests[1], *mandates[1])
+            monkeypatch.setattr(effect, "send_once", lambda *a: a[3].write_bytes(streams[1]))
+            effect.dispatch(reservation, 12345, "synthetic", lambda: None, lambda: None)
+            closure = {**_synthetic_closure(), "effect": effect.effect_digest(requests[1]),
+                       "started_sha256": prep.sha(effect._started(
+                           requests[1], mandates[1][0], reservation.directory)),
+                       "transport_sha256": prep.sha(streams[1]), "http_status": 200}
+            effect.confirm(requests[1], *mandates[1], measured[1][0], closure)
+            confirmed_before.add(1)
+            monkeypatch.setattr(effect, "send_once", send)
+        if failure == "partial_order":
+            selection = selection[::-1]
+        elif failure == "partial_unknown":
+            selection = (selection[0], "0" * 64)
+        elif failure == "partial_duplicate":
+            selection = (selection[0], selection[0])
+        elif failure == "partial_empty":
+            selection = ()
+        elif failure == "partial_full":
+            selection = tuple(effect.effect_digest(r) for r in requests)
+        elif failure == "partial_corrupt":
+            (effect._location(requests[1]) / "receipt.json").write_bytes(b"{}")
+        elif failure == "partial_reserved":
+            effect.reserve(requests[-1], *mandates[-1])
+        before = _authority_snapshot()
+        if failure not in ("partial", "partial_reconcile"):
+            with pytest.raises((ValueError, RuntimeError, OSError, KeyError)):
+                translate_native_document(*args, selection=selection)
+            assert _authority_snapshot() == before
+            assert len(jobs) == 1 and not sends and not generation.exists()
+            return
+        if failure == "partial_reconcile":
+            original = effect._write
+
+            def fail_last(path, data):
+                if path == effect._location(requests[-1]) / "receipt.json":
+                    raise OSError("synthetic partial receipt failure")
+                original(path, data)
+
+            monkeypatch.setattr(effect, "_write", fail_last)
+            with pytest.raises(OSError, match="partial receipt failure"):
+                translate_native_document(*args, selection=selection)
+            monkeypatch.setattr(effect, "_write", original)
+            before_reconcile = _authority_snapshot()
+            report_pin = sup.host.sha(generation / "supervision.json")
+
+            def forbidden(*args, **kwargs):
+                pytest.fail("reconciliation must not launch or send")
+
+            monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+            monkeypatch.setattr(runtime, "request", forbidden)
+            monkeypatch.setattr(effect, "send_once", forbidden)
+            restored = reconcile_native_document(*args, report_pin, selection=selection)
+            after = _authority_snapshot()
+            assert len(after) == len(before_reconcile) + 1
+            assert all(after[k] == v for k, v in before_reconcile.items())
+            monkeypatch.setattr(effect, "_write", forbidden)
+            assert reconcile_native_document(*args, report_pin, selection=selection) == restored
+            assert _authority_snapshot() == after
+        else:
+            restored = translate_native_document(*args, selection=selection)
+        assert len(restored) == 3 and jobs[-1].closed and not worker_errors
+        assert restored == effect.recover_document(document, measured, vocabulary, mandates)
+        after = _authority_snapshot()
+        assert all(after[k] == v for k, v in before.items())
+        assert len(jobs) == 2 and sends == [requests[i].body for i in selected_indices]
+        assert len(token_calls) == 3 and len(checked) == 2
+        saved = sup.host.load(generation / "request.json")
+        assert saved["contract"] == "r5.t2.generation.v2" and saved["selection"] == list(selection)
+        assert saved["effects"] == [
+            {"candidate": requests[i].digest, "mandate": mandates[i][1]} for i in selected_indices]
+        assert saved["snapshot_sha256"] == request["snapshot_sha256"]
+        assert not (generation / "000003.observation.json").exists()
+        return
     if failure is not None and failure.startswith("reconcile"):
         from apps.bootstrap.translation_factory import reconcile_native_document
 
@@ -1890,3 +1979,14 @@ def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
     else:
         with pytest.raises((RuntimeError, ValueError)):
             sup._closed_request(raw, expected)
+
+def test_partial_closed_request_rejects_historical_producer(monkeypatch):
+    from apps.lab import r5_t2_supervision as sup
+
+    historical = {path: "a" * 64 for path in sup.CODE}
+    current = {path: "b" * 64 for path in sup.CODE}
+    monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(historical)))
+    expected = {"contract": "r5.t2.generation.v2", "code": current, "selection": ["effect"]}
+    assert sup._closed_request(sup._canonical(expected), expected) == expected
+    with pytest.raises((ValueError, RuntimeError), match="producer code"):
+        sup._closed_request(sup._canonical(dict(expected, code=historical)), expected)
