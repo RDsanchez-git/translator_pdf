@@ -1406,7 +1406,8 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
                                      "reconcile", "reconcile_pin", "reconcile_stopped",
                                      "reconcile_request", "reconcile_observation",
                                      "reconcile_transport", "reconcile_receipt",
-                                     "reconcile_historical", "reconcile_unknown"])
+                                     "reconcile_historical", "reconcile_unknown",
+                                     "reconcile_inventory", "reconcile_proof"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1675,6 +1676,19 @@ def test_native_translation_integral_supervision(captured, document_measurements
                 stream.write(b" ")
         elif failure == "reconcile_receipt":
             (effect._location(requests[0]) / "receipt.json").write_bytes(b"{}")
+        elif failure == "reconcile_inventory":
+            (generation / "unexpected.json").write_bytes(b"{}")
+        elif failure == "reconcile_proof":
+            proof_path = generation / "job_membership.json"
+            proof = sup.host.load(proof_path)
+            proof["exact_job_member"] = False
+            proof_path.write_text(json.dumps(proof), encoding="utf-8")
+            # Independently admit the altered report to exercise proof validation,
+            # not merely the outer hash guard.
+            report = sup.host.load(report_path)
+            report["proof_sha256"] = sup.host.sha(proof_path)
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            generation_pin = sup.host.sha(report_path)
         if failure in ("reconcile_historical", "reconcile_unknown"):
             original_code = sup._pins()
             if failure == "reconcile_historical":

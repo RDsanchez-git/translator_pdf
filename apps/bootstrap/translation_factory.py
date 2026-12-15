@@ -172,14 +172,6 @@ def reconcile_native_document(
                       ("gate_sha256", "job_assigned.json"), ("proof_sha256", "job_membership.json")):
         require(host.sha(folder / name) == report[key], "generation custody differs")
 
-    expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
-                "job_assigned.json", "job_membership.json", "worker_result.json",
-                "worker.log", "llama-server.log", "local_temp", "temp", "supervision.json"}
-    expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
-    require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
-    for p in folder.iterdir():
-        require(host.plain(p).is_dir() if p.name in ("local_temp", "temp")
-                else host.plain(p).is_file(), "generation artifact type differs")
     request_raw = supervision._read(folder / "request.json", supervision.OUTPUT_BYTES)
     request = supervision._closed_request(
         request_raw, supervision._generation_request(document, vocabulary_json, config.resources,
@@ -194,29 +186,13 @@ def reconcile_native_document(
             and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
             "generation gate differs")
     host.verify_proof(host.load(folder / "job_membership.json"), gate)
-    result = prep._read_object(
-        supervision._read(folder / "worker_result.json", supervision.OUTPUT_BYTES),
-        report["result_sha256"])
-    require(result["request"] == prep.sha(request_raw) and result["mandate"] == prep.sha(binding),
-            "generation result binding differs")
-    server = result["server"]
-    require(server["model_launch_attempted"] is True and server["server_stopped"] is True
-            and server["intentional_server_termination"] is True
-            and type(server["server_returncode"]) is int, "generation server closure differs")
-    rows, transports = result["observations"], result["transports"]
-    require(isinstance(rows, list) and isinstance(transports, list)
-            and len(rows) == len(transports) == len(candidates), "generation result coverage differs")
-    observations = tuple((supervision._read(folder / f"{i:06d}.observation.json",
-                                           supervision.OUTPUT_BYTES), pin)
-                         for i, pin in enumerate(rows, 1))
-    session.verify_observations(document, measured, vocabulary_json, config.resources.model, observations)
+    _, transports = supervision._generation_outputs(
+        folder, document, measured, vocabulary_json, config.resources.model,
+        reservations, prep.sha(request_raw), prep.sha(binding),
+        result_pin=report["result_sha256"])
 
     closure = {k: report[k] for k in ("worker_returncode", "active_processes_at_return",
                                      "active_processes_before_close", "job_closed", "errors")}
     closure["server_stopped"] = True
-    for (reservation, _), transport in zip(reservations, transports, strict=True):
-        require(prep.sha(supervision._read(reservation.directory / "transport.sse",
-                                          16 * host.MIB)) == transport,
-                "generation transport pin differs")
     return effect.confirm_document(document, measured, vocabulary_json, reservations,
-                                   tuple(transports), closure, allow_existing=True)
+                                   transports, closure, allow_existing=True)

@@ -492,6 +492,49 @@ def validate_generation_folder(folder: Path, measurement: Path, resources: runti
                      "generation authority volume differs")
 
 
+def _generation_outputs(
+    folder: Path, document: PreparedDocument, measured: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary: bytes, model: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+    request_pin: str, binding_pin: str, *, result_pin: str | None = None,
+) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
+    """Validate outputs of the same worker before confirmation, live or readmitted."""
+    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    effect._verify_document_reservations(candidates, reservations)
+    raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
+    result = prep._read_object(raw_result, prep.sha(raw_result) if result_pin is None else result_pin)
+    expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
+                "job_assigned.json", "job_membership.json", "worker_result.json",
+                "worker.log", "llama-server.log", "local_temp", "temp"}
+    if result_pin is not None:
+        expected.add("supervision.json")
+    expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
+    host.require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
+    for p in folder.iterdir():
+        host.require(host.plain(p).is_dir() if p.name in ("local_temp", "temp") else host.plain(p).is_file(),
+                     "generation artifact type differs")
+    host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
+                 "generation result binding differs")
+    state = result["server"]
+    host.require(state["model_launch_attempted"] is True and state["server_stopped"] is True
+                 and state["intentional_server_termination"] is True
+                 and type(state["server_returncode"]) is int, "generation server closure differs")
+    rows = result["observations"]
+    host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
+    observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
+                         for i, pin in enumerate(rows, 1))
+    session.verify_observations(document, measured, vocabulary, model, observations)
+    host.require(isinstance(result["transports"], list)
+                 and len(result["transports"]) == len(reservations), "generation transport coverage differs")
+    transports = tuple(result["transports"])
+    for (reservation, _), (prompt, _, _), pin in zip(reservations, measured, transports, strict=True):
+        effect._started(reservation.request, reservation.mandate, reservation.directory)
+        raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
+        host.require(prep.sha(raw) == pin, "generation transport pin differs")
+        effect.parse_response(raw, reservation.request.body, prompt, effect._model())
+    return observations, transports
+
+
+
 def supervise_generation(resources: runtime.IndexTranslateResources, document: PreparedDocument,
                          measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
                          reservations: tuple[tuple[effect.ReservedEffect, str], ...],
@@ -517,37 +560,10 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     folder.mkdir(exist_ok=False)
 
     def validate(request_pin: str, binding_pin: str) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
-        raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
-        result = prep._read_object(raw_result, prep.sha(raw_result))
-        expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
-                    "job_assigned.json", "job_membership.json", "worker_result.json",
-                    "worker.log", "llama-server.log", "local_temp", "temp"}
-        expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
-        host.require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
-        for p in folder.iterdir():
-            host.require(host.plain(p).is_dir() if p.name in ("local_temp", "temp") else host.plain(p).is_file(),
-                         "generation artifact type differs")
-        host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
-                     "generation result binding differs")
-        state = result["server"]
-        host.require(state["model_launch_attempted"] is True and state["server_stopped"] is True
-                     and state["intentional_server_termination"] is True
-                     and type(state["server_returncode"]) is int, "generation server closure differs")
         host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                      "generation measurement changed")
-        rows = result["observations"]
-        host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
-        observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
-                             for i, pin in enumerate(rows, 1))
-        session.verify_observations(document, measured, vocabulary, resources.model, observations)
-        transports = tuple(result["transports"])
-        host.require(len(transports) == len(reservations), "generation transport coverage differs")
-        for (reservation, _), (prompt, _, _), pin in zip(reservations, measured, transports, strict=True):
-            effect._started(reservation.request, reservation.mandate, reservation.directory)
-            raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
-            host.require(prep.sha(raw) == pin, "generation transport pin differs")
-            effect.parse_response(raw, reservation.request.body, prompt, effect._model())
-        return observations, transports
+        return _generation_outputs(folder, document, measured, vocabulary, resources.model,
+                                   reservations, request_pin, binding_pin)
 
     result, report = _supervise(folder, resources, request, inputs, prep.sha(binding), start, "capture",
                                 "GENERATION_COMPLETE_UNCONFIRMED",
