@@ -7,13 +7,15 @@ The excluded R1 executor and its private constructor must stay absent.
 from __future__ import annotations
 
 import ast
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def _tree(relative: str) -> ast.Module:
-    return ast.parse((ROOT / relative).read_text(encoding="utf-8"), filename=relative)
+    with tokenize.open(ROOT / relative) as source:
+        return ast.parse(source.read(), filename=relative)
 
 
 def _def(tree: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
