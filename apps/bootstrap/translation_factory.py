@@ -25,6 +25,13 @@ Supervisor = Callable[
 _REGISTRY = {TranslationProviderId.INDEX_TRANSLATE: session.execute_document}
 
 
+def _admit_configuration(config: DocumentTranslationConfiguration) -> None:
+    if config.provider_id not in _REGISTRY or config.profile != prep.profile_digest():
+        raise ValueError("unsupported translation provider/profile")
+    require(ntpath.normcase(str(config.resources.model)) == ntpath.normcase(effect._model()),
+            "model differs from effect authority")
+
+
 def translate_configured_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     measurements: tuple[tuple[bytes, bytes, str], ...], vocabulary_json: bytes,
@@ -32,9 +39,8 @@ def translate_configured_document(
     *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Development wiring; supervisor and mandates must be established externally."""
-    provider = _REGISTRY.get(config.provider_id)
-    if provider is None or config.profile != prep.profile_digest():
-        raise ValueError("unsupported translation provider/profile")
+    _admit_configuration(config)
+    provider = _REGISTRY[config.provider_id]
     return translate_document(
         document, lambda prepared: provider(prepared, measurements, vocabulary_json,
                                             mandates, config.resources, supervise, selection=selection))
@@ -47,8 +53,7 @@ def translate_native_document(
     *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
-    if config.provider_id not in _REGISTRY or config.profile != prep.profile_digest():
-        raise ValueError("unsupported translation provider/profile")
+    _admit_configuration(config)
     measurements = supervision.admit_measurement(
         measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
     candidates = prep.prepare_document_requests(document, measurements, vocabulary_json)
@@ -86,10 +91,7 @@ def recover_native_document(
     This is not a transactional snapshot, an execution permit or a retry plan.
     In particular UNRESERVED describes local absence, not a proven no-start.
     """
-    if config.provider_id not in _REGISTRY or config.profile != prep.profile_digest():
-        raise ValueError("unsupported translation provider/profile")
-    require(ntpath.normcase(str(config.resources.model)) == ntpath.normcase(effect._model()),
-            "model differs from effect authority")
+    _admit_configuration(config)
     measurements = supervision.admit_measurement(
         measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
     requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
@@ -147,10 +149,7 @@ def reconcile_native_document(
     Trusted serial caller, quiescent authority, original ordinary mandates.
     No generation, retake, process launch or replacement of existing receipts.
     """
-    if config.provider_id not in _REGISTRY or config.profile != prep.profile_digest():
-        raise ValueError("unsupported translation provider/profile")
-    require(ntpath.normcase(str(config.resources.model)) == ntpath.normcase(effect._model()),
-            "model differs from effect authority")
+    _admit_configuration(config)
     measured = supervision.admit_measurement(
         measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
     candidates, indices = effect._admit_selection(document, measured, vocabulary_json, mandates, selection)

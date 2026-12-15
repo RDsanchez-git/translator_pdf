@@ -1990,3 +1990,37 @@ def test_partial_closed_request_rejects_historical_producer(monkeypatch):
     assert sup._closed_request(sup._canonical(expected), expected) == expected
     with pytest.raises((ValueError, RuntimeError), match="producer code"):
         sup._closed_request(sup._canonical(dict(expected, code=historical)), expected)
+
+@pytest.mark.parametrize("entry", ["native", "recover", "reconcile"])
+@pytest.mark.parametrize("failure", ["provider", "profile", "model"])
+def test_native_entries_share_configuration_admission(configured_translation, monkeypatch, entry, failure):
+    from apps.bootstrap import translation_factory as factory
+
+    document, _, _, vocab, requests, mandates, config = configured_translation
+    if failure == "provider":
+        config = replace(config, provider_id="unknown")
+    elif failure == "profile":
+        config = replace(config, profile="0" * 64)
+    else:
+        config = replace(config, resources=replace(
+            config.resources, model=config.resources.binroot / "other.gguf"))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid configuration must not enter measurement or authority")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", forbidden)
+    for name in ("reserve", "reserve_document", "recover", "confirm", "dispatch", "_write"):
+        monkeypatch.setattr(effect, name, forbidden)
+    measure = config.resources.binroot / "measure"
+    generate = config.resources.binroot / "generate"
+    args = (config, document, vocab, measure, "0" * 64, mandates)
+    before = _authority_snapshot()
+    with pytest.raises(ValueError, match="unsupported translation provider/profile|model differs"):
+        if entry == "native":
+            factory.translate_native_document(*args, generate)
+        elif entry == "recover":
+            factory.recover_native_document(*args)
+        else:
+            factory.reconcile_native_document(*args, generate, "0" * 64)
+    assert _authority_snapshot() == before
+    assert not measure.exists() and not generate.exists()
