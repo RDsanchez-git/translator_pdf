@@ -2401,3 +2401,20 @@ def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, t
                 tmp_path / "compilation-new", execution_authorized=fault != "compile_unauthorized")
     assert not reads and len(calls) == 2 and _authority_snapshot() == before
     assert not any((tmp_path / name).exists() for name in ("capture-new", "generation-new", "compilation-new"))
+
+
+@pytest.mark.parametrize("subject", ["capture_case", "measurement_folder"])
+def test_configured_pdf_delivery_protects_input_evidence(configured_recovery_subject, subject):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+
+    config, source, inputs, _, reads, calls, _ = configured_recovery_subject
+    root = inputs[subject]
+    root.mkdir(exist_ok=True)
+    destination = root / "unexpected.pdf"
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    authority = _authority_snapshot()
+    with pytest.raises(ValueError, match="PDF destination overlaps input evidence"):
+        recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert not destination.exists()
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    assert not reads and len(calls) == 2 and _authority_snapshot() == authority

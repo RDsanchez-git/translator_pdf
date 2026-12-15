@@ -5,6 +5,7 @@ supplied by the trusted caller. Missing or inconsistent evidence never grants
 permission to repeat an effect.
 """
 from dataclasses import dataclass
+from os.path import abspath
 from pathlib import Path
 
 from apps.bootstrap.extraction_config import DocumentExtractionConfiguration
@@ -122,6 +123,12 @@ def recover_configured_pdf(
 ) -> CompiledDocument:
     """Recover only the same confirmed subject; optionally deliver its exact PDF."""
     _admit_configuration(config)
+    if destination is not None:
+        target = Path(abspath(destination))
+        require(not target.is_relative_to(Path(abspath(capture_case)))
+                and not target.is_relative_to(Path(abspath(measurement_folder)))
+                and target != Path(abspath(capture_aggregate)),
+                "PDF destination overlaps input evidence")
     document = prepare_capture_document(
         capture_case, source, capture_aggregate,
         expected_receipt_sha256=capture_receipt_pin,

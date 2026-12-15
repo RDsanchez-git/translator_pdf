@@ -7,6 +7,12 @@
 
 > **Cómo leer este Atlas.** «Código verificado» = comportamiento que puede seguirse en el commit pinneado. «Observado por owner» = salida local atribuible a una corrida C0–C4 y conservada en actas. «No demostrado» = propiedad que los ensayos/código no permiten afirmar. Si el código evoluciona, este Atlas no certifica automáticamente el nuevo HEAD. Los paths y símbolos son una instantánea, no un mecanismo universal de descubrimiento de servicios externos.
 
+## Nota de contraste R5 — PR119 (2026-12-15)
+
+Esta nota **no reancla ni sustituye la cartografía histórica** que sigue: se coteja el delta de la rama de desarrollo de PR119, HEAD `54f624359d876a98c5e22ec8133589431d41dfec` (CI49620129726 SUCCESS), baseline integrada PR118 `7684637b941b11828f6c103f95d45e9ae5a1d8a9`. La fila R1 de §2 describe el inventario de `6818e86`, no la presencia actual en PR119: `legacy_translate_async.py`, `build_pipeline` y `_build_context_stack` fueron retirados por `6f93c78`; el rechazador explícito de la CLI y los consumidores históricos compartidos permanecen. C4/T06 pasó tras la corrección de codificación en `5cab749`.
+
+La frontera de desarrollo R5 `apps/bootstrap/document_pipeline.py` conecta extracción/preparación, medición, traducción confirmada, composición, compilación y recuperación/entrega por configuración común y llamadas con mandatos/pines separados; no está conectada a la CLI productiva histórica. Las pruebas sintéticas de conexión y replays PR117/PR118 acreditan únicamente sus alcances. `apps/cli/pdf_product.py`, OCR/G3/G5, AST, SQLite y Tectonic históricos conservan consumidores y no se declaran sucedidos globalmente. No hay cutover, nueva ruta productiva seleccionada, certificación científica ni autorización de despliegue: `PRODUCT_DISPATCH BLOCKED`. Disposición y límites: [DC-14 §§13.23–13.31](../../pipeline_professionalization/DC/DC-14.md). El resto de este Atlas conserva su sujeto y anclaje originales; su actualización integral queda condicionada a sucesión aprobada y cambio efectivo de la ruta seleccionada.
+
 ## 0. Qué es el producto y dónde termina la acreditación
 
 **Contrato operativo:** admitir un PDF identificado por SHA-256 de sus bytes, convertirlo en AST y plan contextual durables, resolver unidades `PRESERVE`/`TRANSLATE`/`PARTIAL` en G3, materializar proyecciones por nodo y entregar el PDF ensamblado por G5 mediante una única línea de ejecución soportada.
