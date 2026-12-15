@@ -1402,7 +1402,10 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
 
 
 @pytest.mark.parametrize("failure", [None, "destination", "tokens", "observation", "transport",
-                                     "inventory", "return", "descendants", "proof", "close"])
+                                     "inventory", "return", "descendants", "proof", "close",
+                                     "reconcile", "reconcile_pin", "reconcile_stopped",
+                                     "reconcile_request", "reconcile_observation",
+                                     "reconcile_transport", "reconcile_receipt"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1634,6 +1637,68 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure == "destination":
         generation.mkdir()
     args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure is not None and failure.startswith("reconcile"):
+        from apps.bootstrap.translation_factory import reconcile_native_document
+
+        original = effect._write
+
+        def fail_second(path, data):
+            if path == effect._location(requests[1]) / "receipt.json":
+                raise OSError("synthetic receipt write failure")
+            original(path, data)
+
+        monkeypatch.setattr(effect, "_write", fail_second)
+        with pytest.raises(OSError, match="receipt write failure"):
+            translate_native_document(*args)
+        monkeypatch.setattr(effect, "_write", original)
+        report_path = generation / "supervision.json"
+        assert sup.host.load(report_path)["status"] == "GENERATION_COMPLETE_UNCONFIRMED"
+        assert jobs[-1].closed and not worker_errors and len(sends) == 3
+        assert (effect._location(requests[0]) / "receipt.json").exists()
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests[1:])
+        generation_pin = sup.host.sha(report_path)
+        if failure == "reconcile_pin":
+            generation_pin = "0" * 64
+        elif failure == "reconcile_stopped":
+            report = sup.host.load(report_path)
+            report["status"] = "STOPPED"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            generation_pin = sup.host.sha(report_path)
+        elif failure == "reconcile_request":
+            (generation / "request.json").write_bytes(b"{}")
+        elif failure == "reconcile_observation":
+            with (generation / "000003.observation.json").open("ab") as stream:
+                stream.write(b" ")
+        elif failure == "reconcile_transport":
+            with (effect._location(requests[-1]) / "transport.sse").open("ab") as stream:
+                stream.write(b" ")
+        elif failure == "reconcile_receipt":
+            (effect._location(requests[0]) / "receipt.json").write_bytes(b"{}")
+        before = _authority_snapshot()
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("reconciliation must not launch or dispatch")
+
+        monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+        monkeypatch.setattr(runtime, "request", forbidden)
+        for name in ("reserve", "reserve_document", "retake", "dispatch", "dispatch_document", "send_once"):
+            monkeypatch.setattr(effect, name, forbidden)
+        if failure == "reconcile":
+            restored = reconcile_native_document(*args, generation_pin)
+            assert len(restored) == 3
+            assert restored == effect.recover_document(document, measured, vocabulary, mandates)
+            after = _authority_snapshot()
+            assert all(after[k] == v for k, v in before.items())
+            assert len(after) == len(before) + 2
+            monkeypatch.setattr(effect, "_write", forbidden)
+            assert reconcile_native_document(*args, generation_pin) == restored
+            assert _authority_snapshot() == after
+        else:
+            with pytest.raises((ValueError, RuntimeError)):
+                reconcile_native_document(*args, generation_pin)
+            assert _authority_snapshot() == before
+        assert len(jobs) == 2 and len(sends) == 3
+        return
     if failure is None:
         restored = translate_native_document(*args)
         assert len(restored) == 3 and jobs[-1].closed and not worker_errors
