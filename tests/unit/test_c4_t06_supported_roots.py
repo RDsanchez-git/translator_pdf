@@ -1,8 +1,8 @@
 """C4/T06: pure source checks for the supported PDF->PDF product entrypoints.
 
 No import of the application, execution, HTTP, Docker, SQLite, PDF or temp files.
-Legacy libraries remain available to historical benchmarks/tests; this only
-proves they are not started by the supported CLI/Compose/Docker roots in Git.
+Shared historical libraries remain available to benchmarks/tests.
+The excluded R1 executor and its private constructor must stay absent.
 """
 from __future__ import annotations
 
@@ -75,11 +75,13 @@ def test_t06_cli_never_imports_or_dispatches_r1_executor():
     }
     assert "handle_translate_async" not in handlers
     assert "run_admitted_pdf" in (ROOT / "apps/cli/main.py").read_text(encoding="utf-8")
-    historical = _tree("apps/cli/legacy_translate_async.py")
-    assert _def(historical, "handle_translate_async")
-    assert "build_pipeline" in (
-        ROOT / "apps/cli/legacy_translate_async.py"
-    ).read_text(encoding="utf-8")
+    assert not (ROOT / "apps/cli/legacy_translate_async.py").exists()
+    factory = _tree("apps/bootstrap/pipeline_factory.py")
+    functions = {node.name for node in factory.body
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    assert not functions & {"build_pipeline", "_build_context_stack"}
+    assert {"build_extraction_pipeline", "build_healing_pipeline",
+            "build_document_profiler"} <= functions
 
 
 def test_t06_supported_launchers_select_engine_not_r3():
@@ -95,3 +97,31 @@ def test_t06_supported_launchers_select_engine_not_r3():
     assert "runtime/engine.py" in compose_lab
     assert 'CMD ["python", "runtime/engine.py"]' in dockerfile
     assert 'translator-pdf = "apps.cli.main:main"' in project
+
+
+def test_t06_retired_r1_symbols_have_no_source_references():
+    retired = {"build_pipeline", "_build_context_stack",
+               "ChunkerProtocolAdapter", "legacy_translate_async"}
+    roots = ("apps", "audit", "bootstrap", "core", "experiments",
+             "infra", "runtime", "tests", "tools")
+    paths = sorted(path for name in roots for path in (ROOT / name).rglob("*.py"))
+    assert paths
+    references = []
+    for path in paths:
+        tree = _tree(path.relative_to(ROOT).as_posix())
+        for node in ast.walk(tree):
+            names: set[str] = set()
+            if isinstance(node, ast.Name):
+                names.add(node.id)
+            elif isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, ast.alias):
+                names.update(node.name.split("."))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.update(node.module.split("."))
+            if names & retired:
+                references.append((path.relative_to(ROOT).as_posix(),
+                                   getattr(node, "lineno", 0), sorted(names & retired)))
+    assert not references, references

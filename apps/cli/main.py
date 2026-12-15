@@ -1,8 +1,7 @@
 """Canonical PDF->PDF CLI entrypoint: admission and foreground OCR -> G3 -> G5.
 
-R1's old async executor is deliberately NOT imported or callable here.
-Its implementation is retained in apps.cli.legacy_translate_async only for
-historical compatibility / controlled non-production usage.
+R1's excluded async executor has been retired from the source tree.
+The compatibility symbol remains fail-closed; no R1 dispatch is supported.
 """
 import os
 import sys
