@@ -1,8 +1,10 @@
 """Static composition registry for the admitted translation provider."""
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 import ntpath
-from typing import Any, Literal
+from typing import Any, Literal, TYPE_CHECKING
 from pathlib import Path
 
 from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
@@ -17,6 +19,13 @@ from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, require
 from infra.adapters.index_translate_runtime import IndexTranslateResources
 
+if TYPE_CHECKING:
+    from apps.document_reconstruction import RecoveredComposition
+    from core.compiler.rendering.document_latex import (
+        CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
+        PageStyle, Paper,
+    )
+
 Supervisor = Callable[
     [IndexTranslateResources, PreparedDocument, tuple[tuple[bytes, bytes, str], ...],
      bytes, tuple[tuple[effect.ReservedEffect, str], ...]],
@@ -30,6 +39,25 @@ def _admit_configuration(config: DocumentTranslationConfiguration) -> None:
         raise ValueError("unsupported translation provider/profile")
     require(ntpath.normcase(str(config.resources.model)) == ntpath.normcase(effect._model()),
             "model differs from effect authority")
+
+
+def measure_native_document(
+    config: DocumentTranslationConfiguration, document: PreparedDocument,
+    vocabulary_json: bytes, measurement_folder: Path, mandate: bytes, mandate_pin: str,
+) -> tuple[tuple[bytes, bytes, str], ...]:
+    """One explicitly mandated vocabulary-only session; no generation permission."""
+    _admit_configuration(config)
+    return supervision.measure_supervised(
+        document, vocabulary_json, config.resources, measurement_folder, mandate, mandate_pin)
+
+
+def _admit_native_measurements(
+    config: DocumentTranslationConfiguration, document: PreparedDocument,
+    vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
+) -> tuple[tuple[bytes, bytes, str], ...]:
+    _admit_configuration(config)
+    return supervision.admit_measurement(
+        measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
 
 
 def translate_configured_document(
@@ -53,9 +81,8 @@ def translate_native_document(
     *, selection: tuple[str, ...] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
-    _admit_configuration(config)
-    measurements = supervision.admit_measurement(
-        measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
+    measurements = _admit_native_measurements(
+        config, document, vocabulary_json, measurement_folder, measurement_pin)
     candidates = prep.prepare_document_requests(document, measurements, vocabulary_json)
     supervision.validate_generation_folder(generation_folder, measurement_folder, config.resources, candidates)
 
@@ -91,9 +118,8 @@ def recover_native_document(
     This is not a transactional snapshot, an execution permit or a retry plan.
     In particular UNRESERVED describes local absence, not a proven no-start.
     """
-    _admit_configuration(config)
-    measurements = supervision.admit_measurement(
-        measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
+    measurements = _admit_native_measurements(
+        config, document, vocabulary_json, measurement_folder, measurement_pin)
     requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
     objectives = prep.prepare_document_objectives(document)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
@@ -149,9 +175,8 @@ def reconcile_native_document(
     Trusted serial caller, quiescent authority, original ordinary mandates.
     No generation, retake, process launch or replacement of existing receipts.
     """
-    _admit_configuration(config)
-    measured = supervision.admit_measurement(
-        measurement_folder, measurement_pin, document, vocabulary_json, config.resources)
+    measured = _admit_native_measurements(
+        config, document, vocabulary_json, measurement_folder, measurement_pin)
     candidates, indices = effect._admit_selection(document, measured, vocabulary_json, mandates, selection)
     reservations = tuple((effect.ReservedEffect(candidates[i], mandates[i][0],
                                                 effect._location(candidates[i])), mandates[i][1])
@@ -199,3 +224,35 @@ def reconcile_native_document(
                                        transports, closure, allow_existing=True, selection=selection)
     return restored if selection is None else effect.recover_document(
         document, measured, vocabulary_json, mandates)
+
+
+def recover_native_composition(
+    config: DocumentTranslationConfiguration, document: PreparedDocument,
+    vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
+    mandates: tuple[tuple[bytes, str], ...],
+    *,
+    paper: Paper = "a4",
+    orientation: Orientation = "portrait",
+    font_size: int = 11,
+    margin_mm: Margins = 25,
+    navigation: Navigation = "flat",
+    binding_mm: int = 0,
+    two_sided: bool = False,
+    page_style: PageStyle = "plain",
+    page_numbering: PageNumbering = "arabic",
+    caption_alignment: CaptionAlignment = "normal",
+    caption_size: CaptionSize = "small",
+) -> RecoveredComposition:
+    """Compose only from a pinned measurement and existing complete confirmations."""
+    measured = _admit_native_measurements(
+        config, document, vocabulary_json, measurement_folder, measurement_pin)
+    # Keep the translation-only entry independent of the composition imports.
+    from apps.document_reconstruction import recover_composition
+
+    return recover_composition(
+        document, measured, vocabulary_json, mandates,
+        paper=paper, orientation=orientation, font_size=font_size,
+        margin_mm=margin_mm, navigation=navigation, binding_mm=binding_mm,
+        two_sided=two_sided, page_style=page_style, page_numbering=page_numbering,
+        caption_alignment=caption_alignment, caption_size=caption_size,
+    )

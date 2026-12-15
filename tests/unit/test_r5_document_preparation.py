@@ -13,6 +13,7 @@ from infra.adapters.index_translate_unit import restore_objective
 from infra.adapters.mineru_middle import EvidenceError
 from tests.unit import test_r5_mineru_middle as capture_fixture
 from tests.unit import test_r5_t2_effect as effect_fixture
+from tests.unit.test_r5_document_reconstruction import confirmed_document  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -1415,7 +1416,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
     from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
-    from apps.bootstrap.translation_factory import translate_native_document
+    from apps.bootstrap.translation_factory import measure_native_document, translate_native_document
     from apps.lab import r5_t2_supervision as sup
     from infra.adapters import index_translate_runtime as runtime
     from types import SimpleNamespace
@@ -1594,8 +1595,8 @@ def test_native_translation_integral_supervision(captured, document_measurements
                               "request": prep.sha(sup._canonical(request)),
                               "offline_confirmed": True, "personal_use_license_confirmed": True,
                               "vocabulary_only_authorized": True, "generation_authorized": False})
-    measured = sup.measure_supervised(document, vocabulary, resources, measurement,
-                                      mandate, prep.sha(mandate))
+    measured = measure_native_document(config, document, vocabulary, measurement,
+                                       mandate, prep.sha(mandate))
     assert jobs[0].closed and not worker_errors
     assert len(token_calls) == 3
     pin = sup.host.sha(measurement / "supervision.json")
@@ -1991,7 +1992,7 @@ def test_partial_closed_request_rejects_historical_producer(monkeypatch):
     with pytest.raises((ValueError, RuntimeError), match="producer code"):
         sup._closed_request(sup._canonical(dict(expected, code=historical)), expected)
 
-@pytest.mark.parametrize("entry", ["native", "recover", "reconcile"])
+@pytest.mark.parametrize("entry", ["native", "recover", "reconcile", "measure", "compose"])
 @pytest.mark.parametrize("failure", ["provider", "profile", "model"])
 def test_native_entries_share_configuration_admission(configured_translation, monkeypatch, entry, failure):
     from apps.bootstrap import translation_factory as factory
@@ -2009,6 +2010,7 @@ def test_native_entries_share_configuration_admission(configured_translation, mo
         pytest.fail("invalid configuration must not enter measurement or authority")
 
     monkeypatch.setattr(factory.supervision, "admit_measurement", forbidden)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
     for name in ("reserve", "reserve_document", "recover", "confirm", "dispatch", "_write"):
         monkeypatch.setattr(effect, name, forbidden)
     measure = config.resources.binroot / "measure"
@@ -2020,7 +2022,55 @@ def test_native_entries_share_configuration_admission(configured_translation, mo
             factory.translate_native_document(*args, generate)
         elif entry == "recover":
             factory.recover_native_document(*args)
-        else:
+        elif entry == "reconcile":
             factory.reconcile_native_document(*args, generate, "0" * 64)
+        elif entry == "measure":
+            factory.measure_native_document(config, document, vocab, measure, b"", "0" * 64)
+        else:
+            factory.recover_native_composition(*args)
     assert _authority_snapshot() == before
     assert not measure.exists() and not generate.exists()
+
+
+def test_native_composition_uses_admitted_measurements_and_existing_authority(
+        confirmed_document, tmp_path, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+    from apps.document_reconstruction import recover_composition
+
+    direct_args, _, sends = confirmed_document
+    document, measured, vocab, mandates = direct_args
+    config = _recovery_config(tmp_path)
+    folder, pin = tmp_path / "measurement", "a" * 64
+    admissions = []
+
+    def admit(received_folder, received_pin, received_document, received_vocab, resources):
+        assert (received_folder, received_document, received_vocab, resources) == (
+            folder, document, vocab, config.resources)
+        admissions.append(received_pin)
+        if received_pin != pin:
+            raise ValueError("measurement pin differs")
+        return measured
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("composition must not dispatch, measure, or mutate authority")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
+                 "dispatch", "dispatch_document", "send_once", "_write"):
+        monkeypatch.setattr(effect, name, forbidden)
+    before = _authority_snapshot()
+    expected = recover_composition(*direct_args)
+    args = (config, document, vocab, folder, pin, mandates)
+    with pytest.raises(ValueError, match="measurement pin differs"):
+        factory.recover_native_composition(config, document, vocab, folder, "0" * 64, mandates)
+    first = factory.recover_native_composition(*args)
+    assert first == expected == factory.recover_native_composition(*args)
+    changed = factory.recover_native_composition(*args, paper="letter", font_size=12)
+    assert changed == recover_composition(*direct_args, paper="letter", font_size=12)
+    assert changed.confirmed_input_digest == first.confirmed_input_digest
+    assert changed.composition_digest != first.composition_digest
+    assert changed.scientific_problems == first.scientific_problems == document.scientific_problems
+    assert admissions == ["0" * 64, pin, pin, pin]
+    assert _authority_snapshot() == before and len(sends) == 1 and not folder.exists()
