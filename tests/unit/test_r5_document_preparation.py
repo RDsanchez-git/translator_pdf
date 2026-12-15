@@ -2270,3 +2270,134 @@ def test_configured_pdf_rejects_inconsistent_subject(configured_recovery_subject
     assert not destination.exists() and _authority_snapshot() == before
     assert len(reads) == (1 if fault == "destination_overlap" else 0)
     assert len(calls) == 2
+
+
+def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, monkeypatch):
+    from apps.bootstrap import document_pipeline as pipeline, provider_factory, translation_factory
+    from infra.adapters import miktex_compiler as compiler
+    from infra.adapters.mineru_execution import MinerUInvocation
+
+    config, source, inputs, artifact, reads, calls, _ = configured_recovery_subject
+    config = replace(config, compiler=tmp_path / "pdflatex.exe")
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab, folder, pin, mandates = (inputs[k] for k in (
+        "vocabulary_json", "measurement_folder", "measurement_pin", "mandates"))
+    measured = translation_factory.supervision.admit_measurement(
+        folder, pin, document, vocab, config.translation.resources)
+    restored = effect.recover_document(document, measured, vocab, mandates)
+    invocation = MinerUInvocation(tmp_path / "fresh-capture", tmp_path / "preflight",
+                                  "c" * 64, True, True, True, True)
+    generation, workspace = tmp_path / "fresh-generation", tmp_path / "fresh-compilation"
+    measure_mandate, measure_pin = b"synthetic measurement mandate", "d" * 64
+    events = []
+
+    def extract(resources, received, data):
+        assert (resources, received, data) == (config.extraction.resources, invocation, source)
+        events.append("extract")
+        return document.evidence
+
+    def measure(doc, vocabulary, resources, received_folder, mandate, mandate_pin):
+        assert (doc, vocabulary, resources, received_folder, mandate, mandate_pin) == (
+            document, vocab, config.translation.resources, folder, measure_mandate, measure_pin)
+        events.append("measure")
+        return measured
+
+    def generate(received_config, doc, vocabulary, received_folder, received_pin,
+                 received_mandates, generation_folder, *, selection):
+        assert (received_config, doc, vocabulary, received_folder, received_pin,
+                received_mandates, generation_folder, selection) == (
+            config.translation, document, vocab, folder, pin, mandates, generation, None)
+        events.append("generate")
+        return restored
+
+    def materialize(confirmed, composition_pin, tex, assets, root, binary):
+        assert (confirmed, composition_pin, tex, assets, root, binary) == (
+            composition.confirmed_input_digest, composition.composition_digest,
+            composition.tex, composition.assets, workspace, config.compiler)
+        events.append("compile")
+        return artifact
+
+    monkeypatch.setattr(provider_factory, "extract_mineru", extract)
+    monkeypatch.setattr(translation_factory.supervision, "measure_supervised", measure)
+    monkeypatch.setattr(translation_factory, "translate_native_document", generate)
+    monkeypatch.setattr(compiler, "materialize", materialize)
+    before = _authority_snapshot()
+    prepared = pipeline.prepare_configured_pdf(
+        config, source, invocation=invocation, scientific_problems=document.scientific_problems)
+    assert prepared == document and events == ["extract"]
+    assert pipeline.measure_configured_pdf(config, prepared, vocab, folder,
+                                           measure_mandate, measure_pin) == measured
+    assert events == ["extract", "measure"]
+    assert pipeline.translate_configured_pdf(config, prepared, vocab, folder, pin,
+                                             mandates, generation) == restored
+    assert events == ["extract", "measure", "generate"]
+    composition = pipeline.compose_configured_pdf(config, prepared, vocab, folder, pin, mandates)
+    assert composition.composition_digest == inputs["composition_pin"]
+    assert events == ["extract", "measure", "generate"]
+    result = pipeline.compile_configured_pdf(config, composition, inputs["composition_pin"],
+                                              workspace, execution_authorized=True)
+    assert result.artifact == artifact and result.scientific_problems == document.scientific_problems
+    assert result.confirmed_input_digest == composition.confirmed_input_digest
+    assert events == ["extract", "measure", "generate", "compile"]
+    assert not reads and len(calls) == 2 and _authority_snapshot() == before
+    assert not any(p.exists() for p in (invocation.output, generation, workspace))
+
+
+@pytest.mark.parametrize("fault", ["prepare_config", "measure_profile", "translate_profile",
+                                  "compose_profile", "compile_config", "compiler_missing",
+                                  "compile_unauthorized", "composition_pin"])
+def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, tmp_path, monkeypatch, fault):
+    from apps.bootstrap import document_pipeline as pipeline, translation_factory
+    from infra.adapters.mineru_execution import MinerUInvocation
+
+    config, source, inputs, _, reads, calls, _ = configured_recovery_subject
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab, folder, pin, mandates = (inputs[k] for k in (
+        "vocabulary_json", "measurement_folder", "measurement_pin", "mandates"))
+    composition = pipeline.compose_configured_pdf(config, document, vocab, folder, pin, mandates)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("incompatible stage entered native generation")
+
+    monkeypatch.setattr(translation_factory, "translate_native_document", forbidden)
+    before = _authority_snapshot()
+    if fault == "prepare_config":
+        bad = replace(config, translation=replace(config.translation, profile="unadmitted"))
+        invocation = MinerUInvocation(tmp_path / "capture-new", tmp_path / "preflight",
+                                      "c" * 64, True, True, True, True)
+        with pytest.raises(ValueError, match="unsupported translation provider/profile"):
+            pipeline.prepare_configured_pdf(bad, source, invocation=invocation)
+    elif fault in ("measure_profile", "translate_profile", "compose_profile"):
+        bad_document = replace(document, evidence=replace(document.evidence, profile="unadmitted"))
+        with pytest.raises(ValueError, match="document extraction profile differs"):
+            if fault == "measure_profile":
+                pipeline.measure_configured_pdf(config, bad_document, vocab, folder, b"", pin)
+            elif fault == "translate_profile":
+                pipeline.translate_configured_pdf(config, bad_document, vocab, folder, pin,
+                                                  mandates, tmp_path / "generation-new")
+            else:
+                pipeline.compose_configured_pdf(config, bad_document, vocab, folder, pin, mandates)
+    else:
+        if fault != "compiler_missing":
+            config = replace(config, compiler=tmp_path / "pdflatex.exe")
+        if fault == "compile_config":
+            config = replace(config, translation=replace(config.translation, profile="unadmitted"))
+        reason = {"compile_config": "unsupported translation provider/profile",
+                  "compiler_missing": "explicit compiler configuration required",
+                  "compile_unauthorized": "compilation authorization required",
+                  "composition_pin": "composition pin differs"}[fault]
+        with pytest.raises(ValueError, match=reason):
+            pipeline.compile_configured_pdf(
+                config, composition,
+                "0" * 64 if fault == "composition_pin" else inputs["composition_pin"],
+                tmp_path / "compilation-new", execution_authorized=fault != "compile_unauthorized")
+    assert not reads and len(calls) == 2 and _authority_snapshot() == before
+    assert not any((tmp_path / name).exists() for name in ("capture-new", "generation-new", "compilation-new"))
