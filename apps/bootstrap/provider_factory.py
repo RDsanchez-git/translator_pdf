@@ -51,9 +51,13 @@ def prepare_configured_document(
     Provider-specific resources stay in its configuration; no fallback to the
     legacy AST factory. The common preparation consumer is provider-neutral.
     """
-    if config.provider_id != ExtractionProviderId.MINERU or config.profile != PROFILE:
-        raise ValueError("unsupported extraction provider/profile")
+    admit_document_extraction(config)
     return extract_and_prepare(
         source, lambda data: extract_mineru(config.resources, invocation, data),
         expected_profile=config.profile, scientific_problems=scientific_problems,
     )
+
+
+def admit_document_extraction(config: DocumentExtractionConfiguration) -> None:
+    if config.provider_id != ExtractionProviderId.MINERU or config.profile != PROFILE:
+        raise ValueError("unsupported extraction provider/profile")

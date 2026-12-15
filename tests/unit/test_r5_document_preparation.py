@@ -2074,3 +2074,177 @@ def test_native_composition_uses_admitted_measurements_and_existing_authority(
     assert changed.scientific_problems == first.scientific_problems == document.scientific_problems
     assert admissions == ["0" * 64, pin, pin, pin]
     assert _authority_snapshot() == before and len(sends) == 1 and not folder.exists()
+
+
+@pytest.fixture
+def configured_recovery_subject(tmp_path, monkeypatch):
+    from apps.bootstrap.document_pipeline import DocumentPipelineConfiguration
+    from apps.bootstrap.extraction_config import DocumentExtractionConfiguration, ExtractionProviderId
+    from apps.bootstrap import translation_factory
+    from apps.document_reconstruction import recover_composition
+    from infra.adapters import miktex_compiler as compiler
+    from infra.adapters.mineru_execution import MinerUConfiguration
+    from infra.adapters.mineru_middle import PROFILE
+
+    # New synthetic capture with a JPEG-shaped asset. Do not change the
+    # historical fixture that deliberately preserves arbitrary asset bytes.
+    original = capture_fixture._kwargs
+
+    def jpeg_kwargs(*args, **kwargs):
+        out = original(*args, **kwargs)
+        asset = b"\xff\xd8\xfftest\xff\xd9"
+        out["assets"]["images/figure.jpg"] = asset
+        receipt = json.loads(out["receipt_json"])
+        for row in receipt["artifacts"]:
+            if row["path"] == "official/images/figure.jpg":
+                row.update(sha256=prep.sha(asset), bytes=len(asset))
+        out["receipt_json"] = json.dumps(receipt).encode()
+        out["expected_receipt_sha256"] = prep.sha(out["receipt_json"])
+        return out
+
+    monkeypatch.setattr(capture_fixture, "_kwargs", jpeg_kwargs)
+    case, source, receipt_pin, aggregate, aggregate_pin = capture_fixture._supervised_capture(
+        tmp_path.resolve())
+    document = prep.prepare_capture_document(
+        case, source, aggregate, expected_receipt_sha256=receipt_pin,
+        expected_aggregate_sha256=aggregate_pin, scientific_problems=("synthetic finding",))
+    objectives = prep.prepare_document_objectives(document)
+    attrs = [4] * 248044 + [2] * 276
+    vocab = json.dumps({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
+                        "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))}).encode()
+    monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(vocab))
+    measurements = []
+    for index, obj in enumerate(objectives):
+        prompt = ("<|im_start|>user\n" + obj.user_message
+                  + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode()
+        ids = [*prep.PREFIX, 123 + index, *prep.SUFFIX]
+        raw = json.dumps({"prompt_sha256": prep.sha(prompt), "input_tokens": len(ids),
+                          "token_ids": ids, "reserve": prep.RESERVE, "context": prep.CONTEXT,
+                          "fits": True, "add_special": True, "parse_special": True,
+                          "enable_thinking": False, "objective_digest": obj.digest,
+                          "profile_digest": prep.profile_digest()}).encode()
+        measurements.append((prompt, raw, prep.sha(raw)))
+    measured = tuple(measurements)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measured, vocab)
+    reservations, streams = [], []
+    for request, objective, (prompt, _, _) in zip(requests, objectives, measured, strict=True):
+        mandate = json.dumps(effect.mandate_fields(request)).encode()
+        pin = prep.sha(mandate)
+        reservations.append((effect.reserve(request, mandate, pin), pin))
+        text = "Traducción " + " ".join(
+            "{v" + str(i) + "}" for i in range(len(objective.unit.protected)))
+        streams.append(effect_fixture.stream((request, mandate, pin, prompt, objective), text))
+    reserved = document, objectives, measured, vocab, tuple(reservations), tuple(streams)
+    observed, calls = _observe_document(reserved, monkeypatch)
+    effect.confirm_document(document, measured, vocab, tuple(reservations), observed,
+                            _synthetic_closure())
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    composition = recover_composition(document, measured, vocab, mandates, paper="letter")
+    config = DocumentPipelineConfiguration(
+        DocumentExtractionConfiguration(ExtractionProviderId.MINERU, PROFILE,
+                                        MinerUConfiguration(tmp_path, tmp_path, 60)),
+        _recovery_config(tmp_path), paper="letter")
+    folder, measurement_pin = tmp_path / "measurement", "a" * 64
+    workspace, compilation_pin = tmp_path / "compilation", "b" * 64
+    workspace.mkdir()
+    pdf = workspace / "document.pdf"
+    raw_pdf = b"%PDF-1.7\nsynthetic transfer witness\n%%EOF"
+    pdf.write_bytes(raw_pdf)
+    artifact = compiler.CompiledArtifact(pdf, prep.sha(raw_pdf), len(raw_pdf), 1, 1, False)
+    reads = []
+
+    def admit(folder_arg, pin, doc, vocabulary, resources):
+        assert (folder_arg, doc, vocabulary, resources) == (
+            folder, document, vocab, config.translation.resources)
+        if pin != measurement_pin:
+            raise ValueError("measurement pin differs")
+        return measured
+
+    def readmit(confirmed, pin, tex, assets, root, report):
+        assert (confirmed, pin, tex, assets, root) == (
+            composition.confirmed_input_digest, composition.composition_digest,
+            composition.tex, composition.assets, workspace)
+        if report != compilation_pin:
+            raise ValueError("compilation pin differs")
+        reads.append(report)
+        return artifact
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("recovery must not perform an effect or mutate translation authority")
+
+    monkeypatch.setattr(translation_factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(translation_factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(translation_factory.supervision, "supervise_generation", forbidden)
+    monkeypatch.setattr(compiler, "readmit", readmit)
+    monkeypatch.setattr(compiler, "materialize", forbidden)
+    from apps.bootstrap import provider_factory
+    monkeypatch.setattr(provider_factory, "extract_mineru", forbidden)
+    for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
+                 "dispatch", "dispatch_document", "send_once", "_write"):
+        monkeypatch.setattr(effect, name, forbidden)
+    inputs = dict(capture_case=case, capture_receipt_pin=receipt_pin,
+                  capture_aggregate=aggregate, capture_aggregate_pin=aggregate_pin,
+                  vocabulary_json=vocab, measurement_folder=folder, measurement_pin=measurement_pin,
+                  mandates=mandates, composition_pin=composition.composition_digest,
+                  compilation_workspace=workspace, compilation_pin=compilation_pin,
+                  scientific_problems=document.scientific_problems)
+    return config, source, inputs, artifact, reads, calls, tuple(reservations)
+
+
+def test_configured_pdf_recovery_and_delivery(configured_recovery_subject, tmp_path):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+
+    config, source, inputs, artifact, reads, calls, _ = configured_recovery_subject
+    before = _authority_snapshot()
+    recovered = recover_configured_pdf(config, source, **inputs)
+    assert recovered.artifact == artifact
+    destination = tmp_path / "translated.pdf"
+    delivered = recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert delivered.artifact.pdf == destination
+    assert destination.read_bytes() == artifact.pdf.read_bytes()
+    assert delivered.scientific_problems == recovered.scientific_problems == ("synthetic finding",)
+    assert delivered.confirmed_input_digest == recovered.confirmed_input_digest
+    assert delivered.composition_digest == recovered.composition_digest == inputs["composition_pin"]
+    stat = destination.stat()
+    assert recover_configured_pdf(config, source, **inputs, destination=destination) == delivered
+    assert destination.stat().st_mtime_ns == stat.st_mtime_ns
+    assert _authority_snapshot() == before and len(reads) == 3 and calls
+
+
+@pytest.mark.parametrize("fault", ["extract_provider", "extract_profile", "translate_profile",
+                                  "source", "receipt", "aggregate", "measurement",
+                                  "mandate", "composition", "compilation", "missing_receipt",
+                                  "destination_overlap"])
+def test_configured_pdf_rejects_inconsistent_subject(configured_recovery_subject, tmp_path, fault):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+    from apps.bootstrap.extraction_config import ExtractionProviderId
+
+    config, source, inputs, artifact, reads, calls, reservations = configured_recovery_subject
+    destination = tmp_path / "translated.pdf"
+    if fault == "extract_provider":
+        config = replace(config, extraction=replace(config.extraction, provider_id=ExtractionProviderId.PYMUPDF))
+    elif fault == "extract_profile":
+        config = replace(config, extraction=replace(config.extraction, profile="unadmitted"))
+    elif fault == "translate_profile":
+        config = replace(config, translation=replace(config.translation, profile="unadmitted"))
+    elif fault == "source":
+        source += b"changed"
+    elif fault in ("receipt", "aggregate", "measurement", "composition", "compilation"):
+        keys = {"receipt": "capture_receipt_pin", "aggregate": "capture_aggregate_pin",
+                "measurement": "measurement_pin", "composition": "composition_pin",
+                "compilation": "compilation_pin"}
+        inputs[keys[fault]] = "0" * 64
+    elif fault == "mandate":
+        mandates = inputs["mandates"]
+        inputs["mandates"] = ((mandates[0][0], "0" * 64), *mandates[1:])
+    elif fault == "missing_receipt":
+        (reservations[-1][0].directory / "receipt.json").unlink()
+    else:
+        destination = artifact.pdf.parent / "unexpected.pdf"
+    before = _authority_snapshot()
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert not destination.exists() and _authority_snapshot() == before
+    assert not reads or fault == "destination_overlap"
