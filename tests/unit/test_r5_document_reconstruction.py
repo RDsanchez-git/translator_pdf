@@ -144,3 +144,27 @@ def test_render_failure_can_be_recovered_without_effect(confirmed_document):
     assert snapshot(folder) == before
     assert recover_composition(*args).tex
     assert len(calls) == 1 and snapshot(folder) == before
+
+
+def test_composition_uses_common_document_recovery(confirmed_document, monkeypatch):
+    args, folder, calls = confirmed_document
+    before = snapshot(folder)
+    expected = recover_composition(*args)
+    recover = effect.recover_document
+    invocations = []
+
+    def observe(*received):
+        invocations.append(received)
+        return recover(*received)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("composition recovery must not mutate effect authority")
+
+    monkeypatch.setattr(effect, "recover_document", observe)
+    for name in ("reserve", "reserve_document", "dispatch", "dispatch_document",
+                 "confirm", "confirm_document", "_write", "send_once"):
+        monkeypatch.setattr(effect, name, forbidden)
+
+    assert recover_composition(*args) == expected
+    assert invocations == [args]
+    assert snapshot(folder) == before and len(calls) == 1
