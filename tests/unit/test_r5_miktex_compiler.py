@@ -295,3 +295,59 @@ def test_preflight_binary_record_tampered(tmp_path):
     }))
     with pytest.raises(RuntimeError, match="preflight inventory"):
         c._verify_resources(tmp_path)
+
+
+@pytest.mark.parametrize("missing_overlap", [False, True])
+def test_complete_preflight_queries_each_resource_once(tmp_path, monkeypatch, missing_overlap):
+    root = tmp_path / "invocation"
+    (root / "work").mkdir(parents=True)
+    directory = tmp_path / "resources"
+    directory.mkdir()
+    compiler = directory / "pdflatex.exe"
+    finder = directory / "findtexmf.exe"
+    compiler.write_bytes(b"synthetic compiler")
+    finder.write_bytes(b"synthetic finder")
+    monkeypatch.setattr(c, "COMPILER", (compiler.stat().st_size, c.host.sha(compiler)))
+    monkeypatch.setattr(c, "FINDER", (finder.stat().st_size, c.host.sha(finder)))
+    for name in set(c.RESOURCES + c.FONT_CANDIDATES):
+        (directory / name).write_bytes(name.encode())
+    calls = []
+
+    def run(command, **kwargs):
+        label = command[-1]
+        calls.append(label)
+        assert kwargs["timeout"] == 10
+        if label == "--version":
+            raw = b"MiKTeX-pdfTeX 4.21 (MiKTeX 25.4)"
+        elif label == "--help":
+            raw = "\n".join("  " + flag for flag in c.FLAGS).encode()
+        elif missing_overlap and label == "sfrm1095.pfb":
+            return SimpleNamespace(returncode=1)
+        else:
+            assert command[0] == str(finder)
+            raw = str(directory / label).encode()
+        kwargs["stdout"].write(raw)
+        return SimpleNamespace(returncode=0)
+
+    # Exercise real _query and its exclusive file creation, not a query stub.
+    monkeypatch.setattr(c.subprocess, "run", run)
+    if missing_overlap:
+        with pytest.raises(RuntimeError, match="missing TeX resource sfrm1095.pfb"):
+            c._preflight(root, compiler)
+        assert not (root / "preflight.json").exists()
+        assert calls.count("sfrm1095.pfb") == 1
+        return
+    c._preflight(root, compiler)
+    expected = list(dict.fromkeys(c.RESOURCES + c.FONT_CANDIDATES))
+    assert calls == ["--version", "--help", *expected]
+    assert len(calls) == len(set(calls))
+    assert len(list((root / "queries").iterdir())) == 2 * len(calls)
+    data = c._load(root / "preflight.json")
+    assert set(data["resources"]) == set(c.RESOURCES)
+    assert set(data["font_candidates"]) == set(c.FONT_CANDIDATES)
+    assert data["resources"]["sfrm1095.pfb"] == data["font_candidates"]["sfrm1095.pfb"]
+    c._verify_resources(root)
+    data["font_candidates"]["sfrm1095.pfb"]["sha256"] = "0" * 64
+    (root / "preflight.json").write_bytes(c._json(data))
+    with pytest.raises(RuntimeError, match="overlapping font evidence"):
+        c._verify_resources(root)

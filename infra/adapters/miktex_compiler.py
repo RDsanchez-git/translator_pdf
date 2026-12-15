@@ -239,15 +239,19 @@ def _preflight(root: Path, compiler: Path) -> None:
     finder = compiler.with_name("findtexmf.exe")
     resources: dict[str, Any] = {}
     candidates: dict[str, Any] = {}
-    for name in RESOURCES + FONT_CANDIDATES:
+    # One exclusive query log per resource; overlapping roles share its evidence.
+    for name in dict.fromkeys(RESOURCES + FONT_CANDIDATES):
         rc, raw = _query(root, name, [str(finder), name])
-        if name in FONT_CANDIDATES and (rc != 0 or not raw.strip()):
+        if name not in RESOURCES and (rc != 0 or not raw.strip()):
             continue
         host.require(rc == 0 and bool(raw.strip()), "missing TeX resource " + name)
         path = _regular(Path(_decode(raw).strip()))
         host.require(path.name.casefold() == name.casefold(), "resource path differs")
         entry = {"path": str(path), **_record(path)}
-        (resources if name in RESOURCES else candidates)[name] = entry
+        if name in RESOURCES:
+            resources[name] = entry
+        if name in FONT_CANDIDATES:
+            candidates[name] = entry
     host.require(any(name.startswith("ecrm1095.") for name in candidates)
                  or "sfrm1095.pfb" in candidates, "T1 main font unavailable")
     _write(root / "preflight.json", _json({"compiler": _record(compiler),
@@ -264,6 +268,9 @@ def _verify_resources(root: Path) -> None:
     host.require(set(data["font_candidates"]) <= set(FONT_CANDIDATES)
                  and (any(name.startswith("ecrm1095.") for name in data["font_candidates"])
                       or "sfrm1095.pfb" in data["font_candidates"]), "font inventory differs")
+    host.require(all(data["resources"][name] == data["font_candidates"].get(name)
+                     for name in set(RESOURCES) & set(FONT_CANDIDATES)),
+                 "overlapping font evidence differs")
     for name, entry in (data["resources"] | data["font_candidates"]).items():
         path = Path(entry["path"])
         host.require(path.name.casefold() == name.casefold()
