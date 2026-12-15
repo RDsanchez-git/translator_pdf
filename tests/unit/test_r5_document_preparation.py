@@ -1660,3 +1660,126 @@ def test_native_translation_integral_supervision(captured, document_measurements
     with pytest.raises(ProtectedUnitError, match="already reserved"):
         translate_native_document(*args[:-1], tmp_path / "another_generation")
     assert len(jobs) == 2
+
+
+def _read_recovery(document, measurements, vocab, mandates, config, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", lambda *a: measurements)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("partial recovery must not perform an effect or mutate authority")
+
+    for name in ("reserve", "reserve_document", "retake", "dispatch",
+                 "dispatch_document", "confirm", "confirm_document", "_write", "send_once"):
+        monkeypatch.setattr(effect, name, forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    return factory.recover_native_document(
+        config, document, vocab, config.resources.binroot / "measure", "a" * 64, mandates)
+
+
+def _authority_snapshot():
+    root = Path.home() / effect.ROOT_NAME
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+def _recovery_config(tmp_path):
+    from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
+    from infra.adapters.index_translate_runtime import IndexTranslateResources
+    return DocumentTranslationConfiguration(
+        TranslationProviderId.INDEX_TRANSLATE, prep.profile_digest(),
+        IndexTranslateResources(tmp_path, Path(effect._model()), tmp_path / "manifest.json"))
+
+
+def test_partial_recovery_retains_confirmed_prefix(reserved_document, tmp_path, monkeypatch):
+    document, objectives, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    original = effect._write
+
+    def fail_second(path, data):
+        if path == reservations[1][0].directory / "receipt.json":
+            raise OSError("synthetic receipt write failure")
+        original(path, data)
+
+    monkeypatch.setattr(effect, "_write", fail_second)
+    with pytest.raises(OSError, match="receipt write failure"):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    first, pin = reservations[0]
+    expected = effect.recover(first.request, first.mandate, pin, measurements[0][0], objectives[0])
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates,
+                          _recovery_config(tmp_path), monkeypatch)
+    assert tuple(row.state for row in rows) == ("RECOVERED", "UNKNOWN", "UNKNOWN")
+    assert rows[0].restored == expected
+    assert rows[1].restored is rows[2].restored is None
+    assert tuple(row.effect_digest for row in rows) == tuple(
+        effect.effect_digest(r.request) for r, _ in reservations)
+    assert tuple(row.objective_digest for row in rows) == tuple(o.digest for o in objectives)
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+def test_partial_recovery_distinguishes_absence_and_partial_reservation(configured_translation, monkeypatch):
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    folder = effect._location(requests[1])
+    folder.mkdir(parents=True)
+    (folder / "mandate.json").write_bytes(mandates[1][0])
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+    assert tuple(row.state for row in rows) == ("UNRESERVED", "UNKNOWN", "UNRESERVED")
+    assert all(row.restored is None for row in rows)
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("corruption", ["receipt", "restoration"])
+def test_partial_recovery_blocks_invalid_confirmed_result(reserved_document, tmp_path, monkeypatch, corruption):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch, marker_loss=corruption == "restoration")
+    if corruption == "restoration":
+        with pytest.raises(ProtectedUnitError):
+            effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    else:
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+        (reservations[0][0].directory / "receipt.json").write_bytes(b"{}")
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, _recovery_config(tmp_path), monkeypatch)
+    assert tuple(row.state for row in rows) == ("BLOCKED", "RECOVERED", "RECOVERED")
+    assert rows[0].restored is None and rows[0].reason
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+@pytest.mark.parametrize("case", ["valid", "contradiction", "wrong_pin", "original", "retake_reserved"])
+def test_partial_recovery_requires_independent_predecessor(configured_translation, monkeypatch, case):
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    request = requests[0]
+    first = effect.reserve(request, *mandates[0])
+    proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                          "job_created": False, "worker_launch_attempted": False,
+                          "available_ram": 1, "required_ram": 2,
+                          **effect._binding(request, first.mandate)})
+    effect.close_not_started(first, proof, prep.sha(proof))
+    pin = "0" * 64 if case == "wrong_pin" else prep.sha(proof)
+    raw = effect._json(effect.retake_mandate_fields(request, pin))
+    if case != "original":
+        mandates = ((raw, prep.sha(raw)), *mandates[1:])
+    if case == "contradiction":
+        (first.directory / "STARTED.json").write_bytes(b"contradiction")
+    if case == "retake_reserved":
+        effect.retake(request, raw, prep.sha(raw), 2)
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+    expected = {"valid": "NOT_STARTED", "contradiction": "BLOCKED", "wrong_pin": "BLOCKED",
+                "original": "UNKNOWN", "retake_reserved": "UNKNOWN"}
+    assert tuple(row.state for row in rows) == (expected[case], "UNRESERVED", "UNRESERVED")
+    assert all(row.restored is None for row in rows)
+    assert _authority_snapshot() == before
+
+
+def test_partial_recovery_admits_all_mandates_before_authority(configured_translation, monkeypatch):
+    document, _, measurements, vocab, _, mandates, config = configured_translation
+    mandates = (*mandates[:-1], (mandates[-1][0], "0" * 64))
+    monkeypatch.setattr(effect, "_location", lambda *a: pytest.fail("read before complete mandate admission"))
+    with pytest.raises(ProtectedUnitError, match="mandate pin"):
+        _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
