@@ -351,7 +351,7 @@ def dispatch_document(
 def confirm_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, reservations: tuple[tuple[ReservedEffect, str], ...],
-    observed: tuple[str, ...], closure: dict,
+    observed: tuple[str, ...], closure: dict, *, allow_existing: bool = False,
 ) -> tuple[RestoredUnit, ...]:
     """Confirm all observations after the trusted supervisor verifies physical closure.
 
@@ -370,22 +370,28 @@ def confirm_document(
     _verify_document_reservations(requests, reservations)
     require(len(observed) == len(requests), "document observation coverage mismatch")
 
-    receipts: list[bytes] = []
+    pending: list[tuple[ReservedEffect, bytes]] = []
     for (reservation, _), (prompt, _, _), transport_sha in zip(
             reservations, measurements, observed, strict=True):
         request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
-        require(not _exists(folder / "receipt.json"), "document receipt already exists")
+        existing = _exists(folder / "receipt.json")
+        require(not existing or allow_existing, "document receipt already exists")
         started = _started(request, mandate, folder)
         per_effect = {**closure, "effect": effect_digest(request),
                       "started_sha256": sha(started), "transport_sha256": transport_sha,
                       "http_status": 200}
         _, receipt = _observe(request, mandate, prompt, per_effect, folder)
-        receipts.append(_json(receipt))
+        receipt_bytes = _json(receipt)
+        if existing:
+            require(read_regular(folder / "receipt.json") == receipt_bytes,
+                    "existing receipt conflicts with generation")
+        else:
+            pending.append((reservation, receipt_bytes))
 
-    for reservation, _ in reservations:
+    for reservation, _ in pending:
         with (reservation.directory / "transport.sse").open("r+b") as stream:
             os.fsync(stream.fileno())
-    for (reservation, _), receipt_bytes in zip(reservations, receipts, strict=True):
+    for reservation, receipt_bytes in pending:
         _write(reservation.directory / "receipt.json", receipt_bytes)
 
     return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)

@@ -57,6 +57,23 @@ def _canonical(value: object) -> bytes:
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+# Exact producer admitted by PR117, not a general version compatibility rule.
+_PR117_CODE_SHA256 = "8ef511b9665b8d6e971fe424b8a2c4c4263f58ee81b8f65bdfe7dcda319b5b78"
+
+
+def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
+    if raw == _canonical(expected):
+        return expected
+    saved = prep._read_object(raw, prep.sha(raw))
+    code = saved.get("code")
+    host.require(isinstance(code, dict) and set(code) == set(CODE)
+                 and prep.sha(_canonical(code)) == _PR117_CODE_SHA256,
+                 "closed producer code differs")
+    admitted = {**expected, "code": code}
+    host.require(raw == _canonical(admitted), "closed request differs")
+    return admitted
+
+
 def _read(path: Path, limit: int) -> bytes:
     host.require(host.plain(path).is_file() and path.stat().st_size <= limit,
                  "measurement file bound")
@@ -119,12 +136,15 @@ def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start:
     report["max_workspace"] = max(report.get("max_workspace", 0), used)
 
 
-def _inputs(folder: Path, request: dict[str, Any]) -> tuple[PreparedDocument, bytes]:
+def _inputs(folder: Path, request: dict[str, Any], *, closed: bool = False) -> tuple[PreparedDocument, bytes]:
     raw = _read(folder / "document.json", snapshot.MAX_SNAPSHOT_BYTES)
     vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
     document = snapshot.decode_document(raw, request["snapshot_sha256"])
-    host.require(measurement_request(document, vocabulary, _resources(request)) == request,
-                 "measurement input binding differs")
+    expected = measurement_request(document, vocabulary, _resources(request))
+    if closed:
+        _closed_request(_canonical(request), expected)
+    else:
+        host.require(expected == request, "measurement input binding differs")
     return document, vocabulary
 
 
@@ -342,9 +362,8 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     for key, name in (("log_sha256", "worker.log"), ("result_sha256", "worker_result.json"),
                       ("gate_sha256", "job_assigned.json"), ("proof_sha256", "job_membership.json")):
         host.require(host.sha(folder / name) == report[key], "measurement custody differs")
-    request = measurement_request(document, vocabulary, resources)
     request_raw = _read(folder / "request.json", OUTPUT_BYTES)
-    host.require(request_raw == _canonical(request), "measurement request differs")
+    request = _closed_request(request_raw, measurement_request(document, vocabulary, resources))
     mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
     mandate_pin = prep.sha(mandate)
     _admit_mandate(request, mandate, mandate_pin)
@@ -352,7 +371,7 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     host.require(gate["mode"] == "probe" and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
                  "measurement gate differs")
     host.verify_proof(host.load(folder / "job_membership.json"), gate)
-    host.require(_inputs(folder, request) == (document, vocabulary), "measurement inputs differ")
+    host.require(_inputs(folder, request, closed=True) == (document, vocabulary), "measurement inputs differ")
     return _measurements(folder, document, vocabulary, prep.sha(request_raw), mandate_pin,
                          closed=True)
 

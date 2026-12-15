@@ -1405,7 +1405,8 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
                                      "inventory", "return", "descendants", "proof", "close",
                                      "reconcile", "reconcile_pin", "reconcile_stopped",
                                      "reconcile_request", "reconcile_observation",
-                                     "reconcile_transport", "reconcile_receipt"])
+                                     "reconcile_transport", "reconcile_receipt",
+                                     "reconcile_historical", "reconcile_unknown"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1674,6 +1675,12 @@ def test_native_translation_integral_supervision(captured, document_measurements
                 stream.write(b" ")
         elif failure == "reconcile_receipt":
             (effect._location(requests[0]) / "receipt.json").write_bytes(b"{}")
+        if failure in ("reconcile_historical", "reconcile_unknown"):
+            original_code = sup._pins()
+            if failure == "reconcile_historical":
+                monkeypatch.setattr(sup, "_PR117_CODE_SHA256",
+                                    prep.sha(sup._canonical(original_code)))
+            monkeypatch.setattr(sup, "_pins", lambda: {p: "f" * 64 for p in original_code})
         before = _authority_snapshot()
 
         def forbidden(*args, **kwargs):
@@ -1683,7 +1690,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
         monkeypatch.setattr(runtime, "request", forbidden)
         for name in ("reserve", "reserve_document", "retake", "dispatch", "dispatch_document", "send_once"):
             monkeypatch.setattr(effect, name, forbidden)
-        if failure == "reconcile":
+        if failure in ("reconcile", "reconcile_historical"):
             restored = reconcile_native_document(*args, generation_pin)
             assert len(restored) == 3
             assert restored == effect.recover_document(document, measured, vocabulary, mandates)
@@ -1848,3 +1855,24 @@ def test_partial_recovery_admits_all_mandates_before_authority(configured_transl
     monkeypatch.setattr(effect, "_location", lambda *a: pytest.fail("read before complete mandate admission"))
     with pytest.raises(ProtectedUnitError, match="mandate pin"):
         _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["current", "historical", "unknown", "binding", "noncanonical"])
+def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
+    from apps.lab import r5_t2_supervision as sup
+
+    old = {path: "a" * 64 for path in sup.CODE}
+    current = {path: "b" * 64 for path in sup.CODE}
+    monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(old)))
+    expected = {"contract": "synthetic", "code": current, "plan": "original"}
+    saved = dict(expected, code=current if case == "current" else old)
+    if case == "unknown":
+        saved["code"] = {**old, sup.CODE[0]: "c" * 64}
+    if case == "binding":
+        saved["plan"] = "different"
+    raw = sup._canonical(saved) + (b" " if case == "noncanonical" else b"")
+    if case in ("current", "historical"):
+        assert sup._closed_request(raw, expected) == saved
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            sup._closed_request(raw, expected)

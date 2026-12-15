@@ -180,9 +180,10 @@ def reconcile_native_document(
     for p in folder.iterdir():
         require(host.plain(p).is_dir() if p.name in ("local_temp", "temp")
                 else host.plain(p).is_file(), "generation artifact type differs")
-    request = supervision._generation_request(document, vocabulary_json, config.resources,
-                                              measurement_folder, measurement_pin, reservations)
-    request_raw = supervision._canonical(request)
+    request_raw = supervision._read(folder / "request.json", supervision.OUTPUT_BYTES)
+    request = supervision._closed_request(
+        request_raw, supervision._generation_request(document, vocabulary_json, config.resources,
+                                                     measurement_folder, measurement_pin, reservations))
     binding = supervision._canonical(request["effects"])
     raw, _ = snapshot.encode_document(document)
     for name, data in (("request.json", request_raw), ("mandate.json", binding),
@@ -213,24 +214,9 @@ def reconcile_native_document(
     closure = {k: report[k] for k in ("worker_returncode", "active_processes_at_return",
                                      "active_processes_before_close", "job_closed", "errors")}
     closure["server_stopped"] = True
-    pending: list[tuple[effect.ReservedEffect, str, bytes, dict[str, Any]]] = []
-    for (reservation, pin), (prompt, _, _), transport in zip(
-            reservations, measured, transports, strict=True):
-        candidate, mandate, authority = reservation.request, reservation.mandate, reservation.directory
-        started = effect._started(candidate, mandate, authority)
-        per_effect = {**closure, "effect": effect.effect_digest(candidate),
-                      "started_sha256": prep.sha(started), "transport_sha256": transport,
-                      "http_status": 200}
-        require(prep.sha(supervision._read(authority / "transport.sse", 16 * host.MIB)) == transport,
+    for (reservation, _), transport in zip(reservations, transports, strict=True):
+        require(prep.sha(supervision._read(reservation.directory / "transport.sse",
+                                          16 * host.MIB)) == transport,
                 "generation transport pin differs")
-        _, receipt = effect._observe(candidate, mandate, prompt, per_effect, authority)
-        path = authority / "receipt.json"
-        if effect._exists(path):
-            require(supervision._read(path, supervision.OUTPUT_BYTES) == effect._json(receipt),
-                    "existing receipt conflicts with generation")
-        else:
-            pending.append((reservation, pin, prompt, per_effect))
-
-    for reservation, pin, prompt, per_effect in pending:
-        effect.confirm(reservation.request, reservation.mandate, pin, prompt, per_effect)
-    return effect.recover_document(document, measured, vocabulary_json, mandates)
+    return effect.confirm_document(document, measured, vocabulary_json, reservations,
+                                   tuple(transports), closure, allow_existing=True)
