@@ -2086,6 +2086,23 @@ def configured_recovery_subject(tmp_path, monkeypatch):
     from infra.adapters.mineru_execution import MinerUConfiguration
     from infra.adapters.mineru_middle import PROFILE
 
+    # New synthetic complete paragraph; don't modify the historical fixture/oracle.
+    original_fixture = capture_fixture._fixture
+
+    def complete_fixture():
+        pdf, native = original_fixture()
+        block = native["pages"][0]["blocks"][0]
+        block.pop("continues_prev")
+        block["content"] = [
+            {"type": "text", "content": "Given "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": " and "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": ", proceed."},
+        ]
+        return pdf, native
+
+    monkeypatch.setattr(capture_fixture, "_fixture", complete_fixture)
     # New synthetic capture with a JPEG-shaped asset. Do not change the
     # historical fixture that deliberately preserves arbitrary asset bytes.
     original = capture_fixture._kwargs
@@ -2109,6 +2126,9 @@ def configured_recovery_subject(tmp_path, monkeypatch):
         case, source, aggregate, expected_receipt_sha256=receipt_pin,
         expected_aggregate_sha256=aggregate_pin, scientific_problems=("synthetic finding",))
     objectives = prep.prepare_document_objectives(document)
+    assert len(objectives) == 2
+    assert "Given {v0} and {v1}, proceed." in objectives[0].user_message
+    assert objectives[1].user_message.endswith("\n\nCaption")
     attrs = [4] * 248044 + [2] * 276
     vocab = json.dumps({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
                         "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))}).encode()
@@ -2129,17 +2149,18 @@ def configured_recovery_subject(tmp_path, monkeypatch):
     (tmp_path / effect.ROOT_NAME).mkdir()
     requests = prep.prepare_document_requests(document, measured, vocab)
     reservations, streams = [], []
-    for request, objective, (prompt, _, _) in zip(requests, objectives, measured, strict=True):
+    translations = ("Dados {v0} y {v1}, siga.", "Leyenda")
+    for request, objective, (prompt, _, _), text in zip(requests, objectives, measured, translations, strict=True):
         mandate = json.dumps(effect.mandate_fields(request)).encode()
         pin = prep.sha(mandate)
         reservations.append((effect.reserve(request, mandate, pin), pin))
-        text = "Traducción " + " ".join(
-            "{v" + str(i) + "}" for i in range(len(objective.unit.protected)))
         streams.append(effect_fixture.stream((request, mandate, pin, prompt, objective), text))
     reserved = document, objectives, measured, vocab, tuple(reservations), tuple(streams)
     observed, calls = _observe_document(reserved, monkeypatch)
-    effect.confirm_document(document, measured, vocab, tuple(reservations), observed,
-                            _synthetic_closure())
+    restored = effect.confirm_document(document, measured, vocab, tuple(reservations), observed,
+                                       _synthetic_closure())
+    assert [s.text for s in restored[0].spans if s.kind == "math"] == ["x^2", "x^2"]
+    assert restored[1].spans[0].text == "Leyenda"
     mandates = tuple((r.mandate, pin) for r, pin in reservations)
     composition = recover_composition(document, measured, vocab, mandates, paper="letter")
     config = DocumentPipelineConfiguration(
@@ -2210,7 +2231,7 @@ def test_configured_pdf_recovery_and_delivery(configured_recovery_subject, tmp_p
     stat = destination.stat()
     assert recover_configured_pdf(config, source, **inputs, destination=destination) == delivered
     assert destination.stat().st_mtime_ns == stat.st_mtime_ns
-    assert _authority_snapshot() == before and len(reads) == 3 and calls
+    assert _authority_snapshot() == before and len(reads) == 3 and len(calls) == 2
 
 
 @pytest.mark.parametrize("fault", ["extract_provider", "extract_profile", "translate_profile",
@@ -2247,4 +2268,5 @@ def test_configured_pdf_rejects_inconsistent_subject(configured_recovery_subject
     with pytest.raises((ValueError, RuntimeError, OSError)):
         recover_configured_pdf(config, source, **inputs, destination=destination)
     assert not destination.exists() and _authority_snapshot() == before
-    assert not reads or fault == "destination_overlap"
+    assert len(reads) == (1 if fault == "destination_overlap" else 0)
+    assert len(calls) == 2
