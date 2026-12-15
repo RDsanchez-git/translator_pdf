@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
 import ntpath
 from typing import Any, Literal, TYPE_CHECKING
 from pathlib import Path
@@ -118,6 +120,16 @@ def recover_native_document(
     This is not a transactional snapshot, an execution permit or a retry plan.
     In particular UNRESERVED describes local absence, not a proven no-start.
     """
+    rows, _, _ = _observe_native_document(
+        config, document, vocabulary_json, measurement_folder, measurement_pin, mandates)
+    return rows
+
+
+def _observe_native_document(
+    config: DocumentTranslationConfiguration, document: PreparedDocument,
+    vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
+    mandates: tuple[tuple[bytes, str], ...],
+) -> tuple[tuple[RecoveredTranslation, ...], tuple[prep.PreparedRequest, ...], tuple[str | None, ...]]:
     measurements = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
     requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
@@ -161,7 +173,80 @@ def recover_native_document(
         except (OSError, ValueError, KeyError, TypeError) as exc:
             # Invalid or unreadable custody is never permission to rerun.
             rows.append(RecoveredTranslation(*key, "BLOCKED", reason=str(exc)))
-    return tuple(rows)
+    return tuple(rows), requests, previous
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationUncertainty:
+    translation: RecoveredTranslation
+    attempt: Literal["initial", "retake"]
+    mandate_pin: str
+    first_detected_at: datetime | None
+    custody_verified: bool | None
+    escalation_due: bool
+
+
+def record_native_uncertainties(
+    config: DocumentTranslationConfiguration, document: PreparedDocument,
+    vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
+    mandates: tuple[tuple[bytes, str], ...], *, observed_at: datetime,
+    escalate_after_seconds: int,
+) -> tuple[TranslationUncertainty, ...]:
+    """Record first UNKNOWN observations after closure, never authorize another effect.
+
+    The trusted serial caller supplies UTC observation time and the escalation
+    threshold. Reentry preserves the original record. This is not a scheduler
+    or an atomic document-wide write; an invalid record fails explicitly.
+    """
+    require(isinstance(observed_at, datetime) and observed_at.utcoffset() == timedelta(0),
+            "UTC observation time required")
+    require(type(escalate_after_seconds) is int and escalate_after_seconds >= 0,
+            "invalid escalation threshold")
+    now = observed_at.astimezone(timezone.utc)
+    rows, requests, previous = _observe_native_document(
+        config, document, vocabulary_json, measurement_folder, measurement_pin, mandates)
+    result: list[TranslationUncertainty] = []
+    for row, request, (mandate, pin), predecessor in zip(rows, requests, mandates, previous, strict=True):
+        attempt: Literal["initial", "retake"] = "retake" if predecessor is not None else "initial"
+        first: datetime | None = None
+        verified: bool | None = None
+        if row.state in ("UNKNOWN", "RECOVERED"):
+            folder = effect._location(request)
+            if predecessor is not None:
+                folder = folder / "retake"
+            effect._directory(folder)
+            record = folder / "uncertainty.json"
+            binding = {"contract": "r5.t2.uncertainty.v1", "attempt": attempt,
+                       **effect._binding(request, mandate)}
+            if row.state == "UNKNOWN":
+                for name, expected in (("mandate.json", mandate), ("request.json", request.body)):
+                    path = folder / name
+                    if effect._exists(path):
+                        require(effect.read_regular(path) == expected, "uncertain custody bytes differ")
+                complete = (effect._verify_files(request, mandate, folder)
+                            if effect._exists(folder / "attempt.json") else False)
+            else:
+                complete = False  # no new observation to record for a confirmed result
+            if effect._exists(record):
+                raw = supervision._read(record, 4096)
+                value = json.loads(raw)
+                require(isinstance(value, dict) and type(value.get("custody_verified")) is bool
+                        and isinstance(value.get("first_detected_at"), str), "invalid uncertainty record")
+                first = datetime.fromisoformat(value["first_detected_at"])
+                verified = value["custody_verified"]
+                require(first.utcoffset() == timedelta(0)
+                        and raw == effect._json({**binding, "first_detected_at": first.isoformat(),
+                                                 "custody_verified": verified}),
+                        "uncertainty record binding differs")
+                require(now >= first, "observation precedes first detection")
+            elif row.state == "UNKNOWN":
+                first, verified = now, complete
+                effect._write(record, effect._json({**binding, "first_detected_at": first.isoformat(),
+                                                     "custody_verified": verified}))
+        due = row.state == "BLOCKED" or (row.state == "UNKNOWN" and first is not None
+                                         and (now - first).total_seconds() >= escalate_after_seconds)
+        result.append(TranslationUncertainty(row, attempt, pin, first, verified, due))
+    return tuple(result)
 
 
 def reconcile_native_document(

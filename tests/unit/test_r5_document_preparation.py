@@ -1,5 +1,6 @@
 """Complete synthetic capture and causal preparation negatives; no model or SDK."""
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -2418,3 +2419,158 @@ def test_configured_pdf_delivery_protects_input_evidence(configured_recovery_sub
     assert not destination.exists()
     assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
     assert not reads and len(calls) == 2 and _authority_snapshot() == authority
+
+
+_UNCERTAINTY_TIME = datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc)
+
+
+def _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", lambda *a: measured)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("uncertainty observation entered a native effect")
+
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    monkeypatch.setattr(effect, "send_once", forbidden)
+    return config, document, vocab, config.resources.binroot / "measure", "a" * 64, mandates
+
+
+def _record_uncertainties(args, observed_at=_UNCERTAINTY_TIME, threshold=60):
+    from apps.bootstrap import translation_factory as factory
+
+    return factory.record_native_uncertainties(
+        *args, observed_at=observed_at, escalate_after_seconds=threshold)
+
+
+def test_uncertainty_first_detection_reentry_and_threshold(configured_translation, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    reservation = effect.reserve(requests[0], *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    before = _authority_snapshot()
+    rows = factory.recover_native_document(*args)
+    assert tuple(r.state for r in rows) == ("UNKNOWN", "UNRESERVED", "UNRESERVED")
+    assert _authority_snapshot() == before
+    recorded = _record_uncertainties(args)
+    assert tuple(r.translation for r in recorded) == rows
+    first = recorded[0]
+    assert first.attempt == "initial" and first.mandate_pin == mandates[0][1]
+    assert first.first_detected_at == _UNCERTAINTY_TIME and first.custody_verified is True
+    assert not any(r.escalation_due for r in recorded)
+    assert all(r.first_detected_at is None and r.custody_verified is None for r in recorded[1:])
+    record = reservation.directory / "uncertainty.json"
+    assert record.read_bytes() == effect._json({
+        "contract": "r5.t2.uncertainty.v1", "attempt": "initial",
+        **effect._binding(requests[0], mandates[0][0]),
+        "first_detected_at": _UNCERTAINTY_TIME.isoformat(), "custody_verified": True})
+    after = _authority_snapshot()
+    assert len(after) == len(before) + 1 and all(after[k] == v for k, v in before.items())
+    assert not _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(seconds=59))[0].escalation_due
+    later = _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(seconds=60))[0]
+    assert later == replace(first, escalation_due=True)
+    assert _authority_snapshot() == after
+    with pytest.raises(FileExistsError):
+        effect.reserve(requests[0], *mandates[0])
+
+
+def test_uncertainty_partial_reservation_is_not_verified(configured_translation, monkeypatch):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    folder = effect._location(requests[1])
+    folder.mkdir(parents=True)
+    (folder / "mandate.json").write_bytes(mandates[1][0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    before = _authority_snapshot()
+    rows = _record_uncertainties(args, threshold=0)
+    assert tuple(r.translation.state for r in rows) == ("UNRESERVED", "UNKNOWN", "UNRESERVED")
+    assert rows[1].first_detected_at == _UNCERTAINTY_TIME
+    assert rows[1].custody_verified is False and rows[1].escalation_due
+    assert not rows[0].escalation_due and not rows[2].escalation_due
+    after = _authority_snapshot()
+    assert len(after) == len(before) + 1 and all(after[k] == v for k, v in before.items())
+    assert not effect._location(requests[0]).exists() and not effect._location(requests[2]).exists()
+
+
+def test_uncertainty_preserved_after_confirmed_recovery(reserved_document, tmp_path, monkeypatch):
+    document, _, measured, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    args = _uncertainty_args(document, measured, vocab, mandates, _recovery_config(tmp_path), monkeypatch)
+    first = _record_uncertainties(args, threshold=0)
+    assert all(r.translation.state == "UNKNOWN" and r.escalation_due for r in first)
+    records = tuple((r.directory / "uncertainty.json").read_bytes() for r, _ in reservations)
+    restored = effect.confirm_document(document, measured, vocab, reservations, observed, _synthetic_closure())
+    before = _authority_snapshot()
+    later = _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(hours=1))
+    assert tuple(r.translation.state for r in later) == ("RECOVERED",) * 3
+    assert tuple(r.translation.restored for r in later) == restored
+    assert all(r.first_detected_at == _UNCERTAINTY_TIME and not r.escalation_due for r in later)
+    assert tuple((r.directory / "uncertainty.json").read_bytes() for r, _ in reservations) == records
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+def test_uncertainty_separate_retake_and_blocked_selection(configured_translation, monkeypatch):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    request = requests[0]
+    initial = effect.reserve(request, *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    _record_uncertainties(args)
+    original = (initial.directory / "uncertainty.json").read_bytes()
+    proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                          "job_created": False, "worker_launch_attempted": False,
+                          "available_ram": 1, "required_ram": 2,
+                          **effect._binding(request, initial.mandate)})
+    effect.close_not_started(initial, proof, prep.sha(proof))
+    mandate = effect._json(effect.retake_mandate_fields(request, prep.sha(proof)))
+    newer = ((mandate, prep.sha(mandate)), *mandates[1:])
+    selected = (*args[:-1], newer)
+    before = _authority_snapshot()
+    row = _record_uncertainties(selected)[0]
+    assert row.translation.state == "NOT_STARTED" and not row.escalation_due
+    assert row.first_detected_at is None and _authority_snapshot() == before
+    retake = effect.retake(request, mandate, prep.sha(mandate), 2)
+    moment = _UNCERTAINTY_TIME + timedelta(seconds=1)
+    row = _record_uncertainties(selected, moment)[0]
+    assert row.attempt == "retake" and row.mandate_pin == prep.sha(mandate)
+    assert row.first_detected_at == moment and row.custody_verified is True
+    assert (retake.directory / "uncertainty.json").is_file()
+    assert (initial.directory / "uncertainty.json").read_bytes() == original
+    before = _authority_snapshot()
+    blocked = _record_uncertainties(args, moment)[0]
+    assert blocked.translation.state == "BLOCKED" and blocked.escalation_due
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("fault", ["naive", "backwards", "threshold", "corrupt",
+                                  "binding", "mandate", "custody"])
+def test_uncertainty_rejects_invalid_observations(configured_translation, monkeypatch, fault):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    reservation = effect.reserve(requests[0], *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    moment, threshold = _UNCERTAINTY_TIME, 60
+    if fault in ("backwards", "corrupt", "binding"):
+        _record_uncertainties(args)
+        path = reservation.directory / "uncertainty.json"
+        if fault == "backwards":
+            moment -= timedelta(seconds=1)
+        elif fault == "corrupt":
+            path.write_bytes(b"{")
+        else:
+            record = json.loads(path.read_bytes())
+            record["effect"] = "0" * 64
+            path.write_bytes(effect._json(record))
+    elif fault == "naive":
+        moment = moment.replace(tzinfo=None)
+    elif fault == "threshold":
+        threshold = True
+    elif fault == "mandate":
+        args = (*args[:-1], (*mandates[:-1], (mandates[-1][0], "0" * 64)))
+    else:
+        (reservation.directory / "request.json").write_bytes(b"contradiction")
+    before = _authority_snapshot()
+    with pytest.raises(ValueError):
+        _record_uncertainties(args, moment, threshold)
+    assert _authority_snapshot() == before
