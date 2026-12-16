@@ -1,6 +1,7 @@
 # NADR-FR5-01 — Sucesión de representación, identidad y persistencia recuperable
 
-**Estado:** PROPOSED — no vigente, no FROZEN. **Versión:** 0.1.0.
+**Estado:** APPROVED — FROZEN en alcance sucesor. **Versión:** 0.1.0.
+**Ratificación:** Board favorable y owner expresamente ratifica el 2026-12-15 ART, sobre HEAD 0e6ad0a550cbbf8e541614b88b4a1b2f8ac8be66, blob de propuesta 9c1cf0f43af682c8ed83664161eac82fa50b65b0, CI49695692979 SUCCESS 3/3. Texto normativo aceptado sin cambios; no merge ni ejecución física. DC14 §13.50 registra la decisión y sus límites.
 **Autor de propuesta:** Staff Engineering. **Autoridad de decisión:** Architecture Board y ratificación expresa del owner conforme DC18 y DC14 §13.36. **Sujeto:** recorrido documental local sucesor R5, PR119, incremento 15. **Evidencia técnica:** d4811f581919a3beabf7f37bc98e2c0485f6efa7, CI49694467321 SUCCESS 3/3; DC14 §§13.31, 13.35–47. No autoriza merge, ejecución física, retiro, cambio de datos ni despacho productivo.
 
 ## 1. Alcance y decisión propuesta
