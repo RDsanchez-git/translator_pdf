@@ -30,7 +30,7 @@ from infra.db.fsm_repository import FSMRepository
 from core.execution.handlers import DocumentCommandHandler
 from core.document_profile.profiler import HeuristicDocumentProfiler
 from core.document_profile.ports import ProfileStore
-from core.pipeline.orchestrator import ParserProtocol
+from core.pipeline.protocols import ParserProtocol
 
 ROOT = Path(__file__).resolve().parents[2]
 

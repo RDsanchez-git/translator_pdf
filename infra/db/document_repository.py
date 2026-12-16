@@ -11,7 +11,7 @@ from core.compiler.assembler import (
 )
 
 # SOTA: Importación segregada del Write Path (Orquestación)
-from core.pipeline.orchestrator import DocumentRepositoryProtocol
+from core.pipeline.protocols import DocumentRepositoryProtocol
 
 
 class SQLiteDocumentRepository(IntegrityCheckedDocumentRepository, DocumentRepositoryProtocol):

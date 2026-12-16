@@ -1,10 +1,14 @@
 # core/pipeline/protocols.py
 from typing import List, Protocol
-from core.ast.models import ASTNode
+from core.ast.models import ASTNode, TranslationUnit
 
 
 class ParserProtocol(Protocol):
     def parse(self, file_path: str) -> List[ASTNode]: ...
+
+
+class DocumentRepositoryProtocol(Protocol):
+    def save_batch(self, job_id: str, units: List[TranslationUnit]) -> None: ...
 
 
 class PassthroughSink(Protocol):

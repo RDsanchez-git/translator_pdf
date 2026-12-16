@@ -736,3 +736,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — CI de retoma y primera retirada 15.C.** DC14 §13.53: CI49707367075 SUCCESS (1232 unitarios/2610 técnicos, retake PASSED); inicia retirada efectiva del entry point golden histórico y sus dos tests exclusivos, más test de ROI que sólo verifica su mock. Preservar controles/datos/oráculos y consumidores restantes hasta disposición; CI del corte pendiente, 15.C–D abiertos, sin merge ni PRODUCT_DISPATCH.
 
 **Inc15 — retirada TranslationPipeline (15.C).** DC14 §13.54: CI49708792141 SUCCESS (1232 unitarios/2607 técnicos); grafo histórico recotejado, REMOVE orquestador, seis archivos de tests exclusivos y helper golden; ADAPT recuperación, puerto ParserProtocol y guard C4/T06. 10 casos retirados (7 PASS/3 skipped), oráculos intactos, ciencia 16–17 pendiente. CI nueva pendiente; 15.C–D abiertos.
+
+**Inc15 — corrección de retirada 15.C:** DC14 §13.54, CI49711737668 falla por dos imports residuales de puertos; corregir sin restaurar orquestador ni eliminar tests de consumidores activos. CI pendiente.
