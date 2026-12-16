@@ -112,9 +112,6 @@ name = "Domain must not import from Infrastructure"
 type = "forbidden"
 source_modules = ["core"]
 forbidden_modules = ["infra", "apps"]
-ignore_imports = [
-    "core.compiler.service -> apps.compiler.tex_builder",
-]
 
 # Activo desde Wave 1.1: frontera Infrastructure → Application
 [[tool.importlinter.contracts]]

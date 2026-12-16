@@ -134,12 +134,9 @@ class ASTRegistry:
 
         logger.info("AST persistido o confirmado idempotente: %s", document_id[:12])
 
-    # En core/ast/registry.py, agregar método:
     def get_document_ast(self, document_id: str, ast_hash: str) -> List[ASTNode]:
         """
         Retorna todos los nodos del documento ordenados por sequence_id.
-
-        NADR-06 §5.3: Contrato público para CQRSAssemblyContextResolver.
         """
         cache_key = (document_id, ast_hash)
         if cache_key not in self._cache:

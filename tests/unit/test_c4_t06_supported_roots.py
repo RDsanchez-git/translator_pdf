@@ -78,7 +78,12 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "ProjectionStatus", "ProjectionState", "get_projection_status", "upsert_projection",
                "RecoveredJobSnapshot", "ChunkExecutionEvent", "ChunkLifecycle", "ChunkPayload",
                "classify_external_effect", "ExternalEffectEvidence", "ExternalEffectKind",
-               "bootstrap_all_databases", "ensure_fsm_database_attached", "_attach_fsm_database"}
+               "bootstrap_all_databases", "ensure_fsm_database_attached", "_attach_fsm_database",
+               "CQRSAssemblyContextResolver", "AssemblyContextResolutionError",
+               "MaterializedPlaneRepository", "MaterializedPlanePort", "ProjectionRecord",
+               "DocumentAssembler", "DocumentAssemblyDecision", "AssemblyExecutionContext",
+               "CompilationService", "SQLiteDocumentRepository", "DocumentRepositoryProtocol",
+               "IntegrityCheckedDocumentRepository", "ASTProviderProtocol"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -103,7 +108,11 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "infra.db.staged_publication", "infra.db.event_repo", "infra.db.bootstrap",
                        "core.execution.state", "core.execution.semantic_classification",
                        "core.execution.event_log", "core.execution.invariants",
-                       "core.execution.job_model"}
+                       "core.execution.job_model", "core.execution.context_boundaries",
+                       "core.compiler.assembler", "core.compiler.assembly_context",
+                       "core.compiler.context_resolver", "core.compiler.service",
+                       "core.compiler.ports", "core.compiler.exceptions",
+                       "infra.db.document_repository", "infra.db.materialized_repo"}
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
         assert not (ROOT / "infra" / "db" / ddl).exists(), ddl

@@ -110,25 +110,18 @@ def test_registry_refuses_legacy_envelope_without_artifact_fingerprint(tmp_path)
 
 
 @pytest.mark.integration
-def test_real_assembly_port_uses_verified_ast_instead_of_stale_cache(tmp_path):
-    from core.compiler.context_resolver import CQRSAssemblyContextResolver
+def test_verified_registry_rejects_strategy_change_with_warm_cache(tmp_path):
     nodes = _ast()
     digest = compute_ast_hash(nodes)
     registry = ASTRegistry(str(tmp_path))
     registry.register_ast("document", digest, nodes)
-    class Materialized:
-        def get_assemblable_chunks(self, *args, **kwargs):
-            return []
-    resolver = CQRSAssemblyContextResolver(
-        ast_provider=registry, materialized_plane=Materialized(),
-    )
-    assert resolver.resolve("document", digest).ast_hash == digest
+    assert registry.get_verified_document_ast("document", digest) == nodes
     path = tmp_path / "data" / "ast_cache" / f"document.{digest}.ast.json"
     value = json.loads(path.read_text(encoding="utf-8"))
     value["nodes"][1]["strategy"] = "omit"
     path.write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises(ValueError, match="PPPR_G2_AST_ARTIFACT_INTEGRITY_DRIFT"):
-        resolver.resolve("document", digest)
+        registry.get_verified_document_ast("document", digest)
 
 
 @pytest.mark.integration

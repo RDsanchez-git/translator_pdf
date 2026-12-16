@@ -1,17 +1,4 @@
-import sqlite3
 import pytest
-from infra.db.materialized_repo import MaterializedPlaneRepository
-from core.execution.ports import MaterializedPlanePort
-
-
-def test_ports_compliance():
-    """SOTA: Validación dinámica de Protocolos estructurales."""
-    # SOTA: Conexiones en memoria simuladas para pasar el Type Hint checker
-    dummy_conn = sqlite3.connect(":memory:")
-
-    mat = MaterializedPlaneRepository(dummy_conn)
-
-    assert isinstance(mat, MaterializedPlanePort), "Fallo de contrato en Materialized Plane"
 
 
 def _is_ast_node_call(node) -> bool:
