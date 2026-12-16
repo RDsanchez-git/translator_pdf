@@ -1,125 +1,13 @@
-"""Exercise the actual G5 daemon method with disposable WAL-backed leases.
-
-The renderer and compilation service are local fakes: no Docker, real Tectonic,
-real documents, production DBs or live output paths. Fencing remains real.
-"""
-import types
-from pathlib import Path
-
+"""Retained independent G4 compilation-service witnesses after G5 retirement."""
 import pytest
-
-from apps.compiler.__main__ import AssemblerWorkerDaemon
-from core.execution.exceptions import OptimisticLockError
-from infra.db.assembly_recovery import AssemblyLeaseRepository
-from tests.integration.test_g5_assembler_lease_recovery import (
-    _expire,
-    _fsm,
-    _leader,
-    _recover,
-    _row,
-    sandbox as sandbox,
-)
-
-
-def _worker(
-    c, output: Path, monkeypatch: pytest.MonkeyPatch, crash_stage=None,
-):
-    # The production heartbeat starts its own thread-confined SQLite
-    # connection. Bind BOTH paths to the disposable WAL databases created by
-    # the sandbox fixture, rather than falling back to infra/db/*.db.
-    monkeypatch.setenv("QUEUE_DB_PATH", str(output / "queue.db"))
-    monkeypatch.setenv("FSM_DB_PATH", str(output / "fsm.db"))
-
-    class FakeRunner:
-        def compile(self, tex, *, output_dir, output_filename, image_assets=()):
-            assert tex == "fake tex"
-            # This particular scenario is text-only; never silently omit assets.
-            assert image_assets == ()
-            path = Path(output_dir) / output_filename
-            assert path.name.startswith(".assembly_")
-            assert output_dir == str(output)
-            path.write_bytes(b"%PDF-1.4\nsynthetic but valid header\n")
-            if crash_stage == "expire_during_compile":
-                _expire(c)
-            if crash_stage == "raise":
-                raise RuntimeError("Simulated Tectonic failure")
-            return str(path)
-
-    class FakeResolver:
-        def resolve(self, **kwargs):
-            assert kwargs["document_id"] == "doc"
-            assert kwargs["ast_hash"] == "ast"
-            assert kwargs["projection_version"] == 1
-            return types.SimpleNamespace()
-
-    class FakeCompiler:
-        def compile_document_with_assets(self, context):
-            assert context is not None
-            return "fake tex", ()
-
-        def compile_document(self, context):
-            raise AssertionError("G5_LEGACY_TEXT_ONLY_INTERFACE_FORBIDDEN")
-
-    # Bind fakes to the actual class, not an AST-unparsed/exec'd copy of its
-    # method. This tests precisely the version production currently imports.
-    worker = AssemblerWorkerDaemon.__new__(AssemblerWorkerDaemon)
-    worker.node_id = "worker_smoke"
-    # These fakes intentionally implement only the methods exercised here, not
-    # the complete concrete service classes. Inject them dynamically into this
-    # __new__-constructed test instance, leaving production type contracts intact.
-    setattr(worker, "control", types.SimpleNamespace(conn=c))
-    setattr(worker, "context_resolver", FakeResolver())
-    setattr(worker, "compilation_service", FakeCompiler())
-    setattr(worker, "runner", FakeRunner())
-    return worker
-
-
-def test_real_worker_method_publishes_fenced_document(sandbox, monkeypatch):
-    c, _connect, tmp = sandbox
-    monkeypatch.setenv("COMPILER_OUTPUT_DIR", str(tmp))
-    worker = _worker(c, tmp, monkeypatch)
-    worker._process_assembly_task("doc", "ast")
-    assert _fsm(c) == ("COMPLETED", 4, 1)
-    assert _row(c)[0] == "COMPLETED"
-    assert (tmp / "translated_doc.pdf").read_bytes().startswith(b"%PDF-")
-    assert not list(tmp.glob(".assembly_*.pdf"))
-
-
-def test_real_worker_method_rejects_expired_lease_without_final_publication(
-    sandbox, monkeypatch,
-):
-    c, _connect, tmp = sandbox
-    monkeypatch.setenv("COMPILER_OUTPUT_DIR", str(tmp))
-    worker = _worker(c, tmp, monkeypatch, crash_stage="expire_during_compile")
-    with pytest.raises(OptimisticLockError, match="STALE_PDF_PROMOTION"):
-        worker._process_assembly_task("doc", "ast")
-    assert not (tmp / "translated_doc.pdf").exists()
-    assert not list(tmp.glob(".assembly_*.pdf"))
-    assert _fsm(c)[0] == "COMPILING"
-    _leader(c)
-    assert _recover(c, AssemblyLeaseRepository(c)) == "REQUEUED"
-
-
-def test_real_worker_method_fences_failure_state(sandbox, monkeypatch):
-    c, _connect, tmp = sandbox
-    monkeypatch.setenv("COMPILER_OUTPUT_DIR", str(tmp))
-    worker = _worker(c, tmp, monkeypatch, crash_stage="raise")
-    with pytest.raises(RuntimeError, match="Simulated Tectonic failure"):
-        worker._process_assembly_task("doc", "ast")
-    assert _fsm(c)[0] == "FAILED_RETRYABLE"
-    assert _row(c)[0] == "FAILED"
-    assert not (tmp / "translated_doc.pdf").exists()
-    assert not list(tmp.glob(".assembly_*.pdf"))
 
 
 @pytest.mark.parametrize("case", ["image", "heading", "empty_heading"])
-def test_real_worker_blocks_unverified_representation_and_records_attributable_failure(
-    sandbox, monkeypatch, case,
-):
-    """R6/R8/DC-12: an unverified representation has no compiler effect."""
+def test_compilation_service_blocks_unverified_representation(case):
+    """R6/R8/DC-12: an unverified representation cannot produce a TeX bundle."""
     from hashlib import sha256
 
-    from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+    from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
     from core.ast.enums import ContentNodeType, HeadingLevel, TranslationStrategy
     from core.ast.models import ASTNode, HeadingPayload, ImagePayload
     from core.compiler.assembler import DocumentAssembler
@@ -132,9 +20,6 @@ def test_real_worker_blocks_unverified_representation_and_records_attributable_f
     )
     from core.execution.ports import ProjectionRecord
 
-    c, connect, tmp = sandbox
-    monkeypatch.setenv("COMPILER_OUTPUT_DIR", str(tmp))
-    worker = _worker(c, tmp, monkeypatch)
     asset = "data/assets/" + sha256(b"synthetic-image").hexdigest() + ".png"
     if case == "image":
         node = ASTNode(
@@ -168,13 +53,6 @@ def test_real_worker_blocks_unverified_representation_and_records_attributable_f
         projection_version=1,
     )
 
-    class Resolver:
-        def resolve(self, **kwargs):
-            assert kwargs == {
-                "document_id": "doc", "ast_hash": "ast", "projection_version": 1,
-            }
-            return context
-
     class NoFallback:
         def get_verified_payload(self, job_id, chunk_id, expected_sha256):
             pytest.fail("CURRENT projection must not fall back to source")
@@ -190,41 +68,14 @@ def test_real_worker_blocks_unverified_representation_and_records_attributable_f
                 ),
             )
 
-    class NoRunner:
-        def compile(self, *args, **kwargs):
-            pytest.fail("Unverified representation must not reach Tectonic")
-
     repo = NoFallback()
     service = CompilationService(
         DocumentAssembler(repo), repo, Profiles(),
         DefaultRenderUnitMapper(RenderGeometryAdapter(), RenderAssetAdapter()),
     )
-    setattr(worker, "context_resolver", Resolver())
-    setattr(worker, "compilation_service", service)
-    setattr(worker, "runner", NoRunner())
-
     with pytest.raises(expected_error) as error:
-        worker._process_assembly_task("doc", "ast")
+        service.compile_document_with_assets(context)
     assert str(error.value) == reason
-
-    # The authorized failure is durable and attributable in the existing
-    # FSM/queue, not merely a transient warning or a successful partial PDF.
-    other = connect()
-    try:
-        assert _fsm(other) == ("FAILED_RETRYABLE", 2, 0)
-        assert _row(other)[0] == "FAILED"
-        assert other.execute(
-            "SELECT failure_reason FROM fsm_db.document_fsm "
-            "WHERE document_id='doc' AND ast_hash='ast'"
-        ).fetchone() == (reason,)
-        assert other.execute(
-            "SELECT error_log FROM chunk_tasks WHERE worker_type='ASSEMBLER'"
-        ).fetchone() == (reason,)
-    finally:
-        other.close()
-
-    assert not (tmp / "translated_doc.pdf").exists()
-    assert not list(tmp.glob(".assembly_*.pdf"))
 
 
 @pytest.mark.integration
@@ -240,14 +91,14 @@ def test_real_worker_blocks_unverified_representation_and_records_attributable_f
     ],
 )
 def test_product_assembly_requires_complete_current_projections(
-    sandbox, monkeypatch, total, missing_indices, heading, status,
+    tmp_path, monkeypatch, total, missing_indices, heading, status,
 ):
     """H-G4-03/04: historical SHA-valid backing is not final PDF authority."""
     from contextlib import closing
     from hashlib import sha256
     import sqlite3
 
-    from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+    from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
     from core.ast.enums import ContentNodeType, HeadingLevel, TranslationStrategy
     from core.ast.models import ASTNode, HeadingPayload, ParagraphPayload
     from core.compiler.assembler import AssemblyPolicy, AssemblyStatus, DocumentAssembler
@@ -259,9 +110,6 @@ def test_product_assembly_requires_complete_current_projections(
     from core.execution.ports import ProjectionRecord
     from infra.db.document_repository import SQLiteDocumentRepository
 
-    c, connect, tmp = sandbox
-    monkeypatch.setenv("COMPILER_OUTPUT_DIR", str(tmp))
-    worker = _worker(c, tmp, monkeypatch)
     source = "Original source content."
     digest = sha256(source.encode("utf-8")).hexdigest()
     # Long, distinct identities also falsify truncation of durable evidence.
@@ -288,26 +136,12 @@ def test_product_assembly_requires_complete_current_projections(
         projection_version=1,
     )
 
-    class Resolver:
-        def resolve(self, **kwargs):
-            return context
-
     class Profiles:
         def get(self, document_id):
             assert document_id == "doc"
             return InferredDocumentProfile(layout=PageLayout.SINGLE_COLUMN, document_type=None)
 
-    class Runner:
-        def compile(self, tex, *, output_dir, output_filename, image_assets=()):
-            assert status == "SUCCESS", "Rejected assembly must never reach Tectonic"
-            assert source not in tex
-            assert all(f"Texto seleccionado {i}." in tex for i in range(1, total + 1))
-            assert image_assets == ()
-            target = Path(output_dir) / output_filename
-            target.write_bytes(b"%PDF-1.4\nsynthetic publication witness\n")
-            return str(target)
-
-    with closing(sqlite3.connect(tmp / "backing.db")) as backing:
+    with closing(sqlite3.connect(tmp_path / "backing.db")) as backing:
         repository = SQLiteDocumentRepository(backing)
         with backing:
             backing.executemany(
@@ -336,18 +170,14 @@ def test_product_assembly_requires_complete_current_projections(
             assembler, repository, Profiles(),
             DefaultRenderUnitMapper(RenderGeometryAdapter(), RenderAssetAdapter()),
         )
-        setattr(worker, "context_resolver", Resolver())
-        setattr(worker, "compilation_service", service)
-        setattr(worker, "runner", Runner())
-
         if status == "SUCCESS":
-            worker._process_assembly_task("doc", "ast")
-            assert _fsm(c) == ("COMPLETED", 4, 1)
-            assert _row(c)[0] == "COMPLETED"
-            assert (tmp / "translated_doc.pdf").is_file()
+            tex, image_assets = service.compile_document_with_assets(context)
+            assert source not in tex
+            assert all(f"Texto seleccionado {i}." in tex for i in range(1, total + 1))
+            assert image_assets == ()
         else:
             with pytest.raises(AssemblyRejectedError) as error:
-                worker._process_assembly_task("doc", "ast")
+                service.compile_document_with_assets(context)
             missing = ascii(decision.missing_node_ids)
             expected = (
                 f"PPPR_G4_DEGRADED_ASSEMBLY_FORBIDDEN missing_node_ids={missing}"
@@ -357,15 +187,98 @@ def test_product_assembly_requires_complete_current_projections(
             assert str(error.value) == expected
             if len(missing_indices) > 1:
                 assert len(expected) > 250
-            with closing(connect()) as observed:
-                assert _fsm(observed) == ("FAILED_RETRYABLE", 2, 0)
-                assert _row(observed)[0] == "FAILED"
-                assert observed.execute(
-                    "SELECT failure_reason FROM fsm_db.document_fsm "
-                    "WHERE document_id='doc' AND ast_hash='ast'"
-                ).fetchone() == (expected,)
-                assert observed.execute(
-                    "SELECT error_log FROM chunk_tasks WHERE worker_type='ASSEMBLER'"
-                ).fetchone() == (expected,)
-            assert not (tmp / "translated_doc.pdf").exists()
-        assert not list(tmp.glob(".assembly_*.pdf"))
+
+
+def test_missing_projection_blocks_compilation_service():
+    """A missing CURRENT projection fails at the real resolver and compilation boundary."""
+    from typing import NoReturn
+
+    from core.ast.enums import ContentNodeType
+    from core.ast.models import ASTNode, ParagraphPayload
+    from core.compiler.assembler import AssemblyPolicy, DocumentAssembler
+    from core.compiler.context_resolver import CQRSAssemblyContextResolver
+    from core.compiler.exceptions import AssemblyRejectedError
+    from core.compiler.rendering.models import RenderUnit
+    from core.compiler.service import CompilationService
+    from core.document_profile.models import InferredDocumentProfile
+    from core.execution.ports import ProjectionRecord, ProjectionStatus
+
+    class AstProvider:
+        def get_document_ast(self, document_id, ast_hash):
+            assert (document_id, ast_hash) == ("doc", "ast")
+            return [ASTNode(
+                node_id="missing_translate", sequence_id=1,
+                node_type=ContentNodeType.PARAGRAPH,
+                payload=ParagraphPayload(content="Scientific source text."),
+            )]
+
+    class EmptyMaterialized:
+        """Empty CURRENT projection view; all other operations are forbidden."""
+
+        def get_projection_status(
+            self, document_id: str, ast_hash: str, node_id: str, required_version: int,
+        ) -> ProjectionStatus:
+            raise AssertionError("G5_MISSING_PROJECTION_UNEXPECTED_STATUS_READ")
+
+        def upsert_projection(
+            self, document_id: str, ast_hash: str, node_id: str,
+            content_hash: str, normalized_text: str, normalized_hash: str,
+            projection_v: int,
+        ) -> None:
+            raise AssertionError("G5_MISSING_PROJECTION_UNEXPECTED_PROJECTION_WRITE")
+
+        def get_assemblable_chunks(
+            self, document_id: str, ast_hash: str,
+            expected_node_ids: list[str], required_projection_v: int,
+        ) -> list[ProjectionRecord]:
+            assert (document_id, ast_hash) == ("doc", "ast")
+            assert expected_node_ids == ["missing_translate"]
+            assert required_projection_v == 1
+            return []
+
+    class NeverInvoked:
+        """Fail immediately if a service below the projection gate is reached."""
+
+        def _forbid(self, method: str) -> NoReturn:
+            raise AssertionError("G5_MISSING_PROJECTION_UNEXPECTED_SIDE_EFFECT:" + method)
+
+        # Structural ports used by the assembler and compilation service.
+        def get_verified_payload(
+            self, job_id: str, chunk_id: str, expected_sha256: str,
+        ) -> str:
+            self._forbid("get_verified_payload")
+
+        def save(self, document_id: str, profile: InferredDocumentProfile) -> None:
+            self._forbid("save")
+
+        def get(self, document_id: str) -> InferredDocumentProfile | None:
+            self._forbid("get")
+
+        def map_to_unit(self, nodes: list[ASTNode], final_text: str) -> RenderUnit:
+            self._forbid("map_to_unit")
+
+        def __getattr__(self, name: str) -> NoReturn:
+            self._forbid(name)
+
+    no_side_effects = NeverInvoked()
+    compilation = CompilationService(
+        assembler=DocumentAssembler(
+            repository=no_side_effects,
+            policy=AssemblyPolicy(tolerance_ratio=0.05, allow_fallback=True),
+        ),
+        payload_repository=no_side_effects,
+        profile_store=no_side_effects,
+        mapper=no_side_effects,
+    )
+    resolver = CQRSAssemblyContextResolver(
+        ast_provider=AstProvider(), materialized_plane=EmptyMaterialized(),
+    )
+    context = resolver.resolve("doc", "ast", projection_version=1)
+    with pytest.raises(AssemblyRejectedError) as error:
+        compilation.compile_document_with_assets(context)
+
+    expected = (
+        "PPPR_G4_ASSEMBLY_REJECTED missing_node_ids=('missing_translate',); "
+        "reason=Missing ratio 100.00% excede umbral de 5.00%"
+    )
+    assert str(error.value) == expected

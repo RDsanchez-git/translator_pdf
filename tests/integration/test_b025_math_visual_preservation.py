@@ -13,7 +13,7 @@ from core.ast.hashing import compute_ast_hash
 from core.chunking.semantic_chunking import build_semantic_chunks_as_units
 from core.chunking.manifest_contract import ChunkPlan
 from core.chunking.result_contract import materialize_node_results
-from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
 from core.compiler.rendering.mapper import DefaultRenderUnitMapper
 from core.compiler.rendering.image_assets import stage_image_assets
 from core.execution.exceptions import LayoutRecoveryError

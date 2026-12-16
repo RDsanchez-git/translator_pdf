@@ -5,7 +5,7 @@ They do not pretend to exercise Tectonic or infer linguistic quality.
 """
 import pytest
 
-from apps.compiler.__main__ import RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderGeometryAdapter
 from apps.compiler.tex_builder import TexBuilder
 from core.ast.enums import ContentNodeType, HeadingLevel, TranslationStrategy
 from core.ast.models import ASTNode, HeadingPayload, NodeMetadata, PhysicalRegion

@@ -55,7 +55,8 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "handle_sweep", "handle_resume", "handle_translate_async",
                "run_admitted_pdf", "preflight_product_run", "submit_pdf_to_inbox",
                "OCRRouterDaemon", "run_pipeline", "stage_claimed_unit",
-               "advance_staged_document", "ReconcilerDaemon", "RecoveryDaemon"}
+               "advance_staged_document", "ReconcilerDaemon", "RecoveryDaemon",
+               "AssemblerWorkerDaemon", "AssemblyLeaseRepository"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -67,7 +68,8 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "infra.db.volume_ownership", "tools.pppr_local_preflight",
                        "apps.daemons.chaos_runner", "apps.daemons.fake_gemini",
                        "runtime.engine", "runtime.chunk_staging", "runtime.publication_pipeline",
-                       "apps.daemons.reconciler", "runtime.sweeper"}
+                       "apps.daemons.reconciler", "runtime.sweeper",
+                       "apps.compiler.__main__", "infra.db.assembly_recovery"}
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",

@@ -60,3 +60,67 @@ class DefaultRenderUnitMapper(RenderUnitMapper):
                 else None
             ),
         )
+
+
+class RenderGeometryAdapter:
+    """Only verified per-page PhysicalRegion dimensions can become G5 geometry.
+
+    Legacy parallel bboxes and fixed Letter page dimensions do not attest
+    physical coordinates; multi-region or partial geometry stays unverified.
+    """
+
+    def extract(self, node) -> RenderGeometry | None:
+        from math import isfinite
+
+        regions = node.metadata.physical_regions
+        if len(regions) != 1:
+            return None
+        region = regions[0]
+        bbox = region.bbox
+        if bbox is None:
+            return None
+        values = (bbox.x0, bbox.y0, bbox.x1, bbox.y1)
+        if not all(isfinite(v) for v in values):
+            return None
+
+        if bbox.is_normalized:
+            if not (0 <= bbox.x0 < bbox.x1 <= 1 and 0 <= bbox.y0 < bbox.y1 <= 1):
+                return None
+            x0, y0, x1, y1 = values
+        else:
+            width, height = region.page_width, region.page_height
+            if (width is None or height is None
+                    or not isfinite(width) or not isfinite(height)
+                    or width <= 0 or height <= 0
+                    or not (0 <= bbox.x0 < bbox.x1 <= width)
+                    or not (0 <= bbox.y0 < bbox.y1 <= height)):
+                return None
+            x0, y0, x1, y1 = (
+                bbox.x0 / width, bbox.y0 / height,
+                bbox.x1 / width, bbox.y1 / height,
+            )
+        return RenderGeometry(
+            relative_x=x0, relative_y=y0,
+            relative_width=x1 - x0, relative_height=y1 - y0,
+            page_number=region.page_number,
+        )
+
+
+class RenderAssetAdapter:
+    """Extrae AssetReference desde ImagePayload para el compiler."""
+
+    def extract(self, node) -> AssetReference | None:
+        from core.ast.enums import ContentNodeType
+        if node.node_type != ContentNodeType.IMAGE:
+            return None
+        payload = node.payload
+        asset_path = getattr(payload, "asset_path", None)
+        if not asset_path:
+            return None
+        alt_text = getattr(payload, "alt_text", None)
+        return AssetReference(
+            path=asset_path,
+            alt_text=alt_text,
+            label=None,
+            mime_type="image/png",
+        )

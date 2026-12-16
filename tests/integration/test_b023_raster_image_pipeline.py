@@ -19,7 +19,7 @@ from core.compiler.rendering.image_assets import stage_image_assets
 from core.compiler.rendering.models import AssetReference, RenderingConfiguration
 from core.compiler.rendering.mapper import DefaultRenderUnitMapper
 from core.compiler.rendering.implementations import AdaptiveFloatStrategy
-from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
 from core.execution.exceptions import LayoutRecoveryError
 
 

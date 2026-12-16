@@ -128,7 +128,7 @@ jobs:
 
       # These G3/G5 offline regression witnesses predate pytest integration
       # markers. Run them explicitly so CI cannot silently omit their guards.
-      - name: Verify G3 quota threads and G5 fenced publication offline
+      - name: Verify G3 quota threads and retained G4 compilation contracts offline
         run: |
           python -m pytest \
             tests/integration/test_g3_b4_7b_sqlite_quota_thread_owner.py \
