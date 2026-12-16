@@ -2,7 +2,7 @@
 
 No import of the application, execution, HTTP, Docker, SQLite, PDF or temp files.
 Shared historical libraries remain available to benchmarks/tests.
-The excluded R1 executor, retired foreground route and their roots must stay absent.
+The retired executors, foreground and distributed roots must stay absent.
 """
 from __future__ import annotations
 
@@ -33,18 +33,14 @@ def test_t06_retired_cli_and_foreground_roots_are_absent():
             "build_document_profiler"} <= functions
 
 
-def test_t06_supported_launchers_select_engine_not_r3():
-    compose_base = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    compose_runtime = (ROOT / "docker-compose.runtime.yml").read_text(encoding="utf-8")
-    compose_lab = (ROOT / "docker-compose.convergence-lab.yml").read_text(encoding="utf-8")
-    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+def test_t06_retired_distributed_launchers_are_absent():
+    for relative in (
+        "docker-compose.yml", "docker-compose.runtime.yml",
+        "docker-compose.local.yml", "docker-compose.convergence-lab.yml",
+        "docker-compose.golden.yml", "Dockerfile", "Dockerfile.fake",
+    ):
+        assert not (ROOT / relative).exists(), relative
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-
-    launchers = (compose_base, compose_runtime, compose_lab, dockerfile)
-    assert all("apps/llm_workers/__main__.py" not in source for source in launchers)
-    assert "runtime/engine.py" in compose_base
-    assert "runtime/engine.py" in compose_lab
-    assert 'CMD ["python", "runtime/engine.py"]' in dockerfile
     assert 'translator-pdf = "apps.cli.main:main"' not in project
 
 
@@ -57,13 +53,18 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "LLMWorkerDaemon", "TaskLeaseHeartbeat",
                "AbandonedProcessWatchdog", "OnDemandResumeManager",
                "handle_sweep", "handle_resume", "handle_translate_async",
-               "run_admitted_pdf", "preflight_product_run", "submit_pdf_to_inbox"}
+               "run_admitted_pdf", "preflight_product_run", "submit_pdf_to_inbox",
+               "OCRRouterDaemon"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
                        "runtime.recovery", "runtime.resumer", "apps.cli.main",
                        "apps.cli.pdf_inbox", "apps.cli.pdf_product",
-                       "apps.lab.offline_pdf_lab", "apps.lab.t07_foreground_compare"}
+                       "apps.lab.offline_pdf_lab", "apps.lab.t07_foreground_compare",
+                       "apps.ocr_router.__main__", "apps.lab.convergence_compose_preflight",
+                       "apps.lab.convergence_db_bootstrap", "infra.db.local_volume_bootstrap",
+                       "infra.db.volume_ownership", "tools.pppr_local_preflight",
+                       "apps.daemons.chaos_runner", "apps.daemons.fake_gemini"}
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",
