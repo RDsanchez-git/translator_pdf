@@ -79,17 +79,3 @@ def test_default_runner_retains_existing_command(tmp_path, monkeypatch):
 def test_cache_tree_rejects_missing_coverage(tmp_path):
     with pytest.raises(ValueError, match="CACHE_IDENTITY_DRIFT"):
         compiler.verify_cache(tmp_path)
-
-
-def test_missing_fonts_stops_launcher_before_workspace(tmp_path, monkeypatch):
-    from apps.lab import offline_pdf_lab as lab
-    monkeypatch.setattr(lab, "_check_checkout", lambda _: None)
-    monkeypatch.setattr(lab, "_check_history", lambda _: None)
-    monkeypatch.setattr(lab, "_docker_image_id", lambda: lab.IMAGE_ID)
-    monkeypatch.setattr(lab.shutil, "disk_usage", lambda _: SimpleNamespace(free=40*1024**3))
-    def forbidden(*args, **kwargs):
-        pytest.fail("workspace created before fonts validated")
-    monkeypatch.setattr(lab.tempfile, "mkdtemp", forbidden)
-    with pytest.raises(lab.LabError, match="FONT_DIRECTORY_REQUIRED"):
-        lab._launch(tmp_path, tmp_path / "history.zip", source=None,
-                    export_dir=tmp_path / "output")

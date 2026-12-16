@@ -108,9 +108,9 @@ jobs:
 
       # B03 uses loopback HTTP and temporary SQLite, so these are not pure unit tests.
       # This step runs without Docker containers, model credentials, or real PDF corpus.
-      - name: Verify B03 offline fake and lab contracts (no Docker / LLM)
+      - name: Verify B03 offline fake contract (no Docker / LLM)
         run: |
-          python -m pytest tests/unit/test_b031_g3_reusable_fake.py tests/unit/test_b032_offline_pdf_lab.py -q -ra
+          python -m pytest tests/unit/test_b031_g3_reusable_fake.py -q -ra
 
       # W06/G3 tests use disposable SQLite and fake providers, not real egress.
       # They have no pytest "integration" marker, so run them explicitly.

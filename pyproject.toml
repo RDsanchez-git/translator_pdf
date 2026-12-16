@@ -49,9 +49,6 @@ dev = [
     "hypothesis>=6.100",
 ]
 
-[project.scripts]
-translator-pdf = "apps.cli.main:main"
-
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["apps*", "core*", "infra*", "runtime*"]

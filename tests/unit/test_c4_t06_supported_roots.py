@@ -2,7 +2,7 @@
 
 No import of the application, execution, HTTP, Docker, SQLite, PDF or temp files.
 Shared historical libraries remain available to benchmarks/tests.
-The excluded R1 executor and its private constructor must stay absent.
+The excluded R1 executor, retired foreground route and their roots must stay absent.
 """
 from __future__ import annotations
 
@@ -18,66 +18,13 @@ def _tree(relative: str) -> ast.Module:
         return ast.parse(source.read(), filename=relative)
 
 
-def _def(tree: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
-    functions = [
-        node for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
-    ]
-    assert len(functions) == 1, (name, len(functions))
-    return functions[0]
-
-
-def test_t06_cli_never_imports_or_dispatches_r1_executor():
-    tree = _tree("apps/cli/main.py")
-    imports = [
-        name.name
-        for statement in ast.walk(tree)
-        if isinstance(statement, ast.Import)
-        for name in statement.names
-    ] + [
-        statement.module or ""
-        for statement in ast.walk(tree)
-        if isinstance(statement, ast.ImportFrom)
-    ]
-    assert not any(
-        name == "core.pipeline.orchestrator"
-        or name in (
-            "core.pipeline.job", "apps.llm_workers.dispatcher",
-            "apps.cli.legacy_translate_async",
-        )
-        for name in imports
-    )
-    calls = [
-        node.func.id for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    ]
-    assert "build_pipeline" not in calls
-    assert "TranslationPipeline" not in calls
-    assert "AsyncDispatcher" not in calls
-
-    legacy = _def(tree, "handle_translate_async")
-    assert len(legacy.body) == 2  # docstring + fail-closed
-    assert isinstance(legacy.body[-1], ast.Raise)
-    assert "C4_T06_R1_LEGACY_ENTRYPOINT_DISABLED" in ast.unparse(legacy.body[-1])
-
-    parser = _def(tree, "parse_arguments")
-    registrations = [
-        call for call in ast.walk(parser)
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "set_defaults"
-    ]
-    assert len(registrations) == 2
-    handlers = {
-        kw.value.id
-        for call in registrations for kw in call.keywords
-        if kw.arg == "func" and isinstance(kw.value, ast.Name)
-    }
-    assert handlers == {
-        "handle_translate", "handle_status",
-    }
-    assert "handle_translate_async" not in handlers
-    assert "run_admitted_pdf" in (ROOT / "apps/cli/main.py").read_text(encoding="utf-8")
-    assert not (ROOT / "apps/cli/legacy_translate_async.py").exists()
+def test_t06_retired_cli_and_foreground_roots_are_absent():
+    for relative in (
+        "apps/cli/main.py", "apps/cli/pdf_inbox.py", "apps/cli/pdf_product.py",
+        "apps/cli/legacy_translate_async.py", "apps/lab/offline_pdf_lab.py",
+        "apps/lab/t07_foreground_compare.py",
+    ):
+        assert not (ROOT / relative).exists(), relative
     factory = _tree("apps/bootstrap/pipeline_factory.py")
     functions = {node.name for node in factory.body
                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
@@ -98,7 +45,7 @@ def test_t06_supported_launchers_select_engine_not_r3():
     assert "runtime/engine.py" in compose_base
     assert "runtime/engine.py" in compose_lab
     assert 'CMD ["python", "runtime/engine.py"]' in dockerfile
-    assert 'translator-pdf = "apps.cli.main:main"' in project
+    assert 'translator-pdf = "apps.cli.main:main"' not in project
 
 
 def test_t06_retired_r1_symbols_have_no_source_references():
@@ -109,11 +56,14 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "ConsoleMetricsExporter", "JsonMetricsExporter",
                "LLMWorkerDaemon", "TaskLeaseHeartbeat",
                "AbandonedProcessWatchdog", "OnDemandResumeManager",
-               "handle_sweep", "handle_resume"}
+               "handle_sweep", "handle_resume", "handle_translate_async",
+               "run_admitted_pdf", "preflight_product_run", "submit_pdf_to_inbox"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
-                       "runtime.recovery", "runtime.resumer"}
+                       "runtime.recovery", "runtime.resumer", "apps.cli.main",
+                       "apps.cli.pdf_inbox", "apps.cli.pdf_product",
+                       "apps.lab.offline_pdf_lab", "apps.lab.t07_foreground_compare"}
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",
