@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-HITO_0.9 F0-D — T1-LOCAL Waste Measurement (v1.4.0)
+HITO_0.9 F0-D — T1-LOCAL Waste Measurement (v1.4.1)
 ==================================================
 Todas las firmas verificadas por probe_firmas.py. Cero adivinación.
-W3, W4, W6, W7, W8 medibles. W1/W2/W5 deferred a F18.
+W3, W4, W6, W8 medibles; W7 histórico no aplicable tras sucesión R5. W1/W2/W5 deferred a F18.
 """
 import asyncio
 import json
@@ -18,7 +18,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPORTS_DIR = PROJECT_ROOT / "reports" / "waste_t1"
-SCHEMA_DIR = PROJECT_ROOT / "infra" / "db"
 SMOKE_PDF_DIR = PROJECT_ROOT / "tests" / "corpus" / "workload" / "pdf"
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -58,25 +57,6 @@ def damage_check() -> dict:
         except Exception as e:
             report[plane] = {"exists": True, "error": repr(e)}
     return report
-
-
-# ============================================================================
-# DB EFÍMERA
-# ============================================================================
-
-def ephemeral_db(plane: str) -> Path:
-    tmp = Path(tempfile.mkdtemp(prefix=f"waste_t1_{plane}_"))
-    db_path = tmp / f"{plane}.db"
-    schema_file = SCHEMA_DIR / f"schema_{plane}.sql"
-    if not schema_file.exists():
-        raise FileNotFoundError(f"Schema no encontrado: {schema_file}")
-    conn = sqlite3.connect(str(db_path))
-    conn.executescript(schema_file.read_text(encoding="utf-8"))
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.commit()
-    conn.close()
-    return db_path
 
 
 # ============================================================================
@@ -269,7 +249,6 @@ def measure_w6() -> dict:
         # --- Run G: graceful ---
         tmp_g = Path(tempfile.mkdtemp(prefix="waste_t1_tel_g_"))
         db_g = tmp_g / "production.db"
-        # NO usar ephemeral_db: el gateway crea su propio schema en _init_db()
 
         async def graceful_run() -> None:
             gw = SQLiteTelemetryGateway(db_path=str(db_g))
@@ -330,82 +309,13 @@ def measure_w6() -> dict:
         return {"status": "NOT_MEASURABLE", "reason": f"{type(e).__name__}: {e}"}
 
 
-# ============================================================================
-# W7: FAILED PERSISTENCE (zombie writes)
-# Firmas verificadas:
-#   ControlPlaneRepository(conn)
-#   enqueue_tasks(document_id, ast_hash, nodes: List[str])
-#   pick_task(worker_id, document_id, ast_hash) -> Optional[TaskLease]
-#   acknowledge_execution(task_id, worker_id)
-# ============================================================================
-
+# W7 measured the retired SQLite task authority, not the R5 evidence authority.
 def measure_w7() -> dict:
-    try:
-        from infra.db.control_repo import ControlPlaneRepository
-        from core.execution.exceptions import OptimisticLockError
-
-        db_path = ephemeral_db("queue")
-        conn = sqlite3.connect(str(db_path))
-        repo = ControlPlaneRepository(conn)
-
-        # Descubrir tabla de tareas dinámicamente
-        tables = [r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-        task_table = next((t for t in tables if "task" in t.lower()), None)
-        if task_table is None:
-            conn.close()
-            return {"status": "NOT_MEASURABLE",
-                    "reason": f"Tabla de tareas no encontrada. Tablas: {tables}"}
-
-        # Encolar y reclamar
-        repo.enqueue_tasks("doc_zombie", "hash_zombie", ["node_z_1"])
-        lease = repo.pick_task("worker_A", "doc_zombie", "hash_zombie")
-        if lease is None:
-            conn.close()
-            return {"status": "NOT_MEASURABLE", "reason": "pick_task no otorgó lease"}
-
-        # Expirar lease al pasado
-        past = time.time() - 600
-        cols = [c[1] for c in conn.execute(f"PRAGMA table_info([{task_table}])").fetchall()]
-        expires_col = next((c for c in cols if "expire" in c.lower()), None)
-        if expires_col is None:
-            conn.close()
-            return {"status": "NOT_MEASURABLE",
-                    "reason": f"Columna de expiración no encontrada. Cols: {cols}"}
-
-        conn.execute(
-            f"UPDATE [{task_table}] SET {expires_col}=? WHERE task_id=?",
-            (past, lease.task_id),
-        )
-        conn.commit()
-
-        # Worker B roba la tarea
-        lease_b = repo.pick_task("worker_B", "doc_zombie", "hash_zombie")
-
-        # Worker A (expirado) intenta ack → debe fallar con OptimisticLockError
-        intercepted = 0
-        attempts = 1
-        try:
-            repo.acknowledge_execution(lease.task_id, "worker_A")
-        except OptimisticLockError:
-            intercepted += 1
-        except Exception:
-            pass
-
-        conn.close()
-        shutil.rmtree(db_path.parent, ignore_errors=True)
-
-        return {
-            "status": "MEASURED",
-            "w7_task_table": task_table,
-            "w7_expires_column": expires_col,
-            "w7_zombie_attempts": attempts,
-            "w7_intercepted": intercepted,
-            "w7_interception_rate": round(intercepted / attempts, 4) if attempts > 0 else 0.0,
-            "w7_task_stolen_by_worker_b": lease_b is not None,
-        }
-    except Exception as e:
-        return {"status": "NOT_MEASURABLE", "reason": f"{type(e).__name__}: {e}"}
+    return {
+        "status": "NOT_MEASURABLE",
+        "reason": "Historical ControlPlaneRepository retired by R5 increment 15.C; "
+                  "no equivalent measurement is claimed.",
+    }
 
 
 # ============================================================================
@@ -475,7 +385,7 @@ def main() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
     print("=" * 70)
-    print("HITO_0.9 F0-D — T1-LOCAL Waste Measurement v1.4.0")
+    print("HITO_0.9 F0-D — T1-LOCAL Waste Measurement v1.4.1")
     print("=" * 70)
 
     print("\n[DAMAGE CHECK] DBs productivas (read-only):")
@@ -492,7 +402,7 @@ def main() -> None:
     print("\n[MEDICIONES] Ejecutando canales...")
     results: dict = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "wrapper_version": "1.4.0",
+        "wrapper_version": "1.4.1",
         "scope": "T1-LOCAL",
         "deferred_to_F18": ["W1_duplicate_effect", "W2_cb_post_restart", "W5_post_cancel_io"],
         "deferred_reason": (
