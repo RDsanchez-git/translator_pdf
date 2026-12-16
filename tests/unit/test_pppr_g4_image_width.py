@@ -8,7 +8,7 @@ from math import inf, nan
 
 import pytest
 
-from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
 from apps.compiler.tex_builder import TexBuilder
 from core.ast.enums import ContentNodeType, TranslationStrategy
 from core.ast.models import (
