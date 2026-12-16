@@ -426,15 +426,23 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
         selection = tuple(request["selection"])
     indices = effect._selected_indices(complete, selection)
     candidates = tuple(complete[i] for i in indices)
-    reservations = tuple((effect.ReservedEffect(c, _read(effect._location(c) / "mandate.json", OUTPUT_BYTES),
-                                               effect._location(c)), row["mandate"])
+    def admitted_reservation(candidate: prep.PreparedRequest, pin: str) -> tuple[effect.ReservedEffect, str]:
+        folder = effect._location(candidate)
+        mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
+        if prep.sha(mandate) != pin:
+            folder = folder / "retake"
+            mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
+        effect._validate(candidate, mandate, pin, allow_retake=True)
+        return effect.ReservedEffect(candidate, mandate, folder), pin
+
+    reservations = tuple(admitted_reservation(c, row["mandate"])
                          for c, row in zip(candidates, request["effects"], strict=True))
     host.require(_generation_request(document, vocabulary, resources, measurement,
                                      request["measurement_pin"], reservations, selection=selection) == request,
                  "generation request differs")
     effect._verify_document_reservations(candidates, reservations)
     for reservation, pin in reservations:
-        effect._validate(reservation.request, reservation.mandate, pin)
+        effect._validate(reservation.request, reservation.mandate, pin, allow_retake=True)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
     host.dump(folder / "job_membership.json", proof)
@@ -544,7 +552,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     indices = effect._selected_indices(candidates, selection)
     effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
     for reservation, pin in reservations:
-        effect._validate(reservation.request, reservation.mandate, pin)
+        effect._validate(reservation.request, reservation.mandate, pin, allow_retake=True)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
     validate_generation_folder(folder, measurement, resources, candidates)

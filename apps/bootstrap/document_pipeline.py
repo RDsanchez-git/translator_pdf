@@ -288,8 +288,11 @@ def run_configured_pdf(
         effect._write_receipt(_operation_marker(work, name),
                               _operation_confirmation(binding, name, pins, selection))
 
+    no_start = work / "generation.not-started.json"
+
     def present(name: str) -> bool:
-        return os.path.lexists(work / name) or os.path.lexists(_operation_marker(work, name))
+        return (os.path.lexists(work / name) or os.path.lexists(_operation_marker(work, name))
+                or (name == "generation" and os.path.lexists(no_start)))
 
     def fresh(name: str) -> bool:
         # Do not restart an upstream stage if a downstream dossier survives.
@@ -372,35 +375,90 @@ def run_configured_pdf(
         generation = work / stage
         requests = prep.prepare_document_requests(document, measured, vocabulary_json)
         require(bool(requests), "no admitted translation objectives")
-        mandates = tuple((raw, prep.sha(raw)) for raw in
+        ordinary = tuple((raw, prep.sha(raw)) for raw in
                          (effect._json(effect.mandate_fields(r)) for r in requests))
+
+        def attempt_mandates() -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...] | None]:
+            if not os.path.lexists(no_start):
+                return ordinary, None
+            raw = effect.read_regular(no_start)
+            value = json.loads(raw)
+            require(isinstance(value, dict) and isinstance(value.get("pins"), list)
+                    and all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)
+                            for pin in value["pins"]), "no-start pins differ")
+            selected = value.get("selection")
+            require(selected is None or (isinstance(selected, list)
+                    and all(isinstance(item, str) for item in selected)), "no-start selection differs")
+            selection = None if selected is None else tuple(selected)
+            indices = effect._selected_indices(requests, selection)
+            pins = tuple(value["pins"])
+            require(len(pins) == len(indices)
+                    and raw == _operation_confirmation(binding, "generation.not-started", pins, selection),
+                    "no-start binding differs")
+            mandates = list(ordinary)
+            for i, pin in zip(indices, pins, strict=True):
+                effect._first_closure(requests[i], pin)
+                require(effect.read_regular(effect._location(requests[i]) / "mandate.json") == ordinary[i][0],
+                        "no-start initial mandate differs")
+                mandate = effect._json(effect.retake_mandate_fields(requests[i], pin))
+                mandates[i] = (mandate, prep.sha(mandate))
+            return tuple(mandates), selection
+
+        mandates, retry_selection = attempt_mandates()
         observation_args = (config.translation, document, vocabulary_json, measurement, measurement_pin, mandates)
         uncertainties = record()
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is not None:
             generation_pin, selection = existing[0][0], existing[1]
+            require(not os.path.lexists(no_start) or retry_selection == selection,
+                    "generation retake selection differs")
             require(host.sha(generation / "supervision.json") == generation_pin, "generation closure changed")
             if active and any(u.translation.state != "RECOVERED" for u in uncertainties):
                 translation_factory.reconcile_native_document(
                     *observation_args, generation, generation_pin, selection=selection)
                 uncertainties = record()
         states = tuple(u.translation.state for u in uncertainties)
-        if any(s in ("UNKNOWN", "BLOCKED", "NOT_STARTED") for s in states):
-            state: Literal["BLOCKED", "UNKNOWN", "NOT_STARTED"] = (
-                     "BLOCKED" if "BLOCKED" in states else
-                     "UNKNOWN" if "UNKNOWN" in states else "NOT_STARTED")
+        if any(s in ("UNKNOWN", "BLOCKED") for s in states):
+            state: Literal["BLOCKED", "UNKNOWN"] = "BLOCKED" if "BLOCKED" in states else "UNKNOWN"
             return DocumentOperationResult(stage, state, uncertainties,
                                            reason="unresolved translation attempt")
-        if any(s == "UNRESERVED" for s in states):
-            require(existing is None, "closed generation has unreserved objectives")
+        retrying = os.path.lexists(no_start)
+        if any(s == "NOT_STARTED" for s in states):
+            require(retrying and existing is None, "no-start attempt without eligible retained proof")
+            indices = set(effect._selected_indices(requests, retry_selection))
+            require(all(s == ("NOT_STARTED" if i in indices else "RECOVERED")
+                        for i, s in enumerate(states)), "no-start selection state differs")
             if not fresh(stage):
-                return DocumentOperationResult(stage, "READY", uncertainties)
-            selected = tuple(u.translation.effect_digest for u in uncertainties
-                             if u.translation.state == "UNRESERVED")
-            selection = None if len(selected) == len(states) else selected
-            translation_factory.translate_native_document(
-                *observation_args, generation, selection=selection,
-                on_closed=lambda pin: retain("generation", (pin,), selection))
+                return DocumentOperationResult(stage, "NOT_STARTED", uncertainties)
+        if any(s in ("UNRESERVED", "NOT_STARTED") for s in states):
+            require(existing is None, "closed generation has pending objectives")
+            if retrying:
+                require("UNRESERVED" not in states, "retake selection has unreserved objectives")
+                selection = retry_selection
+            else:
+                if not fresh(stage):
+                    return DocumentOperationResult(stage, "READY", uncertainties)
+                selected = tuple(u.translation.effect_digest for u in uncertainties
+                                 if u.translation.state == "UNRESERVED")
+                selection = None if len(selected) == len(states) else selected
+
+            def retain_no_start(pins: tuple[str, ...]) -> None:
+                effect._write_receipt(no_start, _operation_confirmation(
+                    binding, "generation.not-started", pins, selection))
+
+            try:
+                translation_factory.translate_native_document(
+                    *observation_args, generation, selection=selection,
+                    on_closed=lambda pin: retain("generation", (pin,), selection),
+                    on_not_started=None if retrying else retain_no_start)
+            except translation_factory.GenerationNotStarted as exc:
+                mandates, _ = attempt_mandates()
+                observation_args = (config.translation, document, vocabulary_json,
+                                    measurement, measurement_pin, mandates)
+                uncertainties = record()
+                require(all(u.translation.state in ("NOT_STARTED", "RECOVERED") for u in uncertainties),
+                        "no-start proof not fully admitted")
+                return DocumentOperationResult(stage, "NOT_STARTED", uncertainties, reason=str(exc))
             uncertainties = record()
         require(all(u.translation.state == "RECOVERED" for u in uncertainties),
                 "translation not fully confirmed")

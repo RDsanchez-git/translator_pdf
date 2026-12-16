@@ -730,3 +730,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — primer consumidor común 15.B.** DC14 §13.51: run_configured_pdf start/resume/status, pines junto a expedientes y registro de incertidumbre integrado; callback de cierre en factory, no productor nuevo. ADD2 sintéticos publicados, CI exacta pendiente; retoma positiva residual, 15.B no cerrado. 15.C–D pendientes, sin merge ni PRODUCT_DISPATCH.
 
 **Inc15 — corrección de fixture 15.B:** DC14 §13.51, CI49702598335 falla sólo en ADD2 por sombreado de request pytest; corrección focal sin cambio productivo, reproductor aislado 5/5, nueva CI pendiente. No cierre.
+
+**Inc15 — retoma positiva 15.B.** DC14 §13.52: CI49703710828 SUCCESS (1230 unitarios/2608 técnicos); integración de clausura pre-Job y retoma única por supervisor vigente, pines ligados al trabajo, reconciliación por intento; ADD2 reutilizan testigos existentes. Replay PR117 focal effect exacto PASS_IN_SCOPE 31/31 y 217/217; CI nueva pendiente, no cierre 15.B. Sin nuevos mecanismos ni merge; 15.C–D pendientes.

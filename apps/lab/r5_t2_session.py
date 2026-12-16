@@ -115,7 +115,7 @@ def execute_document(
          tuple[tuple[bytes, bytes, str], ...], bytes,
          tuple[tuple[effect.ReservedEffect, str], ...]],
         tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]],
-    ], *, selection: tuple[str, ...] | None = None,
+    ], *, selection: tuple[str, ...] | None = None, available_ram: int | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Trusted parent connection. The supervisor must establish physical closure.
 
@@ -125,7 +125,7 @@ def execute_document(
     require(ntpath.normcase(str(resources.model)) == ntpath.normcase(effect._model()),
             "model differs from effect authority")
     reservations = effect.reserve_document(document, measurements, vocabulary_json, mandates,
-                                           selection=selection)
+                                           selection=selection, available_ram=available_ram)
     observations, transports, closure = supervise(
         resources, document, measurements, vocabulary_json, reservations)
     verify_observations(document, measurements, vocabulary_json, resources.model, observations,

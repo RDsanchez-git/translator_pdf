@@ -1412,7 +1412,7 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
                                      "reconcile_inventory", "reconcile_proof",
                                      "partial", "partial_reconcile", "partial_order", "partial_unknown",
                                      "partial_missing", "partial_corrupt", "partial_reserved",
-                                     "partial_duplicate", "partial_empty", "partial_full"])
+                                     "partial_duplicate", "partial_empty", "partial_full", "retake"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1462,7 +1462,8 @@ def test_native_translation_integral_supervision(captured, document_measurements
 
     def no_receipts():
         assert {i for i, r in enumerate(requests)
-                if (effect._location(r) / "receipt.json").exists()} == confirmed_before
+                if ((effect._location(r) / "receipt.json").exists()
+                    or (effect._location(r) / "retake/receipt.json").exists())} == confirmed_before
 
     class Vocabulary:
         def __init__(self, binroot, model, check):
@@ -1649,6 +1650,63 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure == "destination":
         generation.mkdir()
     args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure == "retake":
+        from apps.bootstrap.translation_factory import GenerationNotStarted, reconcile_native_document
+
+        pins = []
+        monkeypatch.setattr(sup.host, "memory", lambda: (sup.host.GIB, 16 * sup.host.GIB))
+        with pytest.raises(GenerationNotStarted):
+            translate_native_document(*args, on_not_started=pins.append)
+        assert len(pins) == 1 and len(pins[0]) == len(requests)
+        initial = _authority_snapshot()
+        assert len(jobs) == 1 and not sends and not generation.exists()
+        assert all(not (effect._location(r) / "retake").exists() for r in requests)
+        retake_mandates = tuple((raw, prep.sha(raw)) for raw in (
+            effect._json(effect.retake_mandate_fields(r, proof))
+            for r, proof in zip(requests, pins[0], strict=True)))
+        retry = (*args[:5], retake_mandates, generation)
+        with pytest.raises(GenerationNotStarted, match="not remediated"):
+            translate_native_document(*retry)
+        assert _authority_snapshot() == initial and len(jobs) == 1 and not sends
+        monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
+        original = effect._write_receipt
+
+        def fail_last(path, data):
+            if path == effect._location(requests[-1]) / "retake/receipt.json":
+                raise OSError("synthetic retake receipt failure")
+            original(path, data)
+
+        monkeypatch.setattr(effect, "_write_receipt", fail_last)
+        with pytest.raises(OSError, match="retake receipt failure"):
+            translate_native_document(*retry)
+        monkeypatch.setattr(effect, "_write_receipt", original)
+        assert len(jobs) == 2 and jobs[-1].closed and not worker_errors
+        assert sends == [r.body for r in requests]
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+        assert all((effect._location(r) / "retake/receipt.json").is_file() for r in requests[:-1])
+        before_reconcile = _authority_snapshot()
+        assert all(before_reconcile[k] == v for k, v in initial.items())
+        generation_pin = sup.host.sha(generation / "supervision.json")
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("retake reconciliation must not launch, send or reserve")
+
+        monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+        monkeypatch.setattr(runtime, "request", forbidden)
+        monkeypatch.setattr(effect, "send_once", forbidden)
+        monkeypatch.setattr(effect, "retake", forbidden)
+        restored = reconcile_native_document(*retry, generation_pin)
+        after = _authority_snapshot()
+        assert len(after) == len(before_reconcile) + 1
+        assert all(after[k] == v for k, v in before_reconcile.items())
+        assert restored == effect.recover_document(document, measured, vocabulary, retake_mandates)
+        monkeypatch.setattr(effect, "_write", forbidden)
+        assert reconcile_native_document(*retry, generation_pin) == restored
+        assert _authority_snapshot() == after
+        with pytest.raises(ValueError, match="already reserved"):
+            translate_native_document(*retry[:-1], tmp_path / "another_generation")
+        assert len(jobs) == 2 and len(sends) == len(requests) and _authority_snapshot() == after
+        return
     if failure is not None and failure.startswith("partial"):
         from apps.bootstrap.translation_factory import reconcile_native_document
 
@@ -2578,7 +2636,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True, "retake"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2617,6 +2675,9 @@ def test_common_operation_start_reentry_and_uncertainty(
     reserved = []
     compiled = []
     real_confirm = effect.confirm_document
+    ram = [factory.host.GIB if interrupted == "retake" else 32 * factory.host.GIB]
+    monkeypatch.setattr(factory.host, "require_host", lambda: None)
+    monkeypatch.setattr(factory.host, "memory", lambda: (ram[0], 16 * factory.host.GIB))
 
     def probe(resources_arg, data, folder, **declarations):
         assert resources_arg == config.extraction.resources and data == source
@@ -2664,6 +2725,8 @@ def test_common_operation_start_reentry_and_uncertainty(
             config.translation.resources, document, measured, vocab, work / "measurement",
             prep.sha(measurement_report), work / "generation", None)
         events.append("generation")
+        assert all((r.directory.name == "retake") == (interrupted == "retake")
+                   for r, _ in reservations)
         folder.mkdir()
         streams = tuple(effect_fixture.stream(
             (r.request, r.mandate, pin, prompt, objective), text)
@@ -2679,7 +2742,7 @@ def test_common_operation_start_reentry_and_uncertainty(
 
     def confirm(*args, **kwargs):
         assert (work / "generation.confirmed.json").is_file()
-        if interrupted and not kwargs.get("allow_existing", False):
+        if interrupted is True and not kwargs.get("allow_existing", False):
             raise OSError("synthetic interruption before receipt confirmation")
         return real_confirm(*args, **kwargs)
 
@@ -2732,7 +2795,19 @@ def test_common_operation_start_reentry_and_uncertainty(
     assert not work.exists() and not events
     first = run("start", True)
     expected = ["preflight", "capture", "measurement", "generation"]
-    if interrupted:
+    if interrupted == "retake":
+        assert first.state == "NOT_STARTED" and not destination.exists(), first
+        assert events == expected[:-1] and not (work / "generation").exists()
+        assert (work / "generation.not-started.json").is_file()
+        initial = _authority_snapshot()
+        assert all(u.translation.state == "NOT_STARTED" for u in first.uncertainties)
+        assert run("status").state == "NOT_STARTED"
+        assert run("resume", True).state == "NOT_STARTED"
+        assert _authority_snapshot() == initial and events == expected[:-1]
+        ram[0] = 32 * factory.host.GIB
+        first = run("resume", True)
+        assert all(_authority_snapshot()[k] == v for k, v in initial.items())
+    if interrupted is True:
         assert first.state == "BLOCKED" and not destination.exists(), first
         assert events == expected
         status = run("status")

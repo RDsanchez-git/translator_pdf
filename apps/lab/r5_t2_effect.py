@@ -330,13 +330,13 @@ def _selected_indices(requests: tuple[PreparedRequest, ...],
 def _admit_selection(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
-    selection: tuple[str, ...] | None,
+    selection: tuple[str, ...] | None, *, allow_selected_retake: bool = False,
 ) -> tuple[tuple[PreparedRequest, ...], tuple[int, ...]]:
     requests = prepare_document_requests(document, measurements, vocabulary_json)
     indices = _selected_indices(requests, selection)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     selected = set(indices)
-    previous = tuple(_validate(request, mandate, pin, allow_retake=i not in selected)
+    previous = tuple(_validate(request, mandate, pin, allow_retake=allow_selected_retake or i not in selected)
                      for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)))
     if selection is not None:
         objectives = prepare_document_objectives(document)
@@ -455,18 +455,36 @@ def confirm_document(
 def reserve_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
-    *, selection: tuple[str, ...] | None = None,
+    *, selection: tuple[str, ...] | None = None, available_ram: int | None = None,
 ) -> tuple[tuple[ReservedEffect, str], ...]:
     """Admit every mandate before reserving. Never roll back a partial reservation."""
-    requests, indices = _admit_selection(document, measurements, vocabulary_json, mandates, selection)
-    for i in indices:
+    requests, indices = _admit_selection(
+        document, measurements, vocabulary_json, mandates, selection,
+        allow_selected_retake=available_ram is not None)
+    predecessors = tuple(_validate(requests[i], *mandates[i], allow_retake=available_ram is not None)
+                         for i in indices)
+    for i, previous in zip(indices, predecessors, strict=True):
         request = requests[i]
         folder = _location(request)
         _directory(folder.parent.parent)
         if _exists(folder.parent):
             _directory(folder.parent)
-        require(not _exists(folder), "document effect already reserved")
-    return tuple((reserve(requests[i], *mandates[i]), mandates[i][1]) for i in indices)
+        if previous is None:
+            require(not _exists(folder), "document effect already reserved")
+        else:
+            required = _first_closure(request, previous)
+            require(available_ram is not None and type(available_ram) is int
+                    and available_ram >= required, "RAM guard not remediated")
+            require(not _exists(folder / "retake"), "document retake already reserved")
+    reservations: list[tuple[ReservedEffect, str]] = []
+    for i, previous in zip(indices, predecessors, strict=True):
+        if previous is None:
+            reservation = reserve(requests[i], *mandates[i])
+        else:
+            assert available_ram is not None
+            reservation = retake(requests[i], *mandates[i], available_ram)
+        reservations.append((reservation, mandates[i][1]))
+    return tuple(reservations)
 
 
 def recover_document(

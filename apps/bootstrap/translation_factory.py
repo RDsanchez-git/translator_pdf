@@ -66,14 +66,19 @@ def translate_configured_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     measurements: tuple[tuple[bytes, bytes, str], ...], vocabulary_json: bytes,
     mandates: tuple[tuple[bytes, str], ...], supervise: Supervisor,
-    *, selection: tuple[str, ...] | None = None,
+    *, selection: tuple[str, ...] | None = None, available_ram: int | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Development wiring; supervisor and mandates must be established externally."""
     _admit_configuration(config)
     provider = _REGISTRY[config.provider_id]
     return translate_document(
         document, lambda prepared: provider(prepared, measurements, vocabulary_json,
-                                            mandates, config.resources, supervise, selection=selection))
+                                            mandates, config.resources, supervise, selection=selection,
+                                            available_ram=available_ram))
+
+
+class GenerationNotStarted(RuntimeError):
+    """Positive pre-Job RAM closure retained by the trusted operation caller."""
 
 
 def translate_native_document(
@@ -82,12 +87,45 @@ def translate_native_document(
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
     *, selection: tuple[str, ...] | None = None,
     on_closed: Callable[[str], None] | None = None,
+    on_not_started: Callable[[tuple[str, ...]], None] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
     measurements = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
     candidates = prep.prepare_document_requests(document, measurements, vocabulary_json)
     supervision.validate_generation_folder(generation_folder, measurement_folder, config.resources, candidates)
+    indices = effect._selected_indices(candidates, selection)
+    require(len(mandates) == len(candidates), "document mandate coverage mismatch")
+    predecessors = tuple(effect._validate(candidates[i], *mandates[i], allow_retake=True)
+                         for i in indices)
+    available_ram: int | None = None
+    if any(pin is not None for pin in predecessors) or on_not_started is not None:
+        host.require_host()
+        ram, _ = host.memory()
+        required = 6 * host.GIB + 128 * host.MIB
+        require(type(ram) is int and ram > 0, "invalid RAM observation")
+        if any(pin is not None for pin in predecessors):
+            if ram < required:
+                raise GenerationNotStarted("generation RAM guard not remediated")
+            available_ram = ram
+        elif ram < required:
+            # This branch is before any Job creation, worker launch or server call.
+            # Retain positive per-effect proof, not an inferred missing STARTED.
+            assert on_not_started is not None
+            reservations = effect.reserve_document(document, measurements, vocabulary_json,
+                                                   mandates, selection=selection)
+            pins: list[str] = []
+            for reservation, _ in reservations:
+                proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB",
+                                      "cause": "RAM guard", "job_created": False,
+                                      "worker_launch_attempted": False, "available_ram": ram,
+                                      "required_ram": required,
+                                      **effect._binding(reservation.request, reservation.mandate)})
+                pin = prep.sha(proof)
+                effect.close_not_started(reservation, proof, pin)
+                pins.append(pin)
+            on_not_started(tuple(pins))
+            raise GenerationNotStarted("generation RAM guard before Job")
 
     def supervise(resources: IndexTranslateResources, prepared: PreparedDocument,
                   measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
@@ -101,7 +139,7 @@ def translate_native_document(
         return result
 
     return translate_configured_document(config, document, measurements, vocabulary_json,
-                                         mandates, supervise, selection=selection)
+                                         mandates, supervise, selection=selection, available_ram=available_ram)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,17 +299,21 @@ def reconcile_native_document(
 ) -> tuple[RestoredUnit, ...]:
     """Complete missing receipts from an independently pinned normal closure.
 
-    Trusted serial caller, quiescent authority, original ordinary mandates.
+    Trusted serial caller, quiescent authority, original attempt mandates.
     No generation, retake, process launch or replacement of existing receipts.
     """
     measured = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
-    candidates, indices = effect._admit_selection(document, measured, vocabulary_json, mandates, selection)
-    reservations = tuple((effect.ReservedEffect(candidates[i], mandates[i][0],
-                                                effect._location(candidates[i])), mandates[i][1])
-                         for i in indices)
+    candidates, indices = effect._admit_selection(
+        document, measured, vocabulary_json, mandates, selection, allow_selected_retake=True)
+    predecessors = tuple(effect._validate(candidates[i], *mandates[i], allow_retake=True) for i in indices)
+    reservations = tuple((effect.ReservedEffect(
+        candidates[i], mandates[i][0],
+        effect._location(candidates[i]) / "retake" if previous is not None else effect._location(candidates[i])),
+        mandates[i][1]) for i, previous in zip(indices, predecessors, strict=True))
     effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
-    require(all(not effect._exists(r.directory / "retake") for r, _ in reservations),
+    require(all(previous is not None or not effect._exists(r.directory / "retake")
+                for (r, _), previous in zip(reservations, predecessors, strict=True)),
             "selected attempt conflicts with retake")
 
     folder = host.plain(generation_folder)
