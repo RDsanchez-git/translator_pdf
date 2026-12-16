@@ -259,3 +259,128 @@ def test_abrupt_confirmation_reconciles_only_missing_receipts(tmp_path, monkeypa
     monkeypatch.setattr(effect, "_write_receipt", forbidden)
     assert effect.confirm_document(*args, allow_existing=True) == restored
     assert tuple(_snapshot(r.directory) for r, _ in reservations) == after
+
+
+def _not_started_proof(first):
+    return effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                         "job_created": False, "worker_launch_attempted": False,
+                         "available_ram": 1, "required_ram": 2,
+                         **effect._binding(first.request, first.mandate)})
+
+
+def _winner_receipt_bytes():
+    # Only the publication boundary is exercised here, not receipt admission.
+    return effect._json({"synthetic": "winning receipt bytes"})
+
+
+def _competing_child(home, phase):
+    Path.home = classmethod(lambda cls: Path(home))
+    request, mandate, _ = _subject()
+    first = effect.ReservedEffect(request, mandate, effect._location(request))
+    if phase == "receipt":
+        effect._write_receipt(first.directory / "receipt.json", _winner_receipt_bytes())
+        return
+    assert phase == "retake"
+    proof = _not_started_proof(first)
+    effect.close_not_started(first, proof, prep.sha(proof))
+    second_mandate = effect._json(effect.retake_mandate_fields(request, prep.sha(proof)))
+    second = effect.retake(request, second_mandate, prep.sha(second_mandate), 2)
+    calls = []
+
+    def send(port, key, body, target, check, stop):
+        assert body == request.body and target == second.directory / "transport.sse"
+        calls.append(body)
+        effect._write(target, SYNTHETIC_EFFECT)
+
+    effect.send_once = send
+    effect.dispatch(second, 1, "synthetic", lambda: None, lambda: None)
+    assert calls == [request.body]
+
+
+def _run_competitor(home, phase):
+    child = subprocess.run(
+        [sys.executable, "-c",
+         "import runpy,sys; runpy.run_path(sys.argv[1])['_competing_child'](sys.argv[2],sys.argv[3])",
+         str(Path(__file__).resolve()), str(home), phase],
+        cwd=ROOT, capture_output=True, timeout=30, check=False,
+    )
+    assert child.returncode == 0, (child.stdout, child.stderr)
+
+
+def test_delayed_first_attempt_cannot_enter_after_retake(tmp_path, monkeypatch):
+    home = tmp_path.resolve()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    (home / effect.ROOT_NAME).mkdir()
+    request, mandate, pin = _subject()
+    first = effect.reserve(request, mandate, pin)
+    folder = first.directory
+    before = _snapshot(folder)
+    assert before == {"mandate.json": mandate, "request.json": request.body,
+                      "attempt.json": effect._json(effect._attempt(request, mandate))}
+    proof = _not_started_proof(first)
+    second_mandate = effect._json(effect.retake_mandate_fields(request, prep.sha(proof)))
+    expected = {**before, "ENTRY.json": proof,
+                "retake/mandate.json": second_mandate, "retake/request.json": request.body,
+                "retake/attempt.json": effect._json({**effect._attempt(request, second_mandate),
+                                                   "available_ram": 2}),
+                "retake/ENTRY.json": effect._entered(request, second_mandate),
+                "retake/STARTED.json": effect._json({"state": "STARTED",
+                                                   **effect._binding(request, second_mandate)}),
+                "retake/transport.sse": SYNTHETIC_EFFECT}
+    checks = []
+
+    def pause_before_entry():
+        assert not checks and _snapshot(folder) == before
+        checks.append(True)
+        _run_competitor(home, "retake")
+        assert _snapshot(folder) == expected
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("the stale first attempt must not send or parse a response")
+
+    monkeypatch.setattr(effect, "send_once", forbidden)
+    monkeypatch.setattr(effect, "parse_response", forbidden)
+    with pytest.raises(FileExistsError) as error:
+        effect.dispatch(first, 1, "synthetic", pause_before_entry, lambda: None)
+    assert Path(error.value.filename) == folder / "ENTRY.json"
+    assert checks == [True] and _snapshot(folder) == expected
+    with pytest.raises(ValueError, match="ENTRY differs"):
+        effect.confirm(request, mandate, pin, b"", {})
+    assert _snapshot(folder) == expected
+
+
+def test_delayed_receipt_writer_cannot_replace_winner(tmp_path, monkeypatch):
+    home = tmp_path.resolve()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    (home / effect.ROOT_NAME).mkdir()
+    request, mandate, pin = _subject()
+    reservation = effect.reserve(request, mandate, pin)
+    folder = reservation.directory
+    target = folder / "receipt.json"
+    abandoned = folder / ".receipt-abandoned" / "receipt.json"
+    abandoned.parent.mkdir()
+    effect._write(abandoned, b"prior abandoned staging")
+    before = _snapshot(folder)
+    before_dirs = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_dir()}
+    stale = effect._json({"synthetic": "incompatible stale receipt bytes"})
+    winner = _winner_receipt_bytes()
+    link = os.link
+    seen = []
+
+    def pause_before_link(source, destination):
+        assert destination == target and not seen
+        assert source.parent.parent == folder and source.parent.name.startswith(".receipt-")
+        assert source != abandoned and source.read_bytes() == stale and not target.exists()
+        seen.append(source)
+        _run_competitor(home, "receipt")
+        assert target.read_bytes() == winner and source.read_bytes() == stale
+        assert _snapshot(folder) == {**before, "receipt.json": winner,
+                                     source.relative_to(folder).as_posix(): stale}
+        link(source, destination)
+
+    monkeypatch.setattr(os, "link", pause_before_link)
+    with pytest.raises(FileExistsError):
+        effect._write_receipt(target, stale)
+    assert len(seen) == 1 and not seen[0].parent.exists()
+    assert _snapshot(folder) == {**before, "receipt.json": winner}
+    assert {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_dir()} == before_dirs
