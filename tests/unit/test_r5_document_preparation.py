@@ -524,14 +524,14 @@ def test_confirm_document_preserves_receipts_on_marker_loss(reserved_document, m
 def test_confirm_document_keeps_confirmed_prefix_on_write_failure(reserved_document, monkeypatch):
     document, _, measurements, vocab, reservations, _ = reserved_document
     observed, calls = _observe_document(reserved_document, monkeypatch)
-    original = effect._write
+    original = effect._write_receipt
 
     def fail_second(path, data):
         if path == reservations[1][0].directory / "receipt.json":
             raise OSError("synthetic receipt write failure")
         original(path, data)
 
-    monkeypatch.setattr(effect, "_write", fail_second)
+    monkeypatch.setattr(effect, "_write_receipt", fail_second)
     with pytest.raises(OSError, match="receipt write failure"):
         effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
     assert (reservations[0][0].directory / "receipt.json").is_file()
@@ -1688,17 +1688,17 @@ def test_native_translation_integral_supervision(captured, document_measurements
             assert len(jobs) == 1 and not sends and not generation.exists()
             return
         if failure == "partial_reconcile":
-            original = effect._write
+            original = effect._write_receipt
 
             def fail_last(path, data):
                 if path == effect._location(requests[-1]) / "receipt.json":
                     raise OSError("synthetic partial receipt failure")
                 original(path, data)
 
-            monkeypatch.setattr(effect, "_write", fail_last)
+            monkeypatch.setattr(effect, "_write_receipt", fail_last)
             with pytest.raises(OSError, match="partial receipt failure"):
                 translate_native_document(*args, selection=selection)
-            monkeypatch.setattr(effect, "_write", original)
+            monkeypatch.setattr(effect, "_write_receipt", original)
             before_reconcile = _authority_snapshot()
             report_pin = sup.host.sha(generation / "supervision.json")
 
@@ -1733,17 +1733,17 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure is not None and failure.startswith("reconcile"):
         from apps.bootstrap.translation_factory import reconcile_native_document
 
-        original = effect._write
+        original = effect._write_receipt
 
         def fail_second(path, data):
             if path == effect._location(requests[1]) / "receipt.json":
                 raise OSError("synthetic receipt write failure")
             original(path, data)
 
-        monkeypatch.setattr(effect, "_write", fail_second)
+        monkeypatch.setattr(effect, "_write_receipt", fail_second)
         with pytest.raises(OSError, match="receipt write failure"):
             translate_native_document(*args)
-        monkeypatch.setattr(effect, "_write", original)
+        monkeypatch.setattr(effect, "_write_receipt", original)
         report_path = generation / "supervision.json"
         assert sup.host.load(report_path)["status"] == "GENERATION_COMPLETE_UNCONFIRMED"
         assert jobs[-1].closed and not worker_errors and len(sends) == 3
@@ -1872,14 +1872,14 @@ def _recovery_config(tmp_path):
 def test_partial_recovery_retains_confirmed_prefix(reserved_document, tmp_path, monkeypatch):
     document, objectives, measurements, vocab, reservations, _ = reserved_document
     observed, calls = _observe_document(reserved_document, monkeypatch)
-    original = effect._write
+    original = effect._write_receipt
 
     def fail_second(path, data):
         if path == reservations[1][0].directory / "receipt.json":
             raise OSError("synthetic receipt write failure")
         original(path, data)
 
-    monkeypatch.setattr(effect, "_write", fail_second)
+    monkeypatch.setattr(effect, "_write_receipt", fail_second)
     with pytest.raises(OSError, match="receipt write failure"):
         effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
     mandates = tuple((r.mandate, pin) for r, pin in reservations)

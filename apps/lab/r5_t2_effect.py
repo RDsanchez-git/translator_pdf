@@ -10,6 +10,7 @@ import json
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from apps.lab.r5_t2_preparation import (
     PreparedRequest, prepare_document_objectives, prepare_document_requests, sha, profile_digest,
@@ -35,6 +36,14 @@ def _write(path: Path, data: bytes) -> None:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def _write_receipt(path: Path, data: bytes) -> None:
+    """Publish one complete receipt without replacing an existing name."""
+    with TemporaryDirectory(prefix=".receipt-", dir=path.parent) as staging:
+        temporary = Path(staging) / path.name
+        _write(temporary, data)
+        os.link(temporary, path)
 
 
 def _directory(path: Path) -> None:
@@ -274,7 +283,7 @@ def confirm(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
     _, receipt = _observe(request, mandate, prompt, closure, folder)
     with (folder / "transport.sse").open("r+b") as stream:
         os.fsync(stream.fileno())
-    _write(folder / "receipt.json", _json(receipt))
+    _write_receipt(folder / "receipt.json", _json(receipt))
 
 
 def recover(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
@@ -397,8 +406,8 @@ def confirm_document(
 ) -> tuple[RestoredUnit, ...]:
     """Confirm all observations after the trusted supervisor verifies physical closure.
 
-    Validate the entire set before writing any receipt. Exclusive writes are
-    not a multi-file transaction: a write failure retains the confirmed prefix.
+    Validate the entire set before writing any receipt. Atomic publication of
+    each receipt is not a multi-file transaction: a failure retains the confirmed prefix.
     A restoration failure never revokes confirmation or authorizes replay.
     """
     expected = {"worker_returncode": 0, "active_processes_at_return": 0,
@@ -437,7 +446,7 @@ def confirm_document(
         with (reservation.directory / "transport.sse").open("r+b") as stream:
             os.fsync(stream.fileno())
     for reservation, receipt_bytes in pending:
-        _write(reservation.directory / "receipt.json", receipt_bytes)
+        _write_receipt(reservation.directory / "receipt.json", receipt_bytes)
 
     return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
                  for (reservation, pin), (prompt, _, _), objective in zip(
