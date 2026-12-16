@@ -16,7 +16,6 @@ from core.ast.models import ASTNode, TranslationTaskType, TranslationUnit
 from apps.llm_workers.routing import LLMProvider
 from apps.llm_workers.prompt_builder import PromptBuilder
 from apps.llm_workers.g3_admission import G3PreEffectAdmission
-from core.execution.constants import CURRENT_PROJECTION_VERSION  # SOTA: Fuente única de verdad
 from core.context.context_resolver import ResolvedContext
 from core.chunking.manifest_contract import ChunkPlan
 from core.chunking.result_contract import parse_chunk_response
@@ -53,7 +52,6 @@ class SyncProviderBridge:
         
         self.prompt_v = prompt_builder.prompt_version
         self.model_v = prompt_builder.model_name
-        self.projection_v = CURRENT_PROJECTION_VERSION  # SOTA: Eliminación de hardcode
         
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._start_loop, daemon=True, name="LLM-SyncBridgeLoop")

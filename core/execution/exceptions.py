@@ -1,6 +1,3 @@
-from core.validation.budget import BudgetViolationReason
-from core.ast.models import FailureReason
-
 class G3ExternalEffectNotStartedError(ValueError):
     """Proof of local pre-effect rejection, never a post-I/O outcome.
 
@@ -27,52 +24,9 @@ class TransientAPIError(Exception):
     """Clasificación estandarizada para fallos de red/API (429, 50x, Timeout)."""
     pass
 
-class ChunkExecutionError(Exception):
-    """SOTA: Excepción específica para fallos irrecuperables en la capa de ejecución de chunks."""
-    def __init__(self, chunk_index: int, chunk_id: str, original_error: Exception):
-        self.chunk_index = chunk_index
-        self.chunk_id = chunk_id
-        self.original_error = original_error
-        super().__init__(f"Fallo de ejecución en chunk_index={chunk_index} ({chunk_id}): {str(original_error)}")
-
-class ChunkValidationError(ChunkExecutionError):
-    """Lanzada cuando la validación de un chunk produce un resultado HARD_FAIL."""
-    def __init__(self, chunk_index: int, chunk_id: str, invariant_id: str, message: str):
-        super().__init__(chunk_index, chunk_id, Exception(message))
-        self.invariant_id = invariant_id
-
-class DocumentValidationError(Exception):
-    """Lanzada cuando la validación del documento completo produce un resultado HARD_FAIL."""
-    def __init__(self, invariant_id: str, message: str):
-        self.invariant_id = invariant_id
-        super().__init__(message)
-
-
 class TranslationDomainError(Exception):
     """SOTA: Clase base estricta para errores esperados del dominio, separada de errores técnicos (ej. KeyError)."""
     pass
-
-class ContextOverflowError(TranslationDomainError):
-    """
-    SOTA: Excepción de dominio enriquecida.
-    Informa a la capa superior (Dispatcher) por qué el presupuesto falló, 
-    permitiendo telemetría fina y mapeo directo a políticas de degradación.
-    """
-    def __init__(self, message: str, violation_reason: BudgetViolationReason, utilization_ratio: float):
-        super().__init__(message)
-        self.violation_reason = violation_reason
-        self.utilization_ratio = utilization_ratio
-        
-        # SOTA: Enlace duro con la taxonomía del Assembler (Fase 15.4-D)
-        # Esto permite que el Dispatcher marque el outcome como degradable automáticamente.
-        self.failure_reason_enum = FailureReason.CONTEXT_OVERFLOW
-
-    def __str__(self) -> str:
-        return (
-            f"{super().__str__()} | "
-            f"Razón: {self.violation_reason.value} | "
-            f"Utilización: {self.utilization_ratio:.2f}x"
-        )
 
 class PermanentQuotaRejection(TranslationDomainError):
     """SOTA: Fallo matemático insalvable o timeout de retención en el bucket de cuotas."""
@@ -124,29 +78,3 @@ class MalformedInferenceResponse(InferenceProtocolError):
 class DialectParsingError(MalformedInferenceResponse):
     """SOTA: El LLM desobedeció el json_mode o la estrategia de respuesta."""
     pass
-
-class ResourceExhaustedError(DomainException):
-    """
-    NADR-F18-02 §5.1 R4 / INV-NO-RESOURCE-SIGNAL.
-    Fallo estrictamente operacional. Mapea a exit code 4 (EXECUTION_FAILURE).
-    Nunca debe interpretarse como señal científica.
-    """
-    def __init__(self, resource_type: str, limit: float, actual: float) -> None:
-        self.resource_type = resource_type
-        self.limit = limit
-        self.actual = actual
-        super().__init__(
-            f"Operational envelope breached: {resource_type} "
-            f"(actual={actual:.2f} > limit={limit:.2f})"
-        )
-
-class TaskCancelledError(DomainException):
-    """
-    NADR-F18-02 §5.4 R11/R12: cancelación cooperativa operacional.
-    
-    Nunca es una señal científica; no debe mapearse a verdicts de regresión.
-    El caller debe liberar recursos sin persistir estado científico parcial (R12).
-    """
-    def __init__(self, reason: str) -> None:
-        self.reason = reason
-        super().__init__(f"Task cancelled cooperatively: {reason}")

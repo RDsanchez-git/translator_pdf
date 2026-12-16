@@ -83,7 +83,13 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "MaterializedPlaneRepository", "MaterializedPlanePort", "ProjectionRecord",
                "DocumentAssembler", "DocumentAssemblyDecision", "AssemblyExecutionContext",
                "CompilationService", "SQLiteDocumentRepository", "DocumentRepositoryProtocol",
-               "IntegrityCheckedDocumentRepository", "ASTProviderProtocol", "ASTRegistry"}
+               "IntegrityCheckedDocumentRepository", "ASTProviderProtocol", "ASTRegistry",
+               "MarkdownSegmenter", "SegmenterService", "SegmenterBootstrap", "SegmentState",
+               "ASTSequenceNormalizer", "ScientificBoundaryPolicy", "SegmentDispatcher",
+               "PsutilSelfResourceMonitor", "ResourceMonitorPort", "ExecutionEnvelope",
+               "ResourceExhaustedError", "TaskCancelledError", "ChunkExecutionError",
+               "ChunkValidationError", "DocumentValidationError", "ContextOverflowError",
+               "CURRENT_PROJECTION_VERSION", "projection_v"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -113,7 +119,10 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "core.compiler.context_resolver", "core.compiler.service",
                        "core.compiler.ports", "core.compiler.exceptions",
                        "infra.db.document_repository", "infra.db.materialized_repo",
-                       "core.ast.registry"}
+                       "core.ast.registry", "core.ast.segmenter", "core.segmenter",
+                       "core.segmenter.normalizer", "core.segmenter.policies",
+                       "core.segmenter.protocols", "core.segmenter.segmenters", "core.segmenter.service",
+                       "infra.os.resource_monitor", "core.execution.ports", "core.execution.constants"}
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
         assert not (ROOT / "infra" / "db" / ddl).exists(), ddl
