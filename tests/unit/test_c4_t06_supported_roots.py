@@ -38,6 +38,7 @@ def test_t06_retired_distributed_launchers_are_absent():
         "docker-compose.yml", "docker-compose.runtime.yml",
         "docker-compose.local.yml", "docker-compose.convergence-lab.yml",
         "docker-compose.golden.yml", "Dockerfile", "Dockerfile.fake",
+        "infra/docker/texlive.Dockerfile", "infra/docker/worker.Dockerfile",
     ):
         assert not (ROOT / relative).exists(), relative
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -89,7 +90,9 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "PsutilSelfResourceMonitor", "ResourceMonitorPort", "ExecutionEnvelope",
                "ResourceExhaustedError", "TaskCancelledError", "ChunkExecutionError",
                "ChunkValidationError", "DocumentValidationError", "ContextOverflowError",
-               "CURRENT_PROJECTION_VERSION", "projection_v"}
+               "CURRENT_PROJECTION_VERSION", "projection_v",
+               "LogParser", "ParsedError", "CompileRequest", "CompileResult", "compile_chunk",
+               "OfflineLabScope", "OfflineLoopbackProvider", "require_isolated_environment"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -122,7 +125,9 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "core.ast.registry", "core.ast.segmenter", "core.segmenter",
                        "core.segmenter.normalizer", "core.segmenter.policies",
                        "core.segmenter.protocols", "core.segmenter.segmenters", "core.segmenter.service",
-                       "infra.os.resource_monitor", "core.execution.ports", "core.execution.constants"}
+                       "infra.os.resource_monitor", "core.execution.ports", "core.execution.constants",
+                       "apps.compiler.log_parser", "apps.compiler.sandbox.server",
+                       "apps.lab.pppr_offline_scope"}
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
         assert not (ROOT / "infra" / "db" / ddl).exists(), ddl

@@ -7,13 +7,6 @@ import pytest
 
 from apps.compiler.tectonic_runner import CachedTectonicResources, HostTectonicRunner
 from apps.lab import pppr_offline_compiler as compiler
-from apps.lab.pppr_offline_scope import OfflineLabScope
-from core.execution.exceptions import G3ExternalEffectNotStartedError
-
-
-def test_missing_compiler_scope_fails_closed():
-    with pytest.raises(G3ExternalEffectNotStartedError, match="COMPILER_RESOURCES_REQUIRED"):
-        OfflineLabScope("a" * 64).require_compiler_resources()
 
 
 def test_font_identity_checks_bytes_not_only_name_and_size(tmp_path, monkeypatch):
