@@ -732,3 +732,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — corrección de fixture 15.B:** DC14 §13.51, CI49702598335 falla sólo en ADD2 por sombreado de request pytest; corrección focal sin cambio productivo, reproductor aislado 5/5, nueva CI pendiente. No cierre.
 
 **Inc15 — retoma positiva 15.B.** DC14 §13.52: CI49703710828 SUCCESS (1230 unitarios/2608 técnicos); integración de clausura pre-Job y retoma única por supervisor vigente, pines ligados al trabajo, reconciliación por intento; ADD2 reutilizan testigos existentes. Replay PR117 focal effect exacto PASS_IN_SCOPE 31/31 y 217/217; CI nueva pendiente, no cierre 15.B. Sin nuevos mecanismos ni merge; 15.C–D pendientes.
+
+**Inc15 — CI de retoma y primera retirada 15.C.** DC14 §13.53: CI49707367075 SUCCESS (1232 unitarios/2610 técnicos, retake PASSED); inicia retirada efectiva del entry point golden histórico y sus dos tests exclusivos, más test de ROI que sólo verifica su mock. Preservar controles/datos/oráculos y consumidores restantes hasta disposición; CI del corte pendiente, 15.C–D abiertos, sin merge ni PRODUCT_DISPATCH.
