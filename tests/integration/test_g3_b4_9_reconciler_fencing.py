@@ -14,9 +14,6 @@ from core.ast.models import ASTNode, MathPayload
 from core.ast.grouper import SemanticGroup
 from core.chunking.manifest_contract import ChunkPlan
 from core.chunking.semantic_chunking import ChunkPolicy, TokenBudgetChunker
-from core.execution.handlers import ReconciliationCommandHandler
-from core.metrics.metrics import Metrics
-from core.execution.state import RematerializeTaskCommand, RecoverZombieTaskCommand
 from infra.db.control_repo import ControlPlaneRepository
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -166,28 +163,7 @@ def test_legacy_reconciliation_without_g3_manifest_preserved(state):
     assert state.q.execute("SELECT task_state FROM chunk_tasks WHERE task_id='legacy_task'").fetchone() == ('COMPLETED',)
 
 
-def test_handler_direct_g3_rematerialization_has_no_materialized_side_effect(state):
-    def forbidden(*args, **kwargs):
-        pytest.fail('G3 legacy rematerialization read/write attempted')
-    handler = ReconciliationCommandHandler(
-        system_repo=SimpleNamespace(get_current_epoch=lambda _: 7),
-        task_repo=state.repo,
-        event_repo=SimpleNamespace(get_latest_event=forbidden),
-        mat_repo=SimpleNamespace(upsert_projection=forbidden),
-        metrics=Metrics(),
-    )
-    cmd = RematerializeTaskCommand(reconciliation_id='stale_g3', reconciler_epoch=7,
-                                   task_id=state.lease.task_id, document_id=state.plan.document_id,
-                                   ast_hash=state.plan.ast_hash, node_id=state.lease.node_id,
-                                   content_hash='x')
-    assert handler.handle_rematerialize(cmd) is None
-    cmd2 = RecoverZombieTaskCommand(reconciliation_id='stale_g3z', reconciler_epoch=7,
-                                     task_id=state.lease.task_id, document_id=state.plan.document_id)
-    assert handler.handle_recover_zombie(cmd2) is None
-    assert _row(state)[0] == 'PROCESSING'
-
-
-def test_g3_assembler_trigger_is_never_requeued_by_legacy_handler(state):
+def test_g3_assembler_trigger_is_never_requeued_by_legacy_repository(state):
     assert state.repo.enqueue_assembler_task('assembly_trigger_b49',
                                               state.plan.document_id, state.plan.ast_hash)
     now = time.time()

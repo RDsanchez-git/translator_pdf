@@ -1,21 +1,12 @@
-"""G2: guardarrailes de persistencia FSM y propiedad del alias SQLite.
-
-Ejecucion separada de los dos tests G1 originales (que NO se editan).
-Todos los ficheros SQLite residen en pytest.tmp_path; sin Docker ni proveedor.
-No establece consistencia atomica entre FSM y queue ni certifica PDF->PDF.
-"""
+"""Retained G2 witnesses for SQLite alias ownership and scheduler reads."""
 from pathlib import Path
 from contextlib import closing
 import sqlite3
 
 import pytest
 
-from core.execution.exceptions import OptimisticLockError
-from core.execution.handlers import DocumentCommandHandler
-from core.execution.state import StartParsingCommand, StartProcessingCommand
 from infra.db.connection import ensure_fsm_database_attached, get_connection
 from infra.db.control_repo import ControlPlaneRepository
-from infra.db.fsm_repository import FSMRepository
 
 ROOT = Path(__file__).resolve().parents[2]
 DOC = "g2_doc"
@@ -37,68 +28,14 @@ def sqlite_planes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
     return fsm_db, queue_db
 
 
-def _status(fsm_db: Path):
-    with closing(sqlite3.connect(fsm_db)) as conn:
-        return conn.execute(
-            "SELECT current_state, state_version FROM document_fsm WHERE document_id=? AND ast_hash=?",
-            (DOC, AST),
-        ).fetchone()
-
-
 def _processing(fsm_db: Path):
-    with closing(get_connection(str(fsm_db))) as conn:
-        repository = FSMRepository(conn)
-        repository.initialize_document(DOC, AST)
-        handler = DocumentCommandHandler(repository)
-        v1 = handler.handle(StartParsingCommand(DOC, AST, "g2_owner", 0))
-        handler.handle(StartProcessingCommand(DOC, AST, "g2_owner", v1))
-
-
-def test_initialize_is_durable_without_caller_commit(sqlite_planes: tuple[Path, Path]) -> None:
-    fsm_db, _ = sqlite_planes
-    conn = get_connection(str(fsm_db))
-    try:
-        FSMRepository(conn).initialize_document(DOC, AST)
-        assert not conn.in_transaction, "La operacion local FSM quedo sin commit"
-    finally:
-        conn.close()
-    assert _status(fsm_db) == ("CREATED", 0)
-
-
-def test_each_fsm_command_is_durable_on_separate_reopen(sqlite_planes: tuple[Path, Path]) -> None:
-    fsm_db, _ = sqlite_planes
-    with closing(get_connection(str(fsm_db))) as conn:
-        FSMRepository(conn).initialize_document(DOC, AST)
-    assert _status(fsm_db) == ("CREATED", 0)
-
-    with closing(get_connection(str(fsm_db))) as conn:
-        v = DocumentCommandHandler(FSMRepository(conn)).handle(
-            StartParsingCommand(DOC, AST, "g2_owner", 0)
-        )
-        assert v == 1
-    assert _status(fsm_db) == ("PARSING", 1)
-
-    with closing(get_connection(str(fsm_db))) as conn:
-        v = DocumentCommandHandler(FSMRepository(conn)).handle(
-            StartProcessingCommand(DOC, AST, "g2_owner", 1)
-        )
-        assert v == 2
-    assert _status(fsm_db) == ("PROCESSING", 2)
-
-
-def test_wrong_cas_rolls_back_without_state_mutation(sqlite_planes: tuple[Path, Path]) -> None:
-    fsm_db, _ = sqlite_planes
-    _processing(fsm_db)
-    conn = get_connection(str(fsm_db))
-    try:
-        with pytest.raises(OptimisticLockError):
-            FSMRepository(conn).transition_to(
-                DOC, AST, "PROCESSING", "READY_FOR_ASSEMBLY", 0, "g2_owner"
+    with closing(sqlite3.connect(fsm_db)) as conn:
+        with conn:
+            conn.execute(
+                "INSERT INTO document_fsm (document_id, ast_hash, current_state, state_version, updated_at) "
+                "VALUES (?, ?, 'PROCESSING', 2, 1.0)",
+                (DOC, AST),
             )
-        assert not conn.in_transaction
-    finally:
-        conn.close()
-    assert _status(fsm_db) == ("PROCESSING", 2)
 
 
 def test_scheduler_repeated_queries_do_not_detach_factory_alias(sqlite_planes: tuple[Path, Path]) -> None:

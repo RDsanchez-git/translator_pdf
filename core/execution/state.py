@@ -1,5 +1,4 @@
 from enum import Enum
-from dataclasses import dataclass
 from typing import Set
 from core.execution.exceptions import IllegalStateTransitionError
 
@@ -68,74 +67,3 @@ class FSMValidator:
             raise IllegalStateTransitionError(
                 f"Transición FSM ilegal: No se puede mutar de {old_state.value} a {new_state.value}."
             )
-
-# --- 4. COMMAND DTOs (Intentions) ---
-@dataclass(frozen=True)
-class DocumentCommand:
-    """Clase base estricta para intenciones operacionales."""
-    document_id: str
-    ast_hash: str
-    owner_id: str
-    expected_version: int
-
-@dataclass(frozen=True) 
-class StartParsingCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True) 
-class StartProcessingCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True) 
-class MarkAssemblyReadyCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True)
-class StartAssemblyCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True)
-class MarkCompilationReadyCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True)
-class StartCompilationCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True)
-class CompleteDocumentCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True) 
-class FailDocumentCommand(DocumentCommand):
-    reason: str
-
-@dataclass(frozen=True) 
-class CancelDocumentCommand(DocumentCommand):
-    reason: str
-
-@dataclass(frozen=True)
-class StallDocumentCommand(DocumentCommand):
-    reason: str
-
-@dataclass(frozen=True)
-class ResumeDocumentCommand(DocumentCommand):
-    pass
-
-@dataclass(frozen=True)
-class ReconcilerCommand:
-    reconciliation_id: str 
-    reconciler_epoch: int  
-
-@dataclass(frozen=True)
-class RecoverZombieTaskCommand(ReconcilerCommand):
-    task_id: str
-    document_id: str
-
-@dataclass(frozen=True)
-class RematerializeTaskCommand(ReconcilerCommand):
-    task_id: str
-    document_id: str
-    ast_hash: str          # NUEVO: NADR-08 §5.3 R8 (identidad documental completa)
-    node_id: str
-    content_hash: str

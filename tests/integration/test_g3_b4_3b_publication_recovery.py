@@ -18,7 +18,6 @@ from core.chunking.manifest_contract import ChunkPlan
 from core.chunking.contextual_plan import prepare_contextual_plan
 from infra.db.context_snapshot_repo import DurableContextPlanRepository
 from infra.db.control_repo import ControlPlaneRepository
-from infra.db.fsm_repository import FSMRepository
 from infra.db.staged_publication import publish_staged_plan, finalize_published_plan
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,7 +86,7 @@ def dbs(tmp_path):
     repo = ControlPlaneRepository(qc)
     DurableContextPlanRepository(repo).enqueue_verified(plan, ast)
     data = SimpleNamespace(ast=ast, plan=plan, q=qc, m=mc, f=fc,
-                           repo=repo, fsm=FSMRepository(fc), root=tmp_path)
+                           repo=repo, root=tmp_path)
     try:
         yield data
     finally:
@@ -108,7 +107,10 @@ def _stage(d):
 
 
 def _fsm_state(d):
-    return d.fsm.get_status(d.plan.document_id, d.plan.ast_hash).current_state
+    return d.f.execute(
+        "SELECT current_state FROM document_fsm WHERE document_id=? AND ast_hash=?",
+        (d.plan.document_id, d.plan.ast_hash),
+    ).fetchone()[0]
 
 
 def _states(d):

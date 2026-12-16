@@ -61,7 +61,15 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "CoordinatedShutdownMechanism", "StructuredLogVisibility",
                "AdmissionMechanismPort", "BackpressureMechanismPort",
                "CoordinationPrimitives", "CancellationToken", "ShutdownMechanismPort",
-               "OperationalVisibilityPort", "WorkUnitObservation", "RuntimeSettings"}
+               "OperationalVisibilityPort", "WorkUnitObservation", "RuntimeSettings",
+               "DocumentCommandHandler", "ReconciliationCommandHandler",
+               "ReconciliationTaskRepository", "FSMRepository", "DocumentStatusDTO",
+               "SystemPlaneRepository", "DocumentCommand", "StartParsingCommand",
+               "StartProcessingCommand", "MarkAssemblyReadyCommand", "StartAssemblyCommand",
+               "MarkCompilationReadyCommand", "StartCompilationCommand", "CompleteDocumentCommand",
+               "FailDocumentCommand", "CancelDocumentCommand", "StallDocumentCommand",
+               "ResumeDocumentCommand", "ReconcilerCommand", "RecoverZombieTaskCommand",
+               "RematerializeTaskCommand"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -80,7 +88,8 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "runtime.settings", "core.execution.admission",
                        "core.execution.backpressure", "core.execution.cancellation",
                        "core.execution.coordination", "core.execution.shutdown",
-                       "core.execution.visibility"}
+                       "core.execution.visibility", "core.execution.handlers",
+                       "infra.db.fsm_repository", "infra.db.system_repo"}
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",
