@@ -384,3 +384,143 @@ def test_delayed_receipt_writer_cannot_replace_winner(tmp_path, monkeypatch):
     assert len(seen) == 1 and not seen[0].parent.exists()
     assert _snapshot(folder) == {**before, "receipt.json": winner}
     assert {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_dir()} == before_dirs
+
+
+def _confirmed_representation(root, monkeypatch):
+    from tests.unit import test_r5_mineru_middle as fixture
+
+    original = fixture._fixture
+
+    def with_prose():
+        source, native = original()
+        paragraph = native["pages"][0]["blocks"][0]
+        paragraph.pop("continues_prev")
+        paragraph["content"] = [{"type": "text", "content": "Given "},
+                                *paragraph["content"],
+                                {"type": "text", "content": ", proceed."}]
+        return source, native
+
+    monkeypatch.setattr(fixture, "_fixture", with_prose)
+    return fixture._supervised_capture(root / "confirmed")
+
+
+def _prepare_representation(case, source, receipt_pin, aggregate, aggregate_pin):
+    return prep.prepare_capture_document(
+        case, source, aggregate, expected_receipt_sha256=receipt_pin,
+        expected_aggregate_sha256=aggregate_pin,
+        scientific_problems=("synthetic finding retained",),
+    )
+
+
+def _capture_for_interruption(case, output, *, permit_parse=True):
+    from infra.adapters.mineru_native import capture_native
+
+    source = (case / "capture/source.pdf").read_bytes()
+    native = (case / "capture/native_middle.json").read_bytes()
+    exported = (case / "capture/official/middle_json.json").read_bytes()
+
+    class Result:
+        def to_json(self):
+            return native.decode("utf-8")
+
+        def save(self, writer):
+            writer.write("middle_json.json", exported[:17])
+            os._exit(EXIT)
+
+    class Parser:
+        def parse(self, path, *, page_range):
+            assert permit_parse, "existing capture must be rejected before parse"
+            assert path.read_bytes() == source and page_range == ""
+            return Result()
+
+        def close(self):
+            pass
+
+    def forbidden_reader(payload):
+        pytest.fail("interrupted export must not reach round-trip admission")
+
+    capture_native(parser=Parser(), reader=forbidden_reader, source=source,
+                   expected_sha256=prep.sha(source), expected_pages=1, output=output)
+
+
+def _representation_child(root, phase, receipt_pin, aggregate_pin):
+    from apps.lab import r5_t2_snapshot as snapshot
+
+    root = Path(root)
+    case = root / "confirmed/D14"
+    if phase == "capture":
+        _capture_for_interruption(case, root / "interrupted/D14/capture")
+    else:
+        assert phase == "snapshot"
+        source = (case / "capture/source.pdf").read_bytes()
+        document = _prepare_representation(case, source, receipt_pin,
+                                           case.parent / "aggregate.json", aggregate_pin)
+        raw, _ = snapshot.encode_document(document)
+        effect._write(root / "interrupted/document.json", raw[:17])
+        os._exit(EXIT)
+    raise AssertionError("child unexpectedly returned from representation interruption")
+
+
+def _run_representation_child(root, phase, receipt_pin, aggregate_pin):
+    child = subprocess.run(
+        [sys.executable, "-c",
+         "import runpy,sys; runpy.run_path(sys.argv[1])['_representation_child'](*sys.argv[2:])",
+         str(Path(__file__).resolve()), str(root), phase, receipt_pin, aggregate_pin],
+        cwd=ROOT, capture_output=True, timeout=30, check=False,
+    )
+    assert child.returncode == EXIT, (child.stdout, child.stderr)
+
+
+def test_abrupt_native_export_is_not_admitted(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    case, source, receipt_pin, aggregate, aggregate_pin = _confirmed_representation(root, monkeypatch)
+    confirmed = _snapshot(case.parent)
+    document = _prepare_representation(case, source, receipt_pin, aggregate, aggregate_pin)
+    interrupted = root / "interrupted/D14"
+    interrupted.mkdir(parents=True)
+    _run_representation_child(root, "capture", receipt_pin, aggregate_pin)
+    expected = {"capture/source.pdf": source,
+                "capture/native_middle.json": confirmed["D14/capture/native_middle.json"],
+                "capture/official/middle_json.json": confirmed["D14/capture/official/middle_json.json"][:17]}
+    assert _snapshot(interrupted) == expected
+    assert not (interrupted / "capture/worker_result.json").exists()
+    assert not (interrupted / "case_summary.json").exists()
+    assert not (interrupted.parent / "aggregate.json").exists()
+    for aggregate_path in (interrupted.parent / "aggregate.json", aggregate):
+        with pytest.raises(FileNotFoundError):
+            _prepare_representation(interrupted, source, receipt_pin, aggregate_path, aggregate_pin)
+    # Reentry must fail before calling the parser: the capture directory already exists.
+    with pytest.raises(FileExistsError):
+        _capture_for_interruption(case, interrupted / "capture", permit_parse=False)
+    assert _snapshot(interrupted) == expected
+    assert _prepare_representation(case, source, receipt_pin, aggregate, aggregate_pin) == document
+    assert _snapshot(case.parent) == confirmed
+
+
+def test_abrupt_snapshot_rebuilds_from_confirmed_capture(tmp_path, monkeypatch):
+    from apps.lab import r5_t2_snapshot as snapshot
+    from core.chunking.protected_unit import ProtectedUnitError
+
+    root = tmp_path.resolve()
+    case, source, receipt_pin, aggregate, aggregate_pin = _confirmed_representation(root, monkeypatch)
+    confirmed = _snapshot(case.parent)
+    document = _prepare_representation(case, source, receipt_pin, aggregate, aggregate_pin)
+    objectives = prep.prepare_document_objectives(document)
+    assert objectives
+    raw, pin = snapshot.encode_document(document)
+    interrupted = root / "interrupted"
+    interrupted.mkdir()
+    _run_representation_child(root, "snapshot", receipt_pin, aggregate_pin)
+    target = interrupted / "document.json"
+    assert _snapshot(interrupted) == {"document.json": raw[:17]}
+    with pytest.raises(ProtectedUnitError, match="snapshot pin differs"):
+        snapshot.decode_document(target.read_bytes(), pin)
+    with pytest.raises(FileExistsError):
+        effect._write(target, raw)
+    recovered = _prepare_representation(case, source, receipt_pin, aggregate, aggregate_pin)
+    assert recovered == document
+    assert prep.prepare_document_objectives(recovered) == objectives
+    assert snapshot.encode_document(recovered) == (raw, pin)
+    assert snapshot.decode_document(raw, pin) == recovered
+    assert _snapshot(interrupted) == {"document.json": raw[:17]}
+    assert _snapshot(case.parent) == confirmed
