@@ -2,7 +2,7 @@
 Test de arquitectura para verificar los boundaries de contextos del execution plane.
 
 Verifica:
-1. Que los 6 contextos existen y son importables.
+1. Que los 5 contextos existen y son importables.
 2. Que no hay god-object (ningún módulo importa todos los contextos).
 3. Que cada contexto tiene un boundary único documentado.
 
@@ -18,7 +18,6 @@ from core.execution.context_boundaries import (
     ASSEMBLY_CONTEXT_BOUNDARY,
     CONTEXT_RESOLVER_BOUNDARY,
     CONTROL_PLANE_BOUNDARY,
-    EVENT_PLANE_BOUNDARY,
     FSM_STATE_BOUNDARY,
     MATERIALIZED_PLANE_BOUNDARY,
 )
@@ -27,15 +26,12 @@ from core.execution.context_boundaries import (
 class TestContextBoundariesExist:
     """NADR-F18-02 §5.6 R20: context boundaries explícitos."""
 
-    def test_six_boundaries_defined(self):
-        assert len(ALL_BOUNDARIES) == 6
+    def test_five_boundaries_defined(self):
+        assert len(ALL_BOUNDARIES) == 5
 
     def test_control_plane_boundary(self):
         assert CONTROL_PLANE_BOUNDARY.context_name == "ControlPlanePort"
         assert "ControlPlanePort" in CONTROL_PLANE_BOUNDARY.module_path
-
-    def test_event_plane_boundary(self):
-        assert EVENT_PLANE_BOUNDARY.context_name == "EventPlanePort"
 
     def test_materialized_plane_boundary(self):
         assert MATERIALIZED_PLANE_BOUNDARY.context_name == "MaterializedPlanePort"
@@ -69,10 +65,6 @@ class TestContextModulesImportable:
         from core.execution.ports import ControlPlanePort
         assert ControlPlanePort is not None
 
-    def test_event_plane_port_importable(self):
-        from core.execution.ports import EventPlanePort
-        assert EventPlanePort is not None
-
     def test_materialized_plane_port_importable(self):
         from core.execution.ports import MaterializedPlanePort
         assert MaterializedPlanePort is not None
@@ -103,20 +95,19 @@ class TestNoGodObject:
     simultáneamente (lo cual indicaría un god-object).
     """
 
-    def test_no_module_imports_all_six_context_classes(self):
+    def test_no_module_imports_all_five_context_classes(self):
         """
-        Ningún módulo debe importar las 6 clases de contexto simultáneamente.
+        Ningún módulo debe importar las 5 clases de contexto simultáneamente.
         Verifica por CLASES importadas (no por módulos) para detectar
         god-objects reales con mayor granularidad.
 
-        Umbral: < 6 clases. Si un archivo importa las 6, es god-object.
+        Umbral: < 5 clases. Si un archivo importa las 6, es god-object.
         """
         project_root = Path(__file__).parent.parent.parent
 
-        # Las 6 clases de contexto que no deben coexistir en un solo archivo
+        # Las 5 clases de contexto que no deben coexistir en un solo archivo
         context_classes = {
             "ControlPlanePort",
-            "EventPlanePort",
             "MaterializedPlanePort",
             "DocumentState",
             "ContextResolverProtocol",
@@ -169,10 +160,10 @@ class TestNoGodObject:
                     for alias in node.names:
                         imported_classes.add(alias.name)
 
-            # Verificar que no importe las 6 clases de contexto
+            # Verificar que no importe las 5 clases de contexto
             context_imports = imported_classes & context_classes
 
-            assert len(context_imports) < 6, (
+            assert len(context_imports) < 5, (
                 f"God-object detectado en {py_file.relative_to(project_root)}: "
                 f"importa {len(context_imports)} clases de contexto "
                 f"({', '.join(sorted(context_imports))}). "

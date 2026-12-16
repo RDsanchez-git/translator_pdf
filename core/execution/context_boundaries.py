@@ -3,7 +3,7 @@ Context Boundaries del Execution Plane — Documentación formal de DC-05.
 
 Este módulo NO es un god-object. NO agrega comportamiento. NO encapsula
 los contextos. Su única función es hacer EXPLÍCITOS los boundaries de
-separación entre los 6 contextos especializados del execution plane,
+separación entre los 5 contextos especializados del execution plane,
 conforme a:
 
   - DC-05 (F18_DC05_DECISION.md v1.0.0): MANTENER contextos especializados.
@@ -19,7 +19,6 @@ God-Object Test aplicado (F18_DC05_DECISION.md §2.2):
 
 Thread-safety contract por contexto:
   ControlPlanePort:     SQLite WAL + busy_timeout (serializa writes)
-  EventPlanePort:       SQLite WAL + busy_timeout (serializa writes)
   MaterializedPlanePort: SQLite WAL + busy_timeout (serializa writes)
   FSM State:            CAS versionado (optimistic locking)
   ContextResolver:      Thread-safe por diseño (tuplas inmutables)
@@ -51,17 +50,6 @@ CONTROL_PLANE_BOUNDARY = ContextBoundary(
         "Scheduling, admission, task lifecycle. "
         "Claim/release de tareas, lease renewal, encolado. "
         "NO gestiona journal, NO gestiona projections, NO gestiona FSM."
-    ),
-    thread_safety="SQLite WAL + busy_timeout=30000 (serializa writes)",
-)
-
-EVENT_PLANE_BOUNDARY = ContextBoundary(
-    context_name="EventPlanePort",
-    module_path="core/execution/ports.py::EventPlanePort",
-    responsibility=(
-        "Journal de eventos, replay, idempotencia. "
-        "Append WAL, get_replay, get_latest_event. "
-        "NO gestiona scheduling, NO gestiona projections, NO gestiona FSM."
     ),
     thread_safety="SQLite WAL + busy_timeout=30000 (serializa writes)",
 )
@@ -114,7 +102,6 @@ ASSEMBLY_CONTEXT_BOUNDARY = ContextBoundary(
 
 ALL_BOUNDARIES: tuple[ContextBoundary, ...] = (
     CONTROL_PLANE_BOUNDARY,
-    EVENT_PLANE_BOUNDARY,
     MATERIALIZED_PLANE_BOUNDARY,
     FSM_STATE_BOUNDARY,
     CONTEXT_RESOLVER_BOUNDARY,

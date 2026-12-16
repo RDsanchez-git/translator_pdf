@@ -10,7 +10,6 @@ from core.validation.pipeline import ValidationPipeline
 from apps.llm_workers.routing import LLMProvider
 from apps.llm_workers.prompt_builder import PromptEnvelope, PromptBuilder
 
-from apps.llm_workers.dispatcher import NullEventPlane
 
 # ==============================================================================
 # Constantes de Test (NADR-F18-03 §5.1 R1: contexto de autoridad)
@@ -93,7 +92,6 @@ def build_test_dispatcher(provider: LLMProvider, pipeline: Optional[ValidationPi
         provider_stack=provider,
         validation_pipeline=pipeline,
         healing_pipeline=healing_pipeline,
-        event_plane=NullEventPlane(),  # Tests no escriben en journal de producción
     )
 
 # ==============================================================================
