@@ -83,7 +83,7 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "MaterializedPlaneRepository", "MaterializedPlanePort", "ProjectionRecord",
                "DocumentAssembler", "DocumentAssemblyDecision", "AssemblyExecutionContext",
                "CompilationService", "SQLiteDocumentRepository", "DocumentRepositoryProtocol",
-               "IntegrityCheckedDocumentRepository", "ASTProviderProtocol"}
+               "IntegrityCheckedDocumentRepository", "ASTProviderProtocol", "ASTRegistry"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -112,7 +112,8 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "core.compiler.assembler", "core.compiler.assembly_context",
                        "core.compiler.context_resolver", "core.compiler.service",
                        "core.compiler.ports", "core.compiler.exceptions",
-                       "infra.db.document_repository", "infra.db.materialized_repo"}
+                       "infra.db.document_repository", "infra.db.materialized_repo",
+                       "core.ast.registry"}
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
         assert not (ROOT / "infra" / "db" / ddl).exists(), ddl

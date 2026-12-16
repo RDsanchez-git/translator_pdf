@@ -175,26 +175,6 @@ def test_w08_context_from_other_generation_fails_before_fake():
     assert provider.calls == 0
 
 
-def test_w08_ast_registry_rehydrates_verified_context_across_fresh_instances(tmp_path):
-    from core.ast.hashing import compute_ast_hash
-    from core.ast.registry import ASTRegistry
-
-    prepared = _setup()
-    registry = ASTRegistry(workspace_dir=str(tmp_path))
-    registry.register_ast(prepared.plan.document_id, prepared.plan.ast_hash, list(prepared.ast))
-    fresh = ASTRegistry(workspace_dir=str(tmp_path)).get_document_ast(
-        prepared.plan.document_id, prepared.plan.ast_hash,
-    )
-    assert len(fresh) == len(prepared.ast)
-    assert compute_ast_hash(fresh) == prepared.plan.ast_hash
-    assert [node.control_plane for node in fresh] == [
-        node.control_plane for node in prepared.ast
-    ]
-    plan = prepared.plan
-    snapshots = derive_verified_plan_contexts(plan, fresh)
-    assert {u.context_id for u in plan.units if u.chunk_type == TranslationTaskType.TRANSLATE} == set(snapshots)
-
-
 def test_w08_ocr_contextual_ast_hash_matches_raw_semantic_identity():
     from core.ast.hashing import compute_ast_hash
     raw = _raw_ast()
