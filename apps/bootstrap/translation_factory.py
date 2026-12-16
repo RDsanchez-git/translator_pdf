@@ -81,6 +81,7 @@ def translate_native_document(
     vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
     *, selection: tuple[str, ...] | None = None,
+    on_closed: Callable[[str], None] | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
     measurements = _admit_native_measurements(
@@ -92,9 +93,12 @@ def translate_native_document(
                   measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
                   reservations: tuple[tuple[effect.ReservedEffect, str], ...],
                   ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
-        return supervision.supervise_generation(resources, prepared, measured, vocabulary,
+        result = supervision.supervise_generation(resources, prepared, measured, vocabulary,
                                                 reservations, measurement_folder,
                                                 measurement_pin, generation_folder, selection=selection)
+        if on_closed is not None:
+            on_closed(host.sha(generation_folder / "supervision.json"))
+        return result
 
     return translate_configured_document(config, document, measurements, vocabulary_json,
                                          mandates, supervise, selection=selection)
@@ -241,7 +245,7 @@ def record_native_uncertainties(
                 require(now >= first, "observation precedes first detection")
             elif row.state == "UNKNOWN":
                 first, verified = now, complete
-                effect._write(record, effect._json({**binding, "first_detected_at": first.isoformat(),
+                effect._write_receipt(record, effect._json({**binding, "first_detected_at": first.isoformat(),
                                                      "custody_verified": verified}))
         due = row.state == "BLOCKED" or (row.state == "UNKNOWN" and first is not None
                                          and (now - first).total_seconds() >= escalate_after_seconds)

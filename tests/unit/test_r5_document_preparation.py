@@ -2078,7 +2078,7 @@ def test_native_composition_uses_admitted_measurements_and_existing_authority(
 
 
 @pytest.fixture
-def configured_recovery_subject(tmp_path, monkeypatch):
+def configured_recovery_subject(tmp_path, monkeypatch, request):
     from apps.bootstrap.document_pipeline import DocumentPipelineConfiguration
     from apps.bootstrap.extraction_config import DocumentExtractionConfiguration, ExtractionProviderId
     from apps.bootstrap import translation_factory
@@ -2203,9 +2203,10 @@ def configured_recovery_subject(tmp_path, monkeypatch):
     monkeypatch.setattr(compiler, "materialize", forbidden)
     from apps.bootstrap import provider_factory
     monkeypatch.setattr(provider_factory, "extract_mineru", forbidden)
-    for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
-                 "dispatch", "dispatch_document", "send_once", "_write"):
-        monkeypatch.setattr(effect, name, forbidden)
+    if not getattr(request, "param", False):
+        for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
+                     "dispatch", "dispatch_document", "send_once", "_write"):
+            monkeypatch.setattr(effect, name, forbidden)
     inputs = dict(capture_case=case, capture_receipt_pin=receipt_pin,
                   capture_aggregate=aggregate, capture_aggregate_pin=aggregate_pin,
                   vocabulary_json=vocab, measurement_folder=folder, measurement_pin=measurement_pin,
@@ -2573,4 +2574,190 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
     before = _authority_snapshot()
     with pytest.raises(ValueError):
         _record_uncertainties(args, moment, threshold)
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_common_operation_start_reentry_and_uncertainty(
+        configured_recovery_subject, tmp_path, monkeypatch, interrupted):
+    from shutil import copytree
+    from apps.bootstrap import document_pipeline as pipeline, provider_factory, translation_factory as factory
+    from infra.adapters import miktex_compiler as compiler
+
+    config, source, inputs, original, _, _, _ = configured_recovery_subject
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab = inputs["vocabulary_json"]
+    measured = factory.supervision.admit_measurement(
+        inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
+    # Keep the original confirmed fixture separate from this fresh operation.
+    home = tmp_path / "operation-home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    resources = tmp_path / "resources"
+    config = replace(config, compiler=resources / "pdflatex.exe",
+        extraction=replace(config.extraction, resources=replace(
+            config.extraction.resources, venv=resources / "venv", model_root=resources / "mineru")),
+        translation=replace(config.translation, resources=replace(
+            config.translation.resources, binroot=resources / "bin",
+            model=Path(effect._model()), runtime_manifest=resources / "manifest.json")))
+    work, destination = tmp_path / "operation", tmp_path / "ordinary.pdf"
+    events = []
+    objectives = prep.prepare_document_objectives(document)
+    closure = _synthetic_closure()
+    generation_report = b'{"synthetic":"normal closed generation"}'
+    measurement_report = b'{"synthetic":"normal closed measurement"}'
+    compilation_report = b'{"synthetic":"normal closed compilation"}'
+    raw_pdf = original.pdf.read_bytes()
+    observed = []
+    reserved = []
+    compiled = []
+    real_confirm = effect.confirm_document
+
+    def probe(resources_arg, data, folder, **declarations):
+        assert resources_arg == config.extraction.resources and data == source
+        assert folder == work / "preflight" and all(declarations.values())
+        events.append("preflight")
+        folder.mkdir()
+        report = folder / "r5_native_summary.json"
+        report.write_bytes(b"synthetic preflight")
+        return prep.sha(report.read_bytes())
+
+    def extract(resources_arg, invocation, data):
+        assert resources_arg == config.extraction.resources and data == source
+        assert invocation.output == work / "capture" and invocation.preflight == work / "preflight"
+        assert invocation.expected_preflight_sha256 == prep.sha(b"synthetic preflight")
+        events.append("capture")
+        invocation.output.mkdir()
+        copytree(inputs["capture_case"], invocation.output / "document")
+        (invocation.output / "r5_native_summary.json").write_bytes(inputs["capture_aggregate"].read_bytes())
+        return document.evidence
+
+    def measure(doc, vocabulary, resources_arg, folder, mandate, pin):
+        assert (doc, vocabulary, resources_arg, folder) == (
+            document, vocab, config.translation.resources, work / "measurement")
+        factory.supervision._admit_mandate(
+            factory.supervision.measurement_request(doc, vocabulary, resources_arg), mandate, pin)
+        events.append("measurement")
+        folder.mkdir()
+        (folder / "supervision.json").write_bytes(measurement_report)
+        return measured
+
+    def admit(folder, pin, doc, vocabulary, resources_arg):
+        assert (folder, pin, doc, vocabulary, resources_arg) == (
+            work / "measurement", prep.sha(measurement_report), document, vocab, config.translation.resources)
+        assert (folder / "supervision.json").read_bytes() == measurement_report
+        return measured
+
+    def validate(folder, measurement, resources_arg, candidates):
+        assert folder == work / "generation" and measurement == work / "measurement"
+        assert resources_arg == config.translation.resources and len(candidates) == len(objectives)
+        assert not folder.exists()
+
+    def supervise(resources_arg, doc, measurements, vocabulary, reservations,
+                  measurement, measurement_pin, folder, *, selection):
+        assert (resources_arg, doc, measurements, vocabulary, measurement, measurement_pin, folder, selection) == (
+            config.translation.resources, document, measured, vocab, work / "measurement",
+            prep.sha(measurement_report), work / "generation", None)
+        events.append("generation")
+        folder.mkdir()
+        streams = tuple(effect_fixture.stream(
+            (r.request, r.mandate, pin, prompt, objective), text)
+            for (r, pin), (prompt, _, _), objective, text in zip(
+                reservations, measured, objectives, ("Dados {v0} y {v1}, siga.", "Leyenda"), strict=True))
+        transports, calls = _observe_document(
+            (doc, objectives, measurements, vocabulary, reservations, streams), monkeypatch)
+        assert len(calls) == len(objectives)
+        observed.extend(transports)
+        reserved.extend(reservations)
+        (folder / "supervision.json").write_bytes(generation_report)
+        return (), transports, closure
+
+    def confirm(*args, **kwargs):
+        assert (work / "generation.confirmed.json").is_file()
+        if interrupted and not kwargs.get("allow_existing", False):
+            raise OSError("synthetic interruption before receipt confirmation")
+        return real_confirm(*args, **kwargs)
+
+    def reconcile(translation, doc, vocabulary, measurement, pin, mandates, folder, generation_pin, *, selection):
+        assert (translation, doc, vocabulary, measurement, pin, folder, generation_pin, selection) == (
+            config.translation, document, vocab, work / "measurement", prep.sha(measurement_report),
+            work / "generation", prep.sha(generation_report), None)
+        assert mandates == tuple((r.mandate, p) for r, p in reserved)
+        events.append("reconciliation")
+        return real_confirm(doc, measured, vocabulary, tuple(reserved), tuple(observed), closure,
+                            allow_existing=True)
+
+    def materialize(confirmed, composition, tex, assets, root, binary):
+        assert root == work / "compilation" and binary == config.compiler
+        events.append("compilation")
+        root.mkdir()
+        target = root / "document.pdf"
+        target.write_bytes(raw_pdf)
+        (root / "supervision.json").write_bytes(compilation_report)
+        artifact = replace(original, pdf=target)
+        compiled.append((confirmed, composition, tex, assets, artifact))
+        return artifact
+
+    def readmit(confirmed, composition, tex, assets, root, pin):
+        assert root == work / "compilation" and pin == prep.sha(compilation_report)
+        assert (confirmed, composition, tex, assets) == compiled[0][:4]
+        return compiled[0][4]
+
+    monkeypatch.setattr(pipeline, "preflight_mineru", probe)
+    monkeypatch.setattr(provider_factory, "extract_mineru", extract)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", measure)
+    monkeypatch.setattr(factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(factory.supervision, "validate_generation_folder", validate)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", supervise)
+    monkeypatch.setattr(factory.session, "verify_observations", lambda *a, **kw: None)
+    monkeypatch.setattr(effect, "confirm_document", confirm)
+    monkeypatch.setattr(factory, "reconcile_native_document", reconcile)
+    monkeypatch.setattr(compiler, "materialize", materialize)
+    monkeypatch.setattr(compiler, "readmit", readmit)
+    kwargs = dict(digital_layer_declared_reliable=True, offline_confirmed=True,
+                  personal_use_license_confirmed=True, scientific_problems=document.scientific_problems,
+                  observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
+
+    def run(mode, authorized=False):
+        return pipeline.run_configured_pdf(
+            config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+
+    with pytest.raises(ValueError, match="authorization"):
+        run("start")
+    assert not work.exists() and not events
+    first = run("start", True)
+    expected = ["preflight", "capture", "measurement", "generation"]
+    if interrupted:
+        assert first.state == "BLOCKED" and not destination.exists(), first
+        assert events == expected
+        status = run("status")
+        assert status.state == "UNKNOWN", status
+        assert all(u.first_detected_at == _UNCERTAINTY_TIME and u.escalation_due
+                   for u in status.uncertainties)
+        assert events == expected
+        first = run("resume", True)
+        expected.append("reconciliation")
+    expected.append("compilation")
+    assert first.state == "DELIVERED" and first.compiled.artifact.pdf == destination, first
+    assert first.compiled.scientific_problems == document.scientific_problems
+    assert events == expected and destination.read_bytes() == raw_pdf
+    before = _authority_snapshot()
+    stamp = destination.stat().st_mtime_ns
+    assert run("resume", True) == first
+    assert run("status") == first
+    assert events == expected and destination.stat().st_mtime_ns == stamp
+    assert _authority_snapshot() == before
+    with pytest.raises(ValueError, match="subject differs"):
+        pipeline.run_configured_pdf(config, source + b"changed", vocab, work, destination,
+                                    mode="resume", execution_authorized=True, **kwargs)
+    # Removing only a synthetic marker is not permission to mint a new pin.
+    (work / "measurement.confirmed.json").unlink()
+    blocked = run("resume", True)
+    assert blocked.state == "BLOCKED" and "retained confirmation pin" in blocked.reason
+    assert events == expected and destination.read_bytes() == raw_pdf
     assert _authority_snapshot() == before

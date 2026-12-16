@@ -4,7 +4,13 @@ Independent capture, measurement, mandate, composition and closure pins are
 supplied by the trusted caller. Missing or inconsistent evidence never grants
 permission to repeat an effect.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import sys
+from typing import Literal
 from os.path import abspath
 from pathlib import Path
 
@@ -19,7 +25,9 @@ from apps.document_reconstruction import RecoveredComposition
 from apps.lab.r5_t2_preparation import prepare_capture_document
 from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, require
-from infra.adapters.mineru_execution import MinerUInvocation
+from infra.adapters.mineru_execution import MinerUInvocation, preflight_mineru
+from infra.adapters import mineru_host as host
+from apps.lab import r5_t2_effect as effect, r5_t2_preparation as prep
 from core.compiler.rendering.document_latex import (
     CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
     PageStyle, Paper,
@@ -142,3 +150,302 @@ def recover_configured_pdf(
             composition, composition_pin, compilation_workspace, compilation_pin)
     return publish_compiled_document(
         composition, composition_pin, compilation_workspace, compilation_pin, destination)
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentOperationResult:
+    stage: str
+    state: Literal["READY", "UNKNOWN", "BLOCKED", "NOT_STARTED", "DELIVERED"]
+    uncertainties: tuple[translation_factory.TranslationUncertainty, ...] = ()
+    compiled: CompiledDocument | None = None
+    reason: str = ""
+    observations: tuple[translation_factory.RecoveredTranslation, ...] = ()
+
+
+_STAGES = ("preflight", "capture", "measurement", "generation", "compilation")
+_OPERATION_ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError)
+
+
+def _operation_marker(work: Path, stage: str) -> Path:
+    # Adjacent to the dossier, not part of its producer-pinned inventory.
+    return work / (stage + ".confirmed.json")
+
+
+def _operation_paths(config: DocumentPipelineConfiguration, work: Path, destination: Path) -> Path:
+    authority = Path.home().absolute() / effect.ROOT_NAME
+    require(config.compiler is not None, "explicit compiler configuration required")
+    assert config.compiler is not None
+    protected = (authority, config.extraction.resources.venv,
+                 config.extraction.resources.model_root, config.translation.resources.binroot,
+                 config.translation.resources.model, config.translation.resources.runtime_manifest,
+                 config.compiler, translation_factory.supervision.ROOT, Path(sys.executable).absolute())
+    for path in (work, destination, *protected):
+        require(path.is_absolute() and ".." not in path.parts, "absolute operation paths required")
+    for path in (work, destination):
+        require(not any(path.is_relative_to(p) or p.is_relative_to(path) for p in protected),
+                "operation overlaps protected resource or authority")
+        require(host.plain(path.parent).is_dir(), "operation parent must exist")
+    require(not destination.is_relative_to(work) and not work.is_relative_to(destination)
+            and destination.suffix.casefold() == ".pdf", "invalid operation destination")
+    if os.path.lexists(destination):
+        require(host.plain(destination).is_file(), "invalid existing destination")
+    return authority
+
+
+def _operation_manifest(config: DocumentPipelineConfiguration, source: bytes, vocabulary: bytes,
+                        work: Path, destination: Path, scientific_problems: tuple[str, ...]) -> bytes:
+    return json.dumps({"contract": "r5.document-operation.v1", "source": prep.sha(source),
+                       "configuration": asdict(config), "vocabulary": prep.sha(vocabulary),
+                       "work": str(work), "destination": str(destination),
+                       "scientific_problems": scientific_problems,
+                       "scope": list(_STAGES) + ["delivery"],
+                       "digital_layer_declared_reliable": True, "offline_confirmed": True,
+                       "personal_use_license_confirmed": True},
+                      default=str, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
+
+
+def _operation_confirmation(binding: str, stage: str,
+                            pins: tuple[str, ...], selection: tuple[str, ...] | None = None) -> bytes:
+    return effect._json({"contract": "r5.operation-confirmation.v1", "work": binding,
+                         "stage": stage, "pins": pins, "selection": selection})
+
+
+def _load_operation_confirmation(work: Path, binding: str, stage: str
+                                 ) -> tuple[tuple[str, ...], tuple[str, ...] | None] | None:
+    folder, marker = work / stage, _operation_marker(work, stage)
+    if not os.path.lexists(folder) and not os.path.lexists(marker):
+        return None
+    require(host.plain(folder).is_dir(), "operation dossier is not a directory")
+    require(os.path.lexists(marker), "dossier exists without retained confirmation pin")
+    raw = effect.read_regular(marker)
+    value = json.loads(raw)
+    require(isinstance(value, dict) and isinstance(value.get("pins"), list)
+            and len(value["pins"]) == (2 if stage == "capture" else 1)
+            and all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)
+                    for pin in value["pins"]), "operation confirmation pins differ")
+    selected = value.get("selection")
+    require(selected is None or (stage == "generation" and isinstance(selected, list)
+            and bool(selected) and all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin)
+                                       for pin in selected)), "operation selection differs")
+    pins = tuple(value["pins"])
+    selection = None if selected is None else tuple(selected)
+    require(raw == _operation_confirmation(binding, stage, pins, selection),
+            "operation confirmation binding differs")
+    return pins, selection
+
+
+def run_configured_pdf(
+    config: DocumentPipelineConfiguration, source: bytes, vocabulary_json: bytes,
+    work: Path, destination: Path, *,
+    mode: Literal["start", "resume", "status"],
+    execution_authorized: bool = False,
+    digital_layer_declared_reliable: bool,
+    offline_confirmed: bool,
+    personal_use_license_confirmed: bool,
+    scientific_problems: tuple[str, ...] = (),
+    observed_at: datetime | None = None,
+    escalate_after_seconds: int = 3600,
+) -> DocumentOperationResult:
+    """Common development operation. Trusted serial caller; never retry an uncertain effect.
+
+    Start/resume authorize the bound local work, not the product or arbitrary
+    mandates. Status only observes and records uncertainty. A missing retained
+    pin in an existing dossier blocks recovery; it is never minted on reentry.
+    """
+    _admit_configuration(config)
+    require(mode in ("start", "resume", "status"), "invalid operation mode")
+    require(mode == "status" or execution_authorized is True, "operation authorization required")
+    require(digital_layer_declared_reliable is True and offline_confirmed is True
+            and personal_use_license_confirmed is True, "operation eligibility declarations required")
+    now = datetime.now(timezone.utc) if observed_at is None else observed_at
+    require(isinstance(now, datetime) and now.utcoffset() == timedelta(0)
+            and type(escalate_after_seconds) is int and escalate_after_seconds >= 0,
+            "invalid uncertainty observation policy")
+    prep.admitted_vocabulary(vocabulary_json)
+    authority = _operation_paths(config, work, destination)
+    manifest = _operation_manifest(config, source, vocabulary_json, work, destination, scientific_problems)
+    binding = prep.sha(manifest)
+    if mode == "start":
+        require(not os.path.lexists(work) and not os.path.lexists(destination),
+                "new operation requires fresh work and destination")
+        if not os.path.lexists(authority):
+            host.plain(authority.parent)
+            authority.mkdir()
+        effect._directory(authority)
+        work.mkdir(exist_ok=False)
+        effect._write_receipt(work / "operation.json", manifest)
+    else:
+        require(host.plain(work).is_dir()
+                and effect.read_regular(work / "operation.json") == manifest, "operation subject differs")
+    active = mode != "status"
+    stage = "preflight"
+    uncertainties: tuple[translation_factory.TranslationUncertainty, ...] = ()
+    observations: tuple[translation_factory.RecoveredTranslation, ...] = ()
+    observation_args: tuple[DocumentTranslationConfiguration, PreparedDocument, bytes, Path,
+                            str, tuple[tuple[bytes, str], ...]] | None = None
+
+    def retain(name: str, pins: tuple[str, ...], selection: tuple[str, ...] | None = None) -> None:
+        effect._write_receipt(_operation_marker(work, name),
+                              _operation_confirmation(binding, name, pins, selection))
+
+    def present(name: str) -> bool:
+        return os.path.lexists(work / name) or os.path.lexists(_operation_marker(work, name))
+
+    def fresh(name: str) -> bool:
+        # Do not restart an upstream stage if a downstream dossier survives.
+        require(not any(present(n) for n in _STAGES[_STAGES.index(name) + 1:]),
+                "later dossier exists without predecessor")
+        require(not os.path.lexists(destination), "destination exists before confirmed compilation")
+        return active
+
+    def record() -> tuple[translation_factory.TranslationUncertainty, ...]:
+        assert observation_args is not None
+        return translation_factory.record_native_uncertainties(
+            *observation_args, observed_at=(datetime.now(timezone.utc) if observed_at is None else now),
+            escalate_after_seconds=escalate_after_seconds)
+
+    try:
+        preflight = work / "preflight"
+        existing = _load_operation_confirmation(work, binding, stage)
+        if existing is None:
+            if not fresh(stage):
+                return DocumentOperationResult(stage, "READY")
+            preflight_pin = preflight_mineru(config.extraction.resources, source, preflight,
+                                              digital_layer_declared_reliable=True, offline_confirmed=True)
+            require(host.sha(preflight / "r5_native_summary.json") == preflight_pin, "preflight changed")
+            retain(stage, (preflight_pin,))
+        else:
+            preflight_pin = existing[0][0]
+            require(host.sha(preflight / "r5_native_summary.json") == preflight_pin, "preflight changed")
+
+        stage = "capture"
+        capture = work / stage
+        aggregate = capture / "r5_native_summary.json"
+        case = capture / "document"
+        existing = _load_operation_confirmation(work, binding, stage)
+        if existing is None:
+            if not fresh(stage):
+                return DocumentOperationResult(stage, "READY")
+            document = prepare_configured_pdf(
+                config, source, invocation=MinerUInvocation(capture, preflight, preflight_pin,
+                                                            True, True, True, True),
+                scientific_problems=scientific_problems)
+            receipt_pin, aggregate_pin = document.evidence.receipt.sha256, host.sha(aggregate)
+            require(prepare_capture_document(
+                case, source, aggregate, expected_receipt_sha256=receipt_pin,
+                expected_aggregate_sha256=aggregate_pin, scientific_problems=scientific_problems
+            ) == document, "capture changed after normal return")
+            retain(stage, (receipt_pin, aggregate_pin))
+        else:
+            receipt_pin, aggregate_pin = existing[0]
+            document = prepare_capture_document(
+                case, source, aggregate, expected_receipt_sha256=receipt_pin,
+                expected_aggregate_sha256=aggregate_pin, scientific_problems=scientific_problems)
+        _admit_document(config, document)
+
+        stage = "measurement"
+        measurement = work / stage
+        existing = _load_operation_confirmation(work, binding, stage)
+        if existing is None:
+            if not fresh(stage):
+                return DocumentOperationResult(stage, "READY")
+            request = translation_factory.supervision.measurement_request(
+                document, vocabulary_json, config.translation.resources)
+            mandate = translation_factory.supervision._canonical({
+                "contract": "r5.t2.measurement-mandate.v1",
+                "request": prep.sha(translation_factory.supervision._canonical(request)),
+                "offline_confirmed": True, "personal_use_license_confirmed": True,
+                "vocabulary_only_authorized": True, "generation_authorized": False})
+            measured = measure_configured_pdf(config, document, vocabulary_json, measurement,
+                                               mandate, prep.sha(mandate))
+            measurement_pin = host.sha(measurement / "supervision.json")
+            require(translation_factory._admit_native_measurements(
+                config.translation, document, vocabulary_json, measurement, measurement_pin
+            ) == measured, "measurement changed after normal return")
+            retain(stage, (measurement_pin,))
+        else:
+            measurement_pin = existing[0][0]
+            measured = translation_factory._admit_native_measurements(
+                config.translation, document, vocabulary_json, measurement, measurement_pin)
+
+        stage = "generation"
+        generation = work / stage
+        requests = prep.prepare_document_requests(document, measured, vocabulary_json)
+        require(bool(requests), "no admitted translation objectives")
+        mandates = tuple((raw, prep.sha(raw)) for raw in
+                         (effect._json(effect.mandate_fields(r)) for r in requests))
+        observation_args = (config.translation, document, vocabulary_json, measurement, measurement_pin, mandates)
+        uncertainties = record()
+        existing = _load_operation_confirmation(work, binding, stage)
+        if existing is not None:
+            generation_pin, selection = existing[0][0], existing[1]
+            require(host.sha(generation / "supervision.json") == generation_pin, "generation closure changed")
+            if active and any(u.translation.state != "RECOVERED" for u in uncertainties):
+                translation_factory.reconcile_native_document(
+                    *observation_args, generation, generation_pin, selection=selection)
+                uncertainties = record()
+        states = tuple(u.translation.state for u in uncertainties)
+        if any(s in ("UNKNOWN", "BLOCKED", "NOT_STARTED") for s in states):
+            state: Literal["BLOCKED", "UNKNOWN", "NOT_STARTED"] = (
+                     "BLOCKED" if "BLOCKED" in states else
+                     "UNKNOWN" if "UNKNOWN" in states else "NOT_STARTED")
+            return DocumentOperationResult(stage, state, uncertainties,
+                                           reason="unresolved translation attempt")
+        if any(s == "UNRESERVED" for s in states):
+            require(existing is None, "closed generation has unreserved objectives")
+            if not fresh(stage):
+                return DocumentOperationResult(stage, "READY", uncertainties)
+            selected = tuple(u.translation.effect_digest for u in uncertainties
+                             if u.translation.state == "UNRESERVED")
+            selection = None if len(selected) == len(states) else selected
+            translation_factory.translate_native_document(
+                *observation_args, generation, selection=selection,
+                on_closed=lambda pin: retain("generation", (pin,), selection))
+            uncertainties = record()
+        require(all(u.translation.state == "RECOVERED" for u in uncertainties),
+                "translation not fully confirmed")
+
+        stage = "compilation"
+        composition = compose_configured_pdf(config, document, vocabulary_json, measurement,
+                                             measurement_pin, mandates)
+        workspace = work / stage
+        existing = _load_operation_confirmation(work, binding, stage)
+        if existing is None:
+            if not fresh(stage):
+                return DocumentOperationResult(stage, "READY", uncertainties)
+            compiled = compile_configured_pdf(config, composition, composition.composition_digest,
+                                               workspace, execution_authorized=True)
+            compilation_pin = host.sha(workspace / "supervision.json")
+            require(recover_compiled_document(composition, composition.composition_digest,
+                                              workspace, compilation_pin) == compiled,
+                    "compilation changed after normal return")
+            retain(stage, (compilation_pin,))
+        else:
+            compilation_pin = existing[0][0]
+            compiled = recover_compiled_document(composition, composition.composition_digest,
+                                                  workspace, compilation_pin)
+        stage = "delivery"
+        if active:
+            delivered = publish_compiled_document(composition, composition.composition_digest,
+                                                  workspace, compilation_pin, destination)
+            return DocumentOperationResult(stage, "DELIVERED", uncertainties, delivered)
+        if os.path.lexists(destination):
+            raw = effect.read_regular(destination)
+            require(prep.sha(raw) == compiled.artifact.sha256 and len(raw) == compiled.artifact.size,
+                    "PDF destination differs")
+            delivered = replace(compiled, artifact=replace(compiled.artifact, pdf=destination))
+            return DocumentOperationResult(stage, "DELIVERED", uncertainties, delivered)
+        return DocumentOperationResult(stage, "READY", uncertainties, compiled)
+    except _OPERATION_ERRORS as exc:
+        reason = str(exc)
+        if observation_args is not None:
+            try:
+                uncertainties = record()
+            except _OPERATION_ERRORS as observation_error:
+                reason += "; uncertainty record: " + str(observation_error)
+                try:
+                    observations = translation_factory.recover_native_document(*observation_args)
+                except _OPERATION_ERRORS as recovery_error:
+                    reason += "; observation: " + str(recovery_error)
+        return DocumentOperationResult(stage, "BLOCKED", uncertainties,
+                                       reason=reason, observations=observations)
