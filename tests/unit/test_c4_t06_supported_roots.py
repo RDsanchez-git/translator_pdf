@@ -103,7 +103,8 @@ def test_t06_supported_launchers_select_engine_not_r3():
 
 def test_t06_retired_r1_symbols_have_no_source_references():
     retired = {"build_pipeline", "_build_context_stack",
-               "ChunkerProtocolAdapter", "legacy_translate_async"}
+               "ChunkerProtocolAdapter", "legacy_translate_async", "TranslationPipeline"}
+    assert not (ROOT / "core/pipeline/orchestrator.py").exists()
     roots = ("apps", "audit", "bootstrap", "core", "experiments",
              "infra", "runtime", "tests", "tools")
     paths = sorted(path for name in roots for path in (ROOT / name).rglob("*.py"))
@@ -123,6 +124,10 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                 names.update(node.name.split("."))
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names.update(node.module.split("."))
+            if (isinstance(node, ast.ImportFrom) and node.module == "core.pipeline.orchestrator"
+                    or isinstance(node, ast.alias) and node.name == "core.pipeline.orchestrator"):
+                references.append((path.relative_to(ROOT).as_posix(),
+                                   getattr(node, "lineno", 0), ["core.pipeline.orchestrator"]))
             if names & retired:
                 references.append((path.relative_to(ROOT).as_posix(),
                                    getattr(node, "lineno", 0), sorted(names & retired)))

@@ -4,23 +4,18 @@ import sys
 import unittest
 import time
 from pathlib import Path
-from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(BASE_DIR))
 
 from infra.db.connection import get_connection  # noqa: E402
 from infra.db.fsm_repository import FSMRepository  # noqa: E402
-from core.execution.handlers import DocumentCommandHandler  # noqa: E402
-from core.pipeline.job import TranslationJob, PipelineStep, JobStatus  # noqa: E402
-from core.pipeline.state_store import FSMStateStore  # noqa: E402
-from core.pipeline.orchestrator import TranslationPipeline  # noqa: E402
 from runtime.recovery import AbandonedProcessWatchdog  # noqa: E402
 from runtime.resumer import OnDemandResumeManager  # noqa: E402
 
 class TestRecoveryAndResumeEndToEnd(unittest.TestCase):
-    """Real watchdog/resumer FSM lifecycle; final pipeline completion is mocked."""
+    """Historical watchdog/resumer lifecycle and connection ownership only."""
 
     @classmethod
     def setUpClass(cls):
@@ -99,51 +94,6 @@ class TestRecoveryAndResumeEndToEnd(unittest.TestCase):
             self.assertEqual(status_after_resume.current_state, "PROCESSING")
         finally:
             conn.close()
-
-        conn = get_connection(self.test_db)
-        try:
-            fsm_repo = FSMRepository(conn)
-            cmd_handler = DocumentCommandHandler(fsm_repo)
-            state_store = FSMStateStore(fsm_repo, cmd_handler)
-            
-            mock_comp = MagicMock()
-            pipeline = TranslationPipeline(
-                parser=mock_comp, chunker=mock_comp, dispatcher=mock_comp,
-                audit_builder=mock_comp, state_store=state_store,
-                document_repository=MagicMock()
-            )
-            
-            job = TranslationJob(job_id=doc_id, source_path="dummy.pdf")
-            
-            async def mock_execute(j: TranslationJob) -> Any:
-                j.status = JobStatus.COMPLETED
-                j.current_step = PipelineStep.FINISHED
-                status = fsm_repo.get_status(doc_id, ast_hash)
-                if status:
-                    fsm_repo.transition_to(
-                        document_id=doc_id,
-                        ast_hash=ast_hash,
-                        old_state=status.current_state,
-                        new_state="COMPLETED",
-                        current_version=status.state_version,
-                        owner_id="test_node",
-                        is_terminal=True
-                    )
-                return MagicMock()
-            
-            with patch.object(pipeline, 'execute', side_effect=mock_execute):
-                import asyncio
-                asyncio.run(pipeline.execute(job))
-            
-            self.assertEqual(job.status, JobStatus.COMPLETED)
-            self.assertEqual(job.current_step, PipelineStep.FINISHED)
-            
-            status_final = fsm_repo.get_status(doc_id, ast_hash)
-            assert status_final is not None
-            self.assertEqual(status_final.current_state, "COMPLETED")
-        finally:
-            conn.close()
-
 
 if __name__ == "__main__":
     unittest.main()

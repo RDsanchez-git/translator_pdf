@@ -17,7 +17,7 @@ from core.execution.state import StartParsingCommand, StartProcessingCommand, Do
 from core.ast.registry import ASTRegistry
 from core.ast.hashing import compute_ast_hash
 
-from core.pipeline.orchestrator import ParserProtocol
+from core.pipeline.protocols import ParserProtocol
 from core.chunking.contextual_plan import prepare_contextual_plan
 from infra.db.context_snapshot_repo import DurableContextPlanRepository
 from core.validation.estimators import ExactBPEEstimator

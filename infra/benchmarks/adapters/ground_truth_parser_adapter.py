@@ -2,7 +2,7 @@ import pathlib
 from typing import Tuple
 from core.ast.models import ASTNode
 from core.benchmark.ground_truth.ports import ASTExtractionPort
-from core.pipeline.orchestrator import ParserProtocol
+from core.pipeline.protocols import ParserProtocol
 
 
 class BenchmarkParserBridge(ASTExtractionPort):
