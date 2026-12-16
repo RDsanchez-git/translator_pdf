@@ -2151,11 +2151,11 @@ def configured_recovery_subject(tmp_path, monkeypatch, request):
     requests = prep.prepare_document_requests(document, measured, vocab)
     reservations, streams = [], []
     translations = ("Dados {v0} y {v1}, siga.", "Leyenda")
-    for request, objective, (prompt, _, _), text in zip(requests, objectives, measured, translations, strict=True):
-        mandate = json.dumps(effect.mandate_fields(request)).encode()
+    for candidate, objective, (prompt, _, _), text in zip(requests, objectives, measured, translations, strict=True):
+        mandate = json.dumps(effect.mandate_fields(candidate)).encode()
         pin = prep.sha(mandate)
-        reservations.append((effect.reserve(request, mandate, pin), pin))
-        streams.append(effect_fixture.stream((request, mandate, pin, prompt, objective), text))
+        reservations.append((effect.reserve(candidate, mandate, pin), pin))
+        streams.append(effect_fixture.stream((candidate, mandate, pin, prompt, objective), text))
     reserved = document, objectives, measured, vocab, tuple(reservations), tuple(streams)
     observed, calls = _observe_document(reserved, monkeypatch)
     restored = effect.confirm_document(document, measured, vocab, tuple(reservations), observed,
@@ -2203,7 +2203,7 @@ def configured_recovery_subject(tmp_path, monkeypatch, request):
     monkeypatch.setattr(compiler, "materialize", forbidden)
     from apps.bootstrap import provider_factory
     monkeypatch.setattr(provider_factory, "extract_mineru", forbidden)
-    if not getattr(request, "param", False):
+    if getattr(request, "param", False) is not True:
         for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
                      "dispatch", "dispatch_document", "send_once", "_write"):
             monkeypatch.setattr(effect, name, forbidden)
