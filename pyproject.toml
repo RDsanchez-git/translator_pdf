@@ -121,7 +121,6 @@ ignore_imports = [
     "core.execution.handlers -> infra.db.fsm_repository",
     "core.compiler.service -> apps.compiler.tex_builder",
     "core.execution.handlers -> infra.db.fsm_repository",
-    "core.pipeline.state_store -> infra.db.fsm_repository",
 ]
 
 # Activo desde Wave 1.1: frontera Infrastructure → Application

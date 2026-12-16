@@ -103,8 +103,15 @@ def test_t06_supported_launchers_select_engine_not_r3():
 
 def test_t06_retired_r1_symbols_have_no_source_references():
     retired = {"build_pipeline", "_build_context_stack",
-               "ChunkerProtocolAdapter", "legacy_translate_async", "TranslationPipeline"}
-    assert not (ROOT / "core/pipeline/orchestrator.py").exists()
+               "ChunkerProtocolAdapter", "legacy_translate_async", "TranslationPipeline",
+               "TranslationJob", "PipelineStep", "FSMStateStore", "StateStoreProtocol",
+               "DefaultPipelineStateProjection", "PipelineStateProjectionPolicy",
+               "ConsoleMetricsExporter", "JsonMetricsExporter"}
+    retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
+                       "core.pipeline.state_projection", "core.pipeline.state_store",
+                       "core.metrics.exporters"}
+    assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
+               for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",
              "infra", "runtime", "tests", "tools")
     paths = sorted(path for name in roots for path in (ROOT / name).rglob("*.py"))
@@ -124,10 +131,17 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                 names.update(node.name.split("."))
             elif isinstance(node, ast.ImportFrom) and node.module:
                 names.update(node.module.split("."))
-            if (isinstance(node, ast.ImportFrom) and node.module == "core.pipeline.orchestrator"
-                    or isinstance(node, ast.alias) and node.name == "core.pipeline.orchestrator"):
+            imported = (node.module if isinstance(node, ast.ImportFrom)
+                        else node.name if isinstance(node, ast.alias) else None)
+            if imported in retired_modules:
                 references.append((path.relative_to(ROOT).as_posix(),
-                                   getattr(node, "lineno", 0), ["core.pipeline.orchestrator"]))
+                                   getattr(node, "lineno", 0), [imported]))
+            if isinstance(node, ast.ImportFrom) and node.module:
+                for alias in node.names:
+                    imported_module = node.module + "." + alias.name
+                    if imported_module in retired_modules:
+                        references.append((path.relative_to(ROOT).as_posix(),
+                                           getattr(node, "lineno", 0), [imported_module]))
             if names & retired:
                 references.append((path.relative_to(ROOT).as_posix(),
                                    getattr(node, "lineno", 0), sorted(names & retired)))

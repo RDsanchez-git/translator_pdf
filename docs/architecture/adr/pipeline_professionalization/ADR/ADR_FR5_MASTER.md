@@ -738,3 +738,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — retirada TranslationPipeline (15.C).** DC14 §13.54: CI49708792141 SUCCESS (1232 unitarios/2607 técnicos); grafo histórico recotejado, REMOVE orquestador, seis archivos de tests exclusivos y helper golden; ADAPT recuperación, puerto ParserProtocol y guard C4/T06. 10 casos retirados (7 PASS/3 skipped), oráculos intactos, ciencia 16–17 pendiente. CI nueva pendiente; 15.C–D abiertos.
 
 **Inc15 — corrección de retirada 15.C:** DC14 §13.54, CI49711737668 falla por dos imports residuales de puertos; corregir sin restaurar orquestador ni eliminar tests de consumidores activos. CI pendiente.
+
+**Inc15 — soporte exclusivo del orquestador retirado (15.C).** DC14 §13.55: CI49713314146 SUCCESS (1232 unitarios/2600 técnicos/3 skipped); REMOVE job/state_store/state_projection/exporters, ADAPT test de proyección y guard de ausencia, retirada excepción import-linter. No tocar FSM/SQLite activos ni productores R5. CI pendiente; 15.C–D abiertos.
