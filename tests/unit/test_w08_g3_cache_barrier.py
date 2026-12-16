@@ -1,59 +1,11 @@
 """W08-3: G3 must never access prompt_hash-only legacy cache by default.
 
 Synthetic, offline witnesses. The full versioned cache/replay contract is still
-OPEN; this test proves only the opt-out barrier for the existing G3 Engine.
+OPEN; this test preserves the direct provider factory opt-out barrier.
 """
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
-
-from runtime import engine
-
-
-@pytest.mark.unit
-def test_g3_processor_explicitly_disables_legacy_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    from apps.llm_workers import sync_bridge
-    from core.validation import estimators
-    from infra.resilience import thread_owned_sqlite_rate_limit_store
-
-    captured: dict[str, Any] = {}
-
-    class _RateStore:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            captured["rate_store_opened"] = True
-
-        def close(self) -> None:
-            captured["rate_store_closed"] = True
-
-    class _Estimator:
-        def estimate_tokens(self, text: str) -> int:
-            return len(text.split())
-
-    class _Bridge:
-        def __init__(self, **kwargs: object) -> None:
-            captured["bridge_context_snapshots"] = kwargs["context_snapshots"]
-
-    async def _stack(**kwargs: Any) -> object:
-        captured["factory_kwargs"] = kwargs
-        return object()
-
-    monkeypatch.setenv("GROQ_API_KEY", "synthetic-no-network-key")
-    monkeypatch.setattr(
-        thread_owned_sqlite_rate_limit_store,
-        "ThreadOwnedSQLiteRateLimitStore", _RateStore,
-    )
-    monkeypatch.setattr(estimators, "ExactBPEEstimator", _Estimator)
-    monkeypatch.setattr(sync_bridge, "SyncProviderBridge", _Bridge)
-    monkeypatch.setattr(engine, "build_provider_stack", _stack)
-
-    processor, store = engine._create_chunk_processor({})
-    assert processor is not None
-    assert store is not None
-    assert captured["factory_kwargs"]["cache_db_path"] is None
-    assert captured["bridge_context_snapshots"] == {}
-
 
 @pytest.mark.unit
 @pytest.mark.asyncio

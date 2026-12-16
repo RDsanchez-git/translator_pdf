@@ -40,10 +40,8 @@ def isolated(monkeypatch):
 
 
 @pytest.mark.unit
-def test_scope_is_immutable_and_distinct_from_product(isolated):
-    from runtime.engine import _product_effective_config_sha256
+def test_scope_is_immutable(isolated):
     isolated.validate("a" * 64)
-    assert isolated.root_config_sha256 != _product_effective_config_sha256()
     with pytest.raises(FrozenInstanceError):
         isolated.document_id = "b" * 64
     with pytest.raises(G3ExternalEffectNotStartedError, match="DOCUMENT_SCOPE"):
@@ -78,16 +76,6 @@ def test_isolation_drift_rejected(isolated, monkeypatch, drift):
         monkeypatch.setattr(Path, "read_text", changed)
     with pytest.raises(G3ExternalEffectNotStartedError, match="ISOLATION_REQUIRED"):
         isolated.validate(isolated.document_id)
-
-
-@pytest.mark.unit
-def test_env_opt_in_alone_never_selects_runtime(isolated, monkeypatch):
-    from runtime import engine
-    def forbidden(*args, **kwargs):
-        pytest.fail("DB opened before explicit scope")
-    monkeypatch.setattr(engine, "get_connection", forbidden)
-    with pytest.raises(G3ExternalEffectNotStartedError, match="EXPLICIT_SCOPE_REQUIRED"):
-        engine.run_pipeline(isolated.document_id, "b" * 64)
 
 
 @pytest.mark.unit

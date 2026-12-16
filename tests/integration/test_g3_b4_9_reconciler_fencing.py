@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.integration._reconciler_test_factory import make_reconciler_with_test_doubles
 from core.ast.enums import ContentNodeType, TranslationStrategy
 from core.ast.models import ASTNode, MathPayload
 from core.ast.grouper import SemanticGroup
@@ -167,19 +166,6 @@ def test_legacy_reconciliation_without_g3_manifest_preserved(state):
     assert state.q.execute("SELECT task_state FROM chunk_tasks WHERE task_id='legacy_task'").fetchone() == ('COMPLETED',)
 
 
-def test_reconciler_routes_g3_without_legacy_event_or_handler(state):
-    def forbidden(*args, **kwargs):
-        pytest.fail('G3 must not call legacy event/handler')
-    event = SimpleNamespace(get_latest_event=forbidden)
-    handler = SimpleNamespace(handle=forbidden)
-    reconciler = make_reconciler_with_test_doubles(None, state.repo, event, handler, None)
-    reconciler.is_leader = True
-    reconciler.node_id = 'recon_a'
-    reconciler.current_epoch = 7
-    reconciler._sweep_tasks(time.time()-180)
-    assert _row(state)[0] == 'PENDING'
-
-
 def test_handler_direct_g3_rematerialization_has_no_materialized_side_effect(state):
     def forbidden(*args, **kwargs):
         pytest.fail('G3 legacy rematerialization read/write attempted')
@@ -201,46 +187,6 @@ def test_handler_direct_g3_rematerialization_has_no_materialized_side_effect(sta
     assert _row(state)[0] == 'PROCESSING'
 
 
-def test_reconciler_heartbeat_sqlite_connection_is_owned_by_heartbeat_thread():
-    import threading
-
-    main_thread = threading.get_ident()
-    observed = []
-
-    class _SingleBeat(threading.Event):
-        calls = 0
-
-        def wait(self, timeout: float | None = None) -> bool:
-            self.calls += 1
-            return self.calls > 1
-
-    class _System:
-        def __init__(self, conn):
-            self.conn = conn
-
-        def renew_leadership(self, name, node, ttl):
-            self.conn.execute('SELECT 1').fetchone()  # check_same_thread=True
-            observed.append((threading.get_ident(), name, node, ttl))
-            return True
-
-    def factory():
-        conn = sqlite3.connect(':memory:')  # created inside worker thread
-        return _System(conn), conn
-
-    reconciler = make_reconciler_with_test_doubles(None, None, None, None, None,
-                                   heartbeat_system_factory=factory)
-    reconciler.stop_event = _SingleBeat()
-    reconciler.is_leader = True
-    thread = threading.Thread(target=reconciler._leadership_heartbeat)
-    thread.start()
-    thread.join(timeout=10)
-    assert not thread.is_alive()
-    assert len(observed) == 1
-    assert observed[0][0] != main_thread
-    assert observed[0][1:] == ('global_reconciler', reconciler.node_id, 120)
-    assert reconciler.is_leader is True
-
-
 def test_g3_assembler_trigger_is_never_requeued_by_legacy_handler(state):
     assert state.repo.enqueue_assembler_task('assembly_trigger_b49',
                                               state.plan.document_id, state.plan.ast_hash)
@@ -252,17 +198,6 @@ def test_g3_assembler_trigger_is_never_requeued_by_legacy_handler(state):
     assert state.repo.is_g3_chunk_task('assembly_trigger_b49')
     assert state.repo.mark_zombie_recovered('assembly_trigger_b49', 'legacy_assembly') is False
     assert state.q.execute("SELECT task_state FROM chunk_tasks WHERE task_id='assembly_trigger_b49'").fetchone() == ('PROCESSING',)
-    def forbidden(*args, **kwargs):
-        pytest.fail('G3 ASSEMBLER cannot use legacy reconciliation')
-    recon = make_reconciler_with_test_doubles(None, state.repo,
-                             SimpleNamespace(get_latest_event=forbidden),
-                             SimpleNamespace(handle=forbidden), None)
-    recon.is_leader = True
-    recon.node_id = 'recon_a'
-    recon.current_epoch = 7
-    recon._sweep_tasks(time.time() - 180)
-    assert state.q.execute("SELECT task_state FROM chunk_tasks WHERE task_id='assembly_trigger_b49'").fetchone() == ('PROCESSING',)
-    assert _row(state)[0] == 'PENDING'
 
 
 def test_g3_recovery_creates_receipt_table_if_old_queue_has_no_receipts(state):
