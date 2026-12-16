@@ -25,13 +25,6 @@ console = Console()
 # MANEJADORES OPERACIONALES (HANDLERS)
 # =====================================================================
 
-def handle_sweep(args):
-    from runtime.recovery import AbandonedProcessWatchdog
-    watchdog = AbandonedProcessWatchdog()
-    console.print("[bold yellow]Iniciando barrido de aislamiento manual en FSM...[/]")
-    watchdog.execute_sweep(threshold_sec=3600)
-    console.print("[bold green]Barrido culminado con éxito.[/]")
-
 async def handle_translate_async(args):
     """Compatibility symbol: never start legacy R1 from this product entrypoint."""
     raise RuntimeError("C4_T06_R1_LEGACY_ENTRYPOINT_DISABLED")
@@ -105,16 +98,6 @@ def handle_translate(args, *, offline_scope: "OfflineLabScope | None" = None):
             title="PDF→PDF — resultado operacional",
         ))
 
-def handle_resume(args):
-    from runtime.resumer import OnDemandResumeManager
-    resumer = OnDemandResumeManager()
-    console.print(f"[bold yellow]Emitiendo orden de rescate para documento {args.document_id}...[/]")
-    success = resumer.rescue_stalled_document(args.document_id, args.ast_hash)
-    if success:
-        console.print("[bold green]Cuarentena levantada. El documento puede ser relanzado via 'translate'.[/]")
-    else:
-        console.print("[bold red]No se pudo reanudar el documento. Verifique locks relacionales.[/]")
-
 def handle_status(args):
     from infra.db.fsm_repository import FSMRepository
     with get_connection("infra/db/fsm.db") as conn:
@@ -153,14 +136,6 @@ def parse_arguments() -> argparse.Namespace:
         help="Ejecuta OCR→G3→G5 en primer plano; usa LLM si los chunks lo requieren.",
     )
     t_parser.set_defaults(func=handle_translate)
-    
-    sw_parser = subparsers.add_parser("sweep", help="Ejecuta un barrido manual de procesos zombies en la FSM.")
-    sw_parser.set_defaults(func=handle_sweep)
-    
-    r_parser = subparsers.add_parser("resume", help="Levanta la cuarentena de un documento congelado en STALLED.")
-    r_parser.add_argument("document_id", type=str, help="ID del documento.")
-    r_parser.add_argument("ast_hash", type=str, help="Firma SHA256 genética del árbol AST.")
-    r_parser.set_defaults(func=handle_resume)
     
     st_parser = subparsers.add_parser("status", help="Inspecciona el estado físico del documento en la FSM.")
     st_parser.add_argument("document_id", type=str, help="ID del documento.")

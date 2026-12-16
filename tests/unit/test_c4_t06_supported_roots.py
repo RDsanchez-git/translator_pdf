@@ -66,14 +66,14 @@ def test_t06_cli_never_imports_or_dispatches_r1_executor():
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
         and call.func.attr == "set_defaults"
     ]
-    assert len(registrations) == 4
+    assert len(registrations) == 2
     handlers = {
         kw.value.id
         for call in registrations for kw in call.keywords
         if kw.arg == "func" and isinstance(kw.value, ast.Name)
     }
     assert handlers == {
-        "handle_translate", "handle_sweep", "handle_resume", "handle_status",
+        "handle_translate", "handle_status",
     }
     assert "handle_translate_async" not in handlers
     assert "run_admitted_pdf" in (ROOT / "apps/cli/main.py").read_text(encoding="utf-8")
@@ -106,10 +106,14 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "ChunkerProtocolAdapter", "legacy_translate_async", "TranslationPipeline",
                "TranslationJob", "PipelineStep", "FSMStateStore", "StateStoreProtocol",
                "DefaultPipelineStateProjection", "PipelineStateProjectionPolicy",
-               "ConsoleMetricsExporter", "JsonMetricsExporter"}
+               "ConsoleMetricsExporter", "JsonMetricsExporter",
+               "LLMWorkerDaemon", "TaskLeaseHeartbeat",
+               "AbandonedProcessWatchdog", "OnDemandResumeManager",
+               "handle_sweep", "handle_resume"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
-                       "core.metrics.exporters"}
+                       "core.metrics.exporters", "apps.llm_workers.__main__",
+                       "runtime.recovery", "runtime.resumer"}
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",

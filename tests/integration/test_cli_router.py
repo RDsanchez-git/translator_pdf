@@ -28,36 +28,6 @@ class TestCLIRoutingAndArgparse(unittest.TestCase):
         mock_handle.assert_called_once_with(args)
 
     @patch("apps.cli.main.parse_arguments")
-    @patch("apps.cli.main.handle_resume")
-    def test_resume_subcommand_routing(self, mock_handle, mock_parse):
-        """Verifica que 'resume' capture el ID y el Hash y delegue al handler."""
-        args = argparse.Namespace(
-            command="resume", 
-            document_id="doc_123", 
-            ast_hash="hash_abc",
-            func=mock_handle
-        )
-        mock_parse.return_value = args
-        
-        main()
-        
-        mock_handle.assert_called_once_with(args)
-
-    @patch("apps.cli.main.parse_arguments")
-    @patch("apps.cli.main.handle_sweep")
-    def test_sweep_subcommand_routing(self, mock_handle, mock_parse):
-        """Verifica el enrutamiento limpio del comando sweep."""
-        args = argparse.Namespace(
-            command="sweep",
-            func=mock_handle
-        )
-        mock_parse.return_value = args
-        
-        main()
-        
-        mock_handle.assert_called_once_with(args)
-
-    @patch("apps.cli.main.parse_arguments")
     @patch("apps.cli.main.handle_status")
     def test_status_subcommand_routing(self, mock_handle, mock_parse):
         """Verifica que 'status' capture los parámetros estructurales de consulta."""

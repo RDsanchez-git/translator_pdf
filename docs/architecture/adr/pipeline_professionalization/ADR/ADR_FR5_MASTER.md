@@ -740,3 +740,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — corrección de retirada 15.C:** DC14 §13.54, CI49711737668 falla por dos imports residuales de puertos; corregir sin restaurar orquestador ni eliminar tests de consumidores activos. CI pendiente.
 
 **Inc15 — soporte exclusivo del orquestador retirado (15.C).** DC14 §13.55: CI49713314146 SUCCESS (1232 unitarios/2600 técnicos/3 skipped); REMOVE job/state_store/state_projection/exporters, ADAPT test de proyección y guard de ausencia, retirada excepción import-linter. No tocar FSM/SQLite activos ni productores R5. CI pendiente; 15.C–D abiertos.
+
+**Inc15 — retirada R3/watchdog/resumer (15.C).** DC14 §13.56: CI49715155986 SUCCESS; REMOVE daemon R3 excluido, watchdog/resumer y test exclusivo, comandos sweep/resume y dos casos exclusivos; ADAPT guard existente. Grafo 6/6 CRC/tamaño y censo focal HEAD. Mantener ruta histórica translate/status hasta disposición conjunta. CI nueva pendiente; 15.C–D abiertos, no merge.
