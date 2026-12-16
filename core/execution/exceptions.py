@@ -14,14 +14,6 @@ class IncompleteDocumentError(PipelineIntegrityError):
         super().__init__(
             f"Invariante rota para doc {document_id[:8]}: Se esperaban {expected} chunks válidos, se obtuvieron {actual}.")
 
-class OptimisticLockError(PipelineIntegrityError):
-    """Fallo en la concurrencia: otro proceso modificó el documento primero."""
-    pass
-
-class LeaseExpiredError(PipelineIntegrityError):
-    """El worker perdió la propiedad del documento durante la ejecución."""
-    pass
-
 class G3ExternalEffectNotStartedError(ValueError):
     """Proof of local pre-effect rejection, never a post-I/O outcome.
 
@@ -33,10 +25,6 @@ class G3ExternalEffectNotStartedError(ValueError):
         super().__init__(message)
         self.permanent = permanent
 
-
-class IllegalStateTransitionError(PipelineIntegrityError):
-    """El comando intentó una transición no permitida por el grafo FSM."""
-    pass
 
 class CircuitOpenError(Exception):
     """Lanzada cuando el circuito está abierto y rechaza peticiones instantáneamente."""

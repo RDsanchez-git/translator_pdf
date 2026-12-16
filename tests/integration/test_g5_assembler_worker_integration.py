@@ -201,7 +201,7 @@ def test_missing_projection_blocks_compilation_service():
     from core.compiler.rendering.models import RenderUnit
     from core.compiler.service import CompilationService
     from core.document_profile.models import InferredDocumentProfile
-    from core.execution.ports import ProjectionRecord, ProjectionStatus
+    from core.execution.ports import ProjectionRecord
 
     class AstProvider:
         def get_document_ast(self, document_id, ast_hash):
@@ -214,18 +214,6 @@ def test_missing_projection_blocks_compilation_service():
 
     class EmptyMaterialized:
         """Empty CURRENT projection view; all other operations are forbidden."""
-
-        def get_projection_status(
-            self, document_id: str, ast_hash: str, node_id: str, required_version: int,
-        ) -> ProjectionStatus:
-            raise AssertionError("G5_MISSING_PROJECTION_UNEXPECTED_STATUS_READ")
-
-        def upsert_projection(
-            self, document_id: str, ast_hash: str, node_id: str,
-            content_hash: str, normalized_text: str, normalized_hash: str,
-            projection_v: int,
-        ) -> None:
-            raise AssertionError("G5_MISSING_PROJECTION_UNEXPECTED_PROJECTION_WRITE")
 
         def get_assemblable_chunks(
             self, document_id: str, ast_hash: str,

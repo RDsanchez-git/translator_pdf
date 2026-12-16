@@ -179,6 +179,8 @@ def test_restarted_ast_profile_and_projection_build_tex_without_external_service
         profile_store = SQLiteProfileStore(compiler_conn)
         mat_repo = _materialized(mat_conn)
         _insert_projection(mat_conn, doc_id, ast_hash, "p1", "Translated paragraph")
+        mat_conn.execute("PRAGMA query_only=ON")
+        assert mat_conn.execute("PRAGMA query_only").fetchone() == (1,)
         context = CQRSAssemblyContextResolver(
             ast_provider=ASTRegistry(workspace_dir=str(tmp_path)),
             materialized_plane=mat_repo,

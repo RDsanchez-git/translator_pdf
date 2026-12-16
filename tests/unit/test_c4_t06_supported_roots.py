@@ -72,7 +72,13 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "RematerializeTaskCommand", "ControlPlaneRepository",
                "DurableContextPlanRepository", "publish_staged_plan",
                "finalize_published_plan", "verify_published_nodes", "EventPlaneRepository", "EventPlanePort",
-               "NullEventPlane", "ReplayPayload", "EventRecord", "EventLifecycle"}
+               "NullEventPlane", "ReplayPayload", "EventRecord", "EventLifecycle",
+               "ControlPlanePort", "TaskLease", "G3UnknownEscalation", "ProcessingOutcome",
+               "DocumentState", "FSMValidator", "IllegalStateTransitionError",
+               "ProjectionStatus", "ProjectionState", "get_projection_status", "upsert_projection",
+               "RecoveredJobSnapshot", "ChunkExecutionEvent", "ChunkLifecycle", "ChunkPayload",
+               "classify_external_effect", "ExternalEffectEvidence", "ExternalEffectKind",
+               "bootstrap_all_databases", "ensure_fsm_database_attached", "_attach_fsm_database"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -94,7 +100,13 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "core.execution.visibility", "core.execution.handlers",
                        "infra.db.fsm_repository", "infra.db.system_repo",
                        "infra.db.control_repo", "infra.db.context_snapshot_repo",
-                       "infra.db.staged_publication", "infra.db.event_repo"}
+                       "infra.db.staged_publication", "infra.db.event_repo", "infra.db.bootstrap",
+                       "core.execution.state", "core.execution.semantic_classification",
+                       "core.execution.event_log", "core.execution.invariants",
+                       "core.execution.job_model"}
+    for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
+                "schema_event.sql", "schema_materialized.sql"):
+        assert not (ROOT / "infra" / "db" / ddl).exists(), ddl
     assert all(not (ROOT / (module.replace(".", "/") + ".py")).exists()
                for module in retired_modules)
     roots = ("apps", "audit", "bootstrap", "core", "experiments",

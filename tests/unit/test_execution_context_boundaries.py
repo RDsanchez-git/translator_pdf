@@ -1,13 +1,4 @@
-"""
-Test de arquitectura para verificar los boundaries de contextos del execution plane.
-
-Verifica:
-1. Que los 5 contextos existen y son importables.
-2. Que no hay god-object (ningún módulo importa todos los contextos).
-3. Que cada contexto tiene un boundary único documentado.
-
-NADR-F18-02 §5.6 R20-R22. DC-05.
-"""
+"""F18 DC-05 y NADR-F18-02 §5.6 R20–22. Verifica las fronteras aún activas."""
 from __future__ import annotations
 
 import ast
@@ -17,8 +8,6 @@ from core.execution.context_boundaries import (
     ALL_BOUNDARIES,
     ASSEMBLY_CONTEXT_BOUNDARY,
     CONTEXT_RESOLVER_BOUNDARY,
-    CONTROL_PLANE_BOUNDARY,
-    FSM_STATE_BOUNDARY,
     MATERIALIZED_PLANE_BOUNDARY,
 )
 
@@ -26,18 +15,15 @@ from core.execution.context_boundaries import (
 class TestContextBoundariesExist:
     """NADR-F18-02 §5.6 R20: context boundaries explícitos."""
 
-    def test_five_boundaries_defined(self):
-        assert len(ALL_BOUNDARIES) == 5
-
-    def test_control_plane_boundary(self):
-        assert CONTROL_PLANE_BOUNDARY.context_name == "ControlPlanePort"
-        assert "ControlPlanePort" in CONTROL_PLANE_BOUNDARY.module_path
+    def test_registered_boundaries_match_active_contexts(self):
+        assert ALL_BOUNDARIES == (
+            MATERIALIZED_PLANE_BOUNDARY,
+            CONTEXT_RESOLVER_BOUNDARY,
+            ASSEMBLY_CONTEXT_BOUNDARY,
+        )
 
     def test_materialized_plane_boundary(self):
         assert MATERIALIZED_PLANE_BOUNDARY.context_name == "MaterializedPlanePort"
-
-    def test_fsm_state_boundary(self):
-        assert FSM_STATE_BOUNDARY.context_name == "FSM State"
 
     def test_context_resolver_boundary(self):
         assert CONTEXT_RESOLVER_BOUNDARY.context_name == "ContextResolver"
@@ -61,18 +47,9 @@ class TestContextBoundariesExist:
 class TestContextModulesImportable:
     """Verifica que los módulos de cada contexto existen y son importables."""
 
-    def test_control_plane_port_importable(self):
-        from core.execution.ports import ControlPlanePort
-        assert ControlPlanePort is not None
-
     def test_materialized_plane_port_importable(self):
         from core.execution.ports import MaterializedPlanePort
         assert MaterializedPlanePort is not None
-
-    def test_fsm_state_importable(self):
-        from core.execution.state import DocumentState, FSMValidator
-        assert DocumentState is not None
-        assert FSMValidator is not None
 
     def test_context_resolver_importable(self):
         from core.context.context_resolver import (
@@ -95,21 +72,13 @@ class TestNoGodObject:
     simultáneamente (lo cual indicaría un god-object).
     """
 
-    def test_no_module_imports_all_five_context_classes(self):
-        """
-        Ningún módulo debe importar las 5 clases de contexto simultáneamente.
-        Verifica por CLASES importadas (no por módulos) para detectar
-        god-objects reales con mayor granularidad.
-
-        Umbral: < 5 clases. Si un archivo importa las 6, es god-object.
-        """
-        project_root = Path(__file__).parent.parent.parent
-
-        # Las 5 clases de contexto que no deben coexistir en un solo archivo
+    def test_no_module_imports_all_context_classes(self):
+        project_root = Path(__file__).resolve().parents[2]
         context_classes = {
-            "ControlPlanePort",
+            boundary.module_path.split("::")[1] for boundary in ALL_BOUNDARIES
+        }
+        assert context_classes == {
             "MaterializedPlanePort",
-            "DocumentState",
             "ContextResolverProtocol",
             "AssemblyExecutionContext",
         }
@@ -160,10 +129,9 @@ class TestNoGodObject:
                     for alias in node.names:
                         imported_classes.add(alias.name)
 
-            # Verificar que no importe las 5 clases de contexto
             context_imports = imported_classes & context_classes
 
-            assert len(context_imports) < 5, (
+            assert context_imports < context_classes, (
                 f"God-object detectado en {py_file.relative_to(project_root)}: "
                 f"importa {len(context_imports)} clases de contexto "
                 f"({', '.join(sorted(context_imports))}). "
@@ -180,6 +148,5 @@ class TestNoGodObject:
         source = Path(cb_module.__file__).read_text(encoding="utf-8")
 
         assert "from core.execution.ports import" not in source
-        assert "from core.execution.state import" not in source
         assert "from core.context.context_resolver import" not in source
         assert "from core.compiler.assembly_context import" not in source
