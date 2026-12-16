@@ -12,7 +12,6 @@ from apps.llm_workers.cache_provider import CachedLLMProvider
 from apps.llm_workers.dispatcher import AsyncDispatcher
 from core.validation.estimators import ExactBPEEstimator
 
-from apps.llm_workers.dispatcher import NullEventPlane
 
 TEST_DOCUMENT_ID = "test_translation_layer"
 TEST_AST_HASH = "test_hash_tl"
@@ -80,7 +79,6 @@ class TestTranslationLayerIntegration(unittest.IsolatedAsyncioTestCase):
             provider_stack=self.cache_provider,
             validation_pipeline=validation_pipeline,
             healing_pipeline=healing_pipeline,
-            event_plane=NullEventPlane(),
         )
         
         # ELIMINAR esta línea:
