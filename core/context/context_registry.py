@@ -17,10 +17,8 @@ class ContextRegistry:
     """
     Dueño único de los mappings de contexto jerárquico.
 
-    HierarchicalContextEnricher genera los mappings en runtime.
-    TranslationPipeline.execute() actualiza este registry.
-    RuntimeContextMappingProvider expone snapshots readonly.
-    DynamicContextResolver consulta via el provider.
+    DynamicContextResolver consulta get() en cada resolución.
+    snapshot() expone una copia aislada con claves de solo lectura.
 
     NADR-05: El registry es mutable internamente pero expone
     snapshots inmutables externamente.

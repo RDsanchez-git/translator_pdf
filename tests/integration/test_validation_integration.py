@@ -5,7 +5,6 @@ from core.ast.models import TranslationUnit, TranslationTaskType
 from apps.llm_workers.dispatcher import AsyncDispatcher
 from apps.llm_workers.prompt_builder import PromptEnvelope, PromptBuilder
 
-from apps.llm_workers.dispatcher import NullEventPlane
 
 TEST_DOCUMENT_ID = "test_validation_integration"
 TEST_AST_HASH = "test_hash_vi"
@@ -103,7 +102,6 @@ def build_test_dispatcher(provider: Any) -> AsyncDispatcher:
         provider_stack=provider,
         validation_pipeline=validation_pipeline,
         healing_pipeline=healing_pipeline,
-        event_plane=NullEventPlane(),
     )
 
 # ==============================================================================

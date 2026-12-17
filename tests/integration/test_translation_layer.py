@@ -4,7 +4,6 @@ import tempfile
 from typing import Any
 from unittest.mock import MagicMock
 from core.ast.models import TranslationUnit, TranslationTaskType
-from core.compiler.assembler import DocumentAssembler
 
 from apps.llm_workers.prompt_builder import PromptBuilder
 from apps.llm_workers.rate_limiter import RateLimitedProvider, QuotaManager
@@ -12,7 +11,6 @@ from apps.llm_workers.cache_provider import CachedLLMProvider
 from apps.llm_workers.dispatcher import AsyncDispatcher
 from core.validation.estimators import ExactBPEEstimator
 
-from apps.llm_workers.dispatcher import NullEventPlane
 
 TEST_DOCUMENT_ID = "test_translation_layer"
 TEST_AST_HASH = "test_hash_tl"
@@ -32,7 +30,7 @@ class FakeLLMProvider:
         return mock_res
 
 class TestTranslationLayerIntegration(unittest.IsolatedAsyncioTestCase):
-    """SOTA: Certificación del pipeline Dispatcher -> Assembler en memoria pura (Fase 14)."""
+    """Orden de resultados del dispatcher con caché temporal."""
 
     async def asyncSetUp(self):
         # DB y sidecars WAL/SHM exclusivamente en espacio temporal propio.
@@ -80,20 +78,10 @@ class TestTranslationLayerIntegration(unittest.IsolatedAsyncioTestCase):
             provider_stack=self.cache_provider,
             validation_pipeline=validation_pipeline,
             healing_pipeline=healing_pipeline,
-            event_plane=NullEventPlane(),
         )
-        
-        # ELIMINAR esta línea:
-        # self.dispatcher.validation_pipeline = ValidationPipeline()
-        
-        from core.validation.pipeline import ValidationPipeline
-        self.dispatcher.validation_pipeline = ValidationPipeline()
-        
-        self.mock_repo = MagicMock()
-        self.assembler = DocumentAssembler(repository=self.mock_repo, separator="\n\n")
 
     async def test_translation_layer_flow(self):
-        """Ajuste 2: Prueba acotada a la capa de traducción y ensamble."""
+        """Preserva el orden de unidades de traducción y conservación."""
         units = [
             TranslationUnit(
                 chunk_index=1, chunk_id="c1", chunk_fingerprint="fp1",
@@ -116,14 +104,5 @@ class TestTranslationLayerIntegration(unittest.IsolatedAsyncioTestCase):
             units, document_id=TEST_DOCUMENT_ID, ast_hash=TEST_AST_HASH
         )
         
-        outcomes = getattr(translated_units, "outcomes", [])
-        self.assertEqual([u.chunk_index for u in outcomes], [1, 2, 3])
-
-        mock_decision = MagicMock()
-        mock_decision.content = "A\n\nB\n\nC"
-        mock_decision.total_input_tokens = 15
-        mock_decision.total_output_tokens = 20
-        mock_decision.total_chunks = 3
-
         outcomes = getattr(translated_units, "outcomes", [])
         self.assertEqual([u.chunk_index for u in outcomes], [1, 2, 3])

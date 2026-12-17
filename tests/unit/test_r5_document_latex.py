@@ -263,6 +263,21 @@ def test_common_typography_and_language(subject):
         assert "\\" + penalty + "=10000" in tex
 
 
+def test_heading_requires_observed_level(subject):
+    doc, restored, objectives = subject
+    blocks = (replace(doc.evidence.blocks[0], reported_level=None), *doc.evidence.blocks[1:])
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    with pytest.raises(ValueError, match="unsupported heading level"):
+        render_document(doc, restored, objectives)
+
+
+def test_blank_translated_heading_cannot_fall_back_to_source(subject):
+    doc, restored, objectives = subject
+    empty = replace(restored[0], spans=(RestoredSpan("text", " "),))
+    with pytest.raises(ValueError, match="missing translated prose"):
+        render_document(doc, (empty, restored[1]), objectives)
+
+
 def test_plain_heading_navigation(subject):
     tex = render_document(*subject)
     assert r"\subsection*{\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título}" in tex

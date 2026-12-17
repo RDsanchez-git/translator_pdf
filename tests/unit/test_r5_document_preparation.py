@@ -1,5 +1,6 @@
 """Complete synthetic capture and causal preparation negatives; no model or SDK."""
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from infra.adapters.index_translate_unit import restore_objective
 from infra.adapters.mineru_middle import EvidenceError
 from tests.unit import test_r5_mineru_middle as capture_fixture
 from tests.unit import test_r5_t2_effect as effect_fixture
+from tests.unit.test_r5_document_reconstruction import confirmed_document  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -522,14 +524,14 @@ def test_confirm_document_preserves_receipts_on_marker_loss(reserved_document, m
 def test_confirm_document_keeps_confirmed_prefix_on_write_failure(reserved_document, monkeypatch):
     document, _, measurements, vocab, reservations, _ = reserved_document
     observed, calls = _observe_document(reserved_document, monkeypatch)
-    original = effect._write
+    original = effect._write_receipt
 
     def fail_second(path, data):
         if path == reservations[1][0].directory / "receipt.json":
             raise OSError("synthetic receipt write failure")
         original(path, data)
 
-    monkeypatch.setattr(effect, "_write", fail_second)
+    monkeypatch.setattr(effect, "_write_receipt", fail_second)
     with pytest.raises(OSError, match="receipt write failure"):
         effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
     assert (reservations[0][0].directory / "receipt.json").is_file()
@@ -1402,12 +1404,20 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
 
 
 @pytest.mark.parametrize("failure", [None, "destination", "tokens", "observation", "transport",
-                                     "inventory", "return", "descendants", "proof", "close"])
+                                     "inventory", "return", "descendants", "proof", "close",
+                                     "reconcile", "reconcile_pin", "reconcile_stopped",
+                                     "reconcile_request", "reconcile_observation",
+                                     "reconcile_transport", "reconcile_receipt",
+                                     "reconcile_historical", "reconcile_unknown",
+                                     "reconcile_inventory", "reconcile_proof",
+                                     "partial", "partial_reconcile", "partial_order", "partial_unknown",
+                                     "partial_missing", "partial_corrupt", "partial_reserved",
+                                     "partial_duplicate", "partial_empty", "partial_full", "retake"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
     from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
-    from apps.bootstrap.translation_factory import translate_native_document
+    from apps.bootstrap.translation_factory import measure_native_document, translate_native_document
     from apps.lab import r5_t2_supervision as sup
     from infra.adapters import index_translate_runtime as runtime
     from types import SimpleNamespace
@@ -1448,8 +1458,12 @@ def test_native_translation_integral_supervision(captured, document_measurements
     current_job = None
     token_calls = []
 
+    confirmed_before = set()
+
     def no_receipts():
-        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+        assert {i for i, r in enumerate(requests)
+                if ((effect._location(r) / "receipt.json").exists()
+                    or (effect._location(r) / "retake/receipt.json").exists())} == confirmed_before
 
     class Vocabulary:
         def __init__(self, binroot, model, check):
@@ -1583,8 +1597,8 @@ def test_native_translation_integral_supervision(captured, document_measurements
                               "request": prep.sha(sup._canonical(request)),
                               "offline_confirmed": True, "personal_use_license_confirmed": True,
                               "vocabulary_only_authorized": True, "generation_authorized": False})
-    measured = sup.measure_supervised(document, vocabulary, resources, measurement,
-                                      mandate, prep.sha(mandate))
+    measured = measure_native_document(config, document, vocabulary, measurement,
+                                       mandate, prep.sha(mandate))
     assert jobs[0].closed and not worker_errors
     assert len(token_calls) == 3
     pin = sup.host.sha(measurement / "supervision.json")
@@ -1603,6 +1617,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
              "model_path": str(model), "chat_template": template, "eos_token": "<|endoftext|>",
              "modalities": {"vision": False, "video": False, "audio": False}}
     checked = []
+    selected_indices = (0, 2) if failure is not None and failure.startswith("partial") else (0, 1, 2)
 
     def http(port, key, path, body=None):
         assert (port, key) == (12345, "synthetic-key")
@@ -1622,11 +1637,12 @@ def test_native_translation_integral_supervision(captured, document_measurements
         return 200, {"tokens": ids}
 
     def send(port, key, body, target, check, stop):
-        assert len(checked) == len(requests)
+        assert len(checked) == len(selected_indices)
         no_receipts()
         check()
-        assert body == requests[len(sends)].body
-        target.write_bytes(streams[len(sends)])
+        index = selected_indices[len(sends)]
+        assert body == requests[index].body
+        target.write_bytes(streams[index])
         sends.append(body)
 
     monkeypatch.setattr(runtime, "request", http)
@@ -1634,6 +1650,225 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure == "destination":
         generation.mkdir()
     args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure == "retake":
+        from apps.bootstrap.translation_factory import GenerationNotStarted, reconcile_native_document
+
+        pins = []
+        monkeypatch.setattr(sup.host, "memory", lambda: (sup.host.GIB, 16 * sup.host.GIB))
+        with pytest.raises(GenerationNotStarted):
+            translate_native_document(*args, on_not_started=pins.append)
+        assert len(pins) == 1 and len(pins[0]) == len(requests)
+        initial = _authority_snapshot()
+        assert len(jobs) == 1 and not sends and not generation.exists()
+        assert all(not (effect._location(r) / "retake").exists() for r in requests)
+        retake_mandates = tuple((raw, prep.sha(raw)) for raw in (
+            effect._json(effect.retake_mandate_fields(r, proof))
+            for r, proof in zip(requests, pins[0], strict=True)))
+        retry = (*args[:5], retake_mandates, generation)
+        with pytest.raises(GenerationNotStarted, match="not remediated"):
+            translate_native_document(*retry)
+        assert _authority_snapshot() == initial and len(jobs) == 1 and not sends
+        monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
+        original = effect._write_receipt
+
+        def fail_last(path, data):
+            if path == effect._location(requests[-1]) / "retake/receipt.json":
+                raise OSError("synthetic retake receipt failure")
+            original(path, data)
+
+        monkeypatch.setattr(effect, "_write_receipt", fail_last)
+        with pytest.raises(OSError, match="retake receipt failure"):
+            translate_native_document(*retry)
+        monkeypatch.setattr(effect, "_write_receipt", original)
+        assert len(jobs) == 2 and jobs[-1].closed and not worker_errors
+        assert sends == [r.body for r in requests]
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests)
+        assert all((effect._location(r) / "retake/receipt.json").is_file() for r in requests[:-1])
+        before_reconcile = _authority_snapshot()
+        assert all(before_reconcile[k] == v for k, v in initial.items())
+        generation_pin = sup.host.sha(generation / "supervision.json")
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("retake reconciliation must not launch, send or reserve")
+
+        monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+        monkeypatch.setattr(runtime, "request", forbidden)
+        monkeypatch.setattr(effect, "send_once", forbidden)
+        monkeypatch.setattr(effect, "retake", forbidden)
+        restored = reconcile_native_document(*retry, generation_pin)
+        after = _authority_snapshot()
+        assert len(after) == len(before_reconcile) + 1
+        assert all(after[k] == v for k, v in before_reconcile.items())
+        assert restored == effect.recover_document(document, measured, vocabulary, retake_mandates)
+        monkeypatch.setattr(effect, "_write", forbidden)
+        assert reconcile_native_document(*retry, generation_pin) == restored
+        assert _authority_snapshot() == after
+        with pytest.raises(ValueError, match="already reserved"):
+            translate_native_document(*retry[:-1], tmp_path / "another_generation")
+        assert len(jobs) == 2 and len(sends) == len(requests) and _authority_snapshot() == after
+        return
+    if failure is not None and failure.startswith("partial"):
+        from apps.bootstrap.translation_factory import reconcile_native_document
+
+        selection = tuple(effect.effect_digest(requests[i]) for i in selected_indices)
+        # Establish the complement on the same original subject, with the
+        # canonical single-effect protocol and synthetic transport only.
+        if failure != "partial_missing":
+            reservation = effect.reserve(requests[1], *mandates[1])
+            monkeypatch.setattr(effect, "send_once", lambda *a: a[3].write_bytes(streams[1]))
+            effect.dispatch(reservation, 12345, "synthetic", lambda: None, lambda: None)
+            closure = {**_synthetic_closure(), "effect": effect.effect_digest(requests[1]),
+                       "started_sha256": prep.sha(effect._started(
+                           requests[1], mandates[1][0], reservation.directory)),
+                       "transport_sha256": prep.sha(streams[1]), "http_status": 200}
+            effect.confirm(requests[1], *mandates[1], measured[1][0], closure)
+            confirmed_before.add(1)
+            monkeypatch.setattr(effect, "send_once", send)
+        if failure == "partial_order":
+            selection = selection[::-1]
+        elif failure == "partial_unknown":
+            selection = (selection[0], "0" * 64)
+        elif failure == "partial_duplicate":
+            selection = (selection[0], selection[0])
+        elif failure == "partial_empty":
+            selection = ()
+        elif failure == "partial_full":
+            selection = tuple(effect.effect_digest(r) for r in requests)
+        elif failure == "partial_corrupt":
+            (effect._location(requests[1]) / "receipt.json").write_bytes(b"{}")
+        elif failure == "partial_reserved":
+            effect.reserve(requests[-1], *mandates[-1])
+        before = _authority_snapshot()
+        if failure not in ("partial", "partial_reconcile"):
+            with pytest.raises((ValueError, RuntimeError, OSError, KeyError)):
+                translate_native_document(*args, selection=selection)
+            assert _authority_snapshot() == before
+            assert len(jobs) == 1 and not sends and not generation.exists()
+            return
+        if failure == "partial_reconcile":
+            original = effect._write_receipt
+
+            def fail_last(path, data):
+                if path == effect._location(requests[-1]) / "receipt.json":
+                    raise OSError("synthetic partial receipt failure")
+                original(path, data)
+
+            monkeypatch.setattr(effect, "_write_receipt", fail_last)
+            with pytest.raises(OSError, match="partial receipt failure"):
+                translate_native_document(*args, selection=selection)
+            monkeypatch.setattr(effect, "_write_receipt", original)
+            before_reconcile = _authority_snapshot()
+            report_pin = sup.host.sha(generation / "supervision.json")
+
+            def forbidden(*args, **kwargs):
+                pytest.fail("reconciliation must not launch or send")
+
+            monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+            monkeypatch.setattr(runtime, "request", forbidden)
+            monkeypatch.setattr(effect, "send_once", forbidden)
+            restored = reconcile_native_document(*args, report_pin, selection=selection)
+            after = _authority_snapshot()
+            assert len(after) == len(before_reconcile) + 1
+            assert all(after[k] == v for k, v in before_reconcile.items())
+            monkeypatch.setattr(effect, "_write", forbidden)
+            assert reconcile_native_document(*args, report_pin, selection=selection) == restored
+            assert _authority_snapshot() == after
+        else:
+            restored = translate_native_document(*args, selection=selection)
+        assert len(restored) == 3 and jobs[-1].closed and not worker_errors
+        assert restored == effect.recover_document(document, measured, vocabulary, mandates)
+        after = _authority_snapshot()
+        assert all(after[k] == v for k, v in before.items())
+        assert len(jobs) == 2 and sends == [requests[i].body for i in selected_indices]
+        assert len(token_calls) == 3 and len(checked) == 2
+        saved = sup.host.load(generation / "request.json")
+        assert saved["contract"] == "r5.t2.generation.v2" and saved["selection"] == list(selection)
+        assert saved["effects"] == [
+            {"candidate": requests[i].digest, "mandate": mandates[i][1]} for i in selected_indices]
+        assert saved["snapshot_sha256"] == request["snapshot_sha256"]
+        assert not (generation / "000003.observation.json").exists()
+        return
+    if failure is not None and failure.startswith("reconcile"):
+        from apps.bootstrap.translation_factory import reconcile_native_document
+
+        original = effect._write_receipt
+
+        def fail_second(path, data):
+            if path == effect._location(requests[1]) / "receipt.json":
+                raise OSError("synthetic receipt write failure")
+            original(path, data)
+
+        monkeypatch.setattr(effect, "_write_receipt", fail_second)
+        with pytest.raises(OSError, match="receipt write failure"):
+            translate_native_document(*args)
+        monkeypatch.setattr(effect, "_write_receipt", original)
+        report_path = generation / "supervision.json"
+        assert sup.host.load(report_path)["status"] == "GENERATION_COMPLETE_UNCONFIRMED"
+        assert jobs[-1].closed and not worker_errors and len(sends) == 3
+        assert (effect._location(requests[0]) / "receipt.json").exists()
+        assert all(not (effect._location(r) / "receipt.json").exists() for r in requests[1:])
+        generation_pin = sup.host.sha(report_path)
+        if failure == "reconcile_pin":
+            generation_pin = "0" * 64
+        elif failure == "reconcile_stopped":
+            report = sup.host.load(report_path)
+            report["status"] = "STOPPED"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            generation_pin = sup.host.sha(report_path)
+        elif failure == "reconcile_request":
+            (generation / "request.json").write_bytes(b"{}")
+        elif failure == "reconcile_observation":
+            with (generation / "000003.observation.json").open("ab") as stream:
+                stream.write(b" ")
+        elif failure == "reconcile_transport":
+            with (effect._location(requests[-1]) / "transport.sse").open("ab") as stream:
+                stream.write(b" ")
+        elif failure == "reconcile_receipt":
+            (effect._location(requests[0]) / "receipt.json").write_bytes(b"{}")
+        elif failure == "reconcile_inventory":
+            (generation / "unexpected.json").write_bytes(b"{}")
+        elif failure == "reconcile_proof":
+            proof_path = generation / "job_membership.json"
+            proof = sup.host.load(proof_path)
+            proof["exact_job_member"] = False
+            proof_path.write_text(json.dumps(proof), encoding="utf-8")
+            # Independently admit the altered report to exercise proof validation,
+            # not merely the outer hash guard.
+            report = sup.host.load(report_path)
+            report["proof_sha256"] = sup.host.sha(proof_path)
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            generation_pin = sup.host.sha(report_path)
+        if failure in ("reconcile_historical", "reconcile_unknown"):
+            original_code = sup._pins()
+            if failure == "reconcile_historical":
+                monkeypatch.setattr(sup, "_PR117_CODE_SHA256",
+                                    prep.sha(sup._canonical(original_code)))
+            monkeypatch.setattr(sup, "_pins", lambda: {p: "f" * 64 for p in original_code})
+        before = _authority_snapshot()
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("reconciliation must not launch or dispatch")
+
+        monkeypatch.setattr(sup.subprocess, "Popen", forbidden)
+        monkeypatch.setattr(runtime, "request", forbidden)
+        for name in ("reserve", "reserve_document", "retake", "dispatch", "dispatch_document", "send_once"):
+            monkeypatch.setattr(effect, name, forbidden)
+        if failure in ("reconcile", "reconcile_historical"):
+            restored = reconcile_native_document(*args, generation_pin)
+            assert len(restored) == 3
+            assert restored == effect.recover_document(document, measured, vocabulary, mandates)
+            after = _authority_snapshot()
+            assert all(after[k] == v for k, v in before.items())
+            assert len(after) == len(before) + 2
+            monkeypatch.setattr(effect, "_write", forbidden)
+            assert reconcile_native_document(*args, generation_pin) == restored
+            assert _authority_snapshot() == after
+        else:
+            with pytest.raises((ValueError, RuntimeError)):
+                reconcile_native_document(*args, generation_pin)
+            assert _authority_snapshot() == before
+        assert len(jobs) == 2 and len(sends) == 3
+        return
     if failure is None:
         restored = translate_native_document(*args)
         assert len(restored) == 3 and jobs[-1].closed and not worker_errors
@@ -1660,3 +1895,963 @@ def test_native_translation_integral_supervision(captured, document_measurements
     with pytest.raises(ProtectedUnitError, match="already reserved"):
         translate_native_document(*args[:-1], tmp_path / "another_generation")
     assert len(jobs) == 2
+
+
+def _read_recovery(document, measurements, vocab, mandates, config, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", lambda *a: measurements)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("partial recovery must not perform an effect or mutate authority")
+
+    for name in ("reserve", "reserve_document", "retake", "dispatch",
+                 "dispatch_document", "confirm", "confirm_document", "_write", "send_once"):
+        monkeypatch.setattr(effect, name, forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    return factory.recover_native_document(
+        config, document, vocab, config.resources.binroot / "measure", "a" * 64, mandates)
+
+
+def _authority_snapshot():
+    root = Path.home() / effect.ROOT_NAME
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+def _recovery_config(tmp_path):
+    from apps.bootstrap.translation_config import DocumentTranslationConfiguration, TranslationProviderId
+    from infra.adapters.index_translate_runtime import IndexTranslateResources
+    return DocumentTranslationConfiguration(
+        TranslationProviderId.INDEX_TRANSLATE, prep.profile_digest(),
+        IndexTranslateResources(tmp_path, Path(effect._model()), tmp_path / "manifest.json"))
+
+
+def test_partial_recovery_retains_confirmed_prefix(reserved_document, tmp_path, monkeypatch):
+    document, objectives, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    original = effect._write_receipt
+
+    def fail_second(path, data):
+        if path == reservations[1][0].directory / "receipt.json":
+            raise OSError("synthetic receipt write failure")
+        original(path, data)
+
+    monkeypatch.setattr(effect, "_write_receipt", fail_second)
+    with pytest.raises(OSError, match="receipt write failure"):
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    first, pin = reservations[0]
+    expected = effect.recover(first.request, first.mandate, pin, measurements[0][0], objectives[0])
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates,
+                          _recovery_config(tmp_path), monkeypatch)
+    assert tuple(row.state for row in rows) == ("RECOVERED", "UNKNOWN", "UNKNOWN")
+    assert rows[0].restored == expected
+    assert rows[1].restored is rows[2].restored is None
+    assert tuple(row.effect_digest for row in rows) == tuple(
+        effect.effect_digest(r.request) for r, _ in reservations)
+    assert tuple(row.objective_digest for row in rows) == tuple(o.digest for o in objectives)
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+def test_partial_recovery_distinguishes_absence_and_partial_reservation(configured_translation, monkeypatch):
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    folder = effect._location(requests[1])
+    folder.mkdir(parents=True)
+    (folder / "mandate.json").write_bytes(mandates[1][0])
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+    assert tuple(row.state for row in rows) == ("UNRESERVED", "UNKNOWN", "UNRESERVED")
+    assert all(row.restored is None for row in rows)
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("corruption", ["receipt", "restoration"])
+def test_partial_recovery_blocks_invalid_confirmed_result(reserved_document, tmp_path, monkeypatch, corruption):
+    document, _, measurements, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch, marker_loss=corruption == "restoration")
+    if corruption == "restoration":
+        with pytest.raises(ProtectedUnitError):
+            effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+    else:
+        effect.confirm_document(document, measurements, vocab, reservations, observed, _synthetic_closure())
+        (reservations[0][0].directory / "receipt.json").write_bytes(b"{}")
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, _recovery_config(tmp_path), monkeypatch)
+    assert tuple(row.state for row in rows) == ("BLOCKED", "RECOVERED", "RECOVERED")
+    assert rows[0].restored is None and rows[0].reason
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+@pytest.mark.parametrize("case", ["valid", "contradiction", "wrong_pin", "original", "retake_reserved"])
+def test_partial_recovery_requires_independent_predecessor(configured_translation, monkeypatch, case):
+    document, _, measurements, vocab, requests, mandates, config = configured_translation
+    request = requests[0]
+    first = effect.reserve(request, *mandates[0])
+    proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                          "job_created": False, "worker_launch_attempted": False,
+                          "available_ram": 1, "required_ram": 2,
+                          **effect._binding(request, first.mandate)})
+    effect.close_not_started(first, proof, prep.sha(proof))
+    pin = "0" * 64 if case == "wrong_pin" else prep.sha(proof)
+    raw = effect._json(effect.retake_mandate_fields(request, pin))
+    if case != "original":
+        mandates = ((raw, prep.sha(raw)), *mandates[1:])
+    if case == "contradiction":
+        (first.directory / "STARTED.json").write_bytes(b"contradiction")
+    if case == "retake_reserved":
+        effect.retake(request, raw, prep.sha(raw), 2)
+    before = _authority_snapshot()
+    rows = _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+    expected = {"valid": "NOT_STARTED", "contradiction": "BLOCKED", "wrong_pin": "BLOCKED",
+                "original": "UNKNOWN", "retake_reserved": "UNKNOWN"}
+    assert tuple(row.state for row in rows) == (expected[case], "UNRESERVED", "UNRESERVED")
+    assert all(row.restored is None for row in rows)
+    assert _authority_snapshot() == before
+
+
+def test_partial_recovery_admits_all_mandates_before_authority(configured_translation, monkeypatch):
+    document, _, measurements, vocab, _, mandates, config = configured_translation
+    mandates = (*mandates[:-1], (mandates[-1][0], "0" * 64))
+    monkeypatch.setattr(effect, "_location", lambda *a: pytest.fail("read before complete mandate admission"))
+    with pytest.raises(ProtectedUnitError, match="mandate pin"):
+        _read_recovery(document, measurements, vocab, mandates, config, monkeypatch)
+
+
+@pytest.mark.parametrize("case", ["current", "historical", "unknown", "binding", "noncanonical"])
+def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
+    from apps.lab import r5_t2_supervision as sup
+
+    old = {path: "a" * 64 for path in sup.CODE}
+    current = {path: "b" * 64 for path in sup.CODE}
+    monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(old)))
+    expected = {"contract": "synthetic", "code": current, "plan": "original"}
+    saved = dict(expected, code=current if case == "current" else old)
+    if case == "unknown":
+        saved["code"] = {**old, sup.CODE[0]: "c" * 64}
+    if case == "binding":
+        saved["plan"] = "different"
+    raw = sup._canonical(saved) + (b" " if case == "noncanonical" else b"")
+    if case in ("current", "historical"):
+        assert sup._closed_request(raw, expected) == saved
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            sup._closed_request(raw, expected)
+
+def test_partial_closed_request_rejects_historical_producer(monkeypatch):
+    from apps.lab import r5_t2_supervision as sup
+
+    historical = {path: "a" * 64 for path in sup.CODE}
+    current = {path: "b" * 64 for path in sup.CODE}
+    monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(historical)))
+    expected = {"contract": "r5.t2.generation.v2", "code": current, "selection": ["effect"]}
+    assert sup._closed_request(sup._canonical(expected), expected) == expected
+    with pytest.raises((ValueError, RuntimeError), match="producer code"):
+        sup._closed_request(sup._canonical(dict(expected, code=historical)), expected)
+
+@pytest.mark.parametrize("entry", ["native", "recover", "reconcile", "measure", "compose"])
+@pytest.mark.parametrize("failure", ["provider", "profile", "model"])
+def test_native_entries_share_configuration_admission(configured_translation, monkeypatch, entry, failure):
+    from apps.bootstrap import translation_factory as factory
+
+    document, _, _, vocab, requests, mandates, config = configured_translation
+    if failure == "provider":
+        config = replace(config, provider_id="unknown")
+    elif failure == "profile":
+        config = replace(config, profile="0" * 64)
+    else:
+        config = replace(config, resources=replace(
+            config.resources, model=config.resources.binroot / "other.gguf"))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid configuration must not enter measurement or authority")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", forbidden)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
+    for name in ("reserve", "reserve_document", "recover", "confirm", "dispatch", "_write"):
+        monkeypatch.setattr(effect, name, forbidden)
+    measure = config.resources.binroot / "measure"
+    generate = config.resources.binroot / "generate"
+    args = (config, document, vocab, measure, "0" * 64, mandates)
+    before = _authority_snapshot()
+    with pytest.raises(ValueError, match="unsupported translation provider/profile|model differs"):
+        if entry == "native":
+            factory.translate_native_document(*args, generate)
+        elif entry == "recover":
+            factory.recover_native_document(*args)
+        elif entry == "reconcile":
+            factory.reconcile_native_document(*args, generate, "0" * 64)
+        elif entry == "measure":
+            factory.measure_native_document(config, document, vocab, measure, b"", "0" * 64)
+        else:
+            factory.recover_native_composition(*args)
+    assert _authority_snapshot() == before
+    assert not measure.exists() and not generate.exists()
+
+
+def test_native_composition_uses_admitted_measurements_and_existing_authority(
+        confirmed_document, tmp_path, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+    from apps.document_reconstruction import recover_composition
+
+    direct_args, _, sends = confirmed_document
+    document, measured, vocab, mandates = direct_args
+    config = _recovery_config(tmp_path)
+    folder, pin = tmp_path / "measurement", "a" * 64
+    admissions = []
+
+    def admit(received_folder, received_pin, received_document, received_vocab, resources):
+        assert (received_folder, received_document, received_vocab, resources) == (
+            folder, document, vocab, config.resources)
+        admissions.append(received_pin)
+        if received_pin != pin:
+            raise ValueError("measurement pin differs")
+        return measured
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("composition must not dispatch, measure, or mutate authority")
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
+                 "dispatch", "dispatch_document", "send_once", "_write"):
+        monkeypatch.setattr(effect, name, forbidden)
+    before = _authority_snapshot()
+    expected = recover_composition(*direct_args)
+    args = (config, document, vocab, folder, pin, mandates)
+    with pytest.raises(ValueError, match="measurement pin differs"):
+        factory.recover_native_composition(config, document, vocab, folder, "0" * 64, mandates)
+    first = factory.recover_native_composition(*args)
+    assert first == expected == factory.recover_native_composition(*args)
+    changed = factory.recover_native_composition(*args, paper="letter", font_size=12)
+    assert changed == recover_composition(*direct_args, paper="letter", font_size=12)
+    assert changed.confirmed_input_digest == first.confirmed_input_digest
+    assert changed.composition_digest != first.composition_digest
+    assert changed.scientific_problems == first.scientific_problems == document.scientific_problems
+    assert admissions == ["0" * 64, pin, pin, pin]
+    assert _authority_snapshot() == before and len(sends) == 1 and not folder.exists()
+
+
+@pytest.fixture
+def configured_recovery_subject(tmp_path, monkeypatch, request):
+    from apps.bootstrap.document_pipeline import DocumentPipelineConfiguration
+    from apps.bootstrap.extraction_config import DocumentExtractionConfiguration, ExtractionProviderId
+    from apps.bootstrap import translation_factory
+    from apps.document_reconstruction import recover_composition
+    from infra.adapters import miktex_compiler as compiler
+    from infra.adapters.mineru_execution import MinerUConfiguration
+    from infra.adapters.mineru_middle import PROFILE
+
+    # New synthetic complete paragraph; don't modify the historical fixture/oracle.
+    original_fixture = capture_fixture._fixture
+
+    def complete_fixture():
+        pdf, native = original_fixture()
+        block = native["pages"][0]["blocks"][0]
+        block.pop("continues_prev")
+        block["content"] = [
+            {"type": "text", "content": "Given "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": " and "},
+            {"type": "equation_inline", "content": "x^2"},
+            {"type": "text", "content": ", proceed."},
+        ]
+        return pdf, native
+
+    monkeypatch.setattr(capture_fixture, "_fixture", complete_fixture)
+    # New synthetic capture with a JPEG-shaped asset. Do not change the
+    # historical fixture that deliberately preserves arbitrary asset bytes.
+    original = capture_fixture._kwargs
+
+    def jpeg_kwargs(*args, **kwargs):
+        out = original(*args, **kwargs)
+        asset = b"\xff\xd8\xfftest\xff\xd9"
+        out["assets"]["images/figure.jpg"] = asset
+        receipt = json.loads(out["receipt_json"])
+        for row in receipt["artifacts"]:
+            if row["path"] == "official/images/figure.jpg":
+                row.update(sha256=prep.sha(asset), bytes=len(asset))
+        out["receipt_json"] = json.dumps(receipt).encode()
+        out["expected_receipt_sha256"] = prep.sha(out["receipt_json"])
+        return out
+
+    monkeypatch.setattr(capture_fixture, "_kwargs", jpeg_kwargs)
+    case, source, receipt_pin, aggregate, aggregate_pin = capture_fixture._supervised_capture(
+        tmp_path.resolve())
+    document = prep.prepare_capture_document(
+        case, source, aggregate, expected_receipt_sha256=receipt_pin,
+        expected_aggregate_sha256=aggregate_pin, scientific_problems=("synthetic finding",))
+    objectives = prep.prepare_document_objectives(document)
+    assert len(objectives) == 2
+    assert "Given {v0} and {v1}, proceed." in objectives[0].user_message
+    assert objectives[1].user_message.endswith("\n\nCaption")
+    attrs = [4] * 248044 + [2] * 276
+    vocab = json.dumps({"attrs": attrs, "eog_ids": [248044, 248046, 248063, 248064, 248065],
+                        "n_vocab": len(attrs), "reserved_ids": list(range(248044, 248320))}).encode()
+    monkeypatch.setattr(prep, "VOCABULARY_SHA256", prep.sha(vocab))
+    measurements = []
+    for index, obj in enumerate(objectives):
+        prompt = ("<|im_start|>user\n" + obj.user_message
+                  + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode()
+        ids = [*prep.PREFIX, 123 + index, *prep.SUFFIX]
+        raw = json.dumps({"prompt_sha256": prep.sha(prompt), "input_tokens": len(ids),
+                          "token_ids": ids, "reserve": prep.RESERVE, "context": prep.CONTEXT,
+                          "fits": True, "add_special": True, "parse_special": True,
+                          "enable_thinking": False, "objective_digest": obj.digest,
+                          "profile_digest": prep.profile_digest()}).encode()
+        measurements.append((prompt, raw, prep.sha(raw)))
+    measured = tuple(measurements)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(document, measured, vocab)
+    reservations, streams = [], []
+    translations = ("Dados {v0} y {v1}, siga.", "Leyenda")
+    for candidate, objective, (prompt, _, _), text in zip(requests, objectives, measured, translations, strict=True):
+        mandate = json.dumps(effect.mandate_fields(candidate)).encode()
+        pin = prep.sha(mandate)
+        reservations.append((effect.reserve(candidate, mandate, pin), pin))
+        streams.append(effect_fixture.stream((candidate, mandate, pin, prompt, objective), text))
+    reserved = document, objectives, measured, vocab, tuple(reservations), tuple(streams)
+    observed, calls = _observe_document(reserved, monkeypatch)
+    restored = effect.confirm_document(document, measured, vocab, tuple(reservations), observed,
+                                       _synthetic_closure())
+    assert [s.text for s in restored[0].spans if s.kind == "math"] == ["x^2", "x^2"]
+    assert restored[1].spans[0].text == "Leyenda"
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    composition = recover_composition(document, measured, vocab, mandates, paper="letter")
+    config = DocumentPipelineConfiguration(
+        DocumentExtractionConfiguration(ExtractionProviderId.MINERU, PROFILE,
+                                        MinerUConfiguration(tmp_path, tmp_path, 60)),
+        _recovery_config(tmp_path), paper="letter")
+    folder, measurement_pin = tmp_path / "measurement", "a" * 64
+    workspace, compilation_pin = tmp_path / "compilation", "b" * 64
+    workspace.mkdir()
+    pdf = workspace / "document.pdf"
+    raw_pdf = b"%PDF-1.7\nsynthetic transfer witness\n%%EOF"
+    pdf.write_bytes(raw_pdf)
+    artifact = compiler.CompiledArtifact(pdf, prep.sha(raw_pdf), len(raw_pdf), 1, 1, False)
+    reads = []
+
+    def admit(folder_arg, pin, doc, vocabulary, resources):
+        assert (folder_arg, doc, vocabulary, resources) == (
+            folder, document, vocab, config.translation.resources)
+        if pin != measurement_pin:
+            raise ValueError("measurement pin differs")
+        return measured
+
+    def readmit(confirmed, pin, tex, assets, root, report):
+        assert (confirmed, pin, tex, assets, root) == (
+            composition.confirmed_input_digest, composition.composition_digest,
+            composition.tex, composition.assets, workspace)
+        if report != compilation_pin:
+            raise ValueError("compilation pin differs")
+        reads.append(report)
+        return artifact
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("recovery must not perform an effect or mutate translation authority")
+
+    monkeypatch.setattr(translation_factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(translation_factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(translation_factory.supervision, "supervise_generation", forbidden)
+    monkeypatch.setattr(compiler, "readmit", readmit)
+    monkeypatch.setattr(compiler, "materialize", forbidden)
+    from apps.bootstrap import provider_factory
+    monkeypatch.setattr(provider_factory, "extract_mineru", forbidden)
+    if getattr(request, "param", False) is not True:
+        for name in ("reserve", "reserve_document", "retake", "confirm", "confirm_document",
+                     "dispatch", "dispatch_document", "send_once", "_write"):
+            monkeypatch.setattr(effect, name, forbidden)
+    inputs = dict(capture_case=case, capture_receipt_pin=receipt_pin,
+                  capture_aggregate=aggregate, capture_aggregate_pin=aggregate_pin,
+                  vocabulary_json=vocab, measurement_folder=folder, measurement_pin=measurement_pin,
+                  mandates=mandates, composition_pin=composition.composition_digest,
+                  compilation_workspace=workspace, compilation_pin=compilation_pin,
+                  scientific_problems=document.scientific_problems)
+    return config, source, inputs, artifact, reads, calls, tuple(reservations)
+
+
+def test_configured_pdf_recovery_and_delivery(configured_recovery_subject, tmp_path):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+
+    config, source, inputs, artifact, reads, calls, _ = configured_recovery_subject
+    before = _authority_snapshot()
+    recovered = recover_configured_pdf(config, source, **inputs)
+    assert recovered.artifact == artifact
+    destination = tmp_path / "translated.pdf"
+    delivered = recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert delivered.artifact.pdf == destination
+    assert destination.read_bytes() == artifact.pdf.read_bytes()
+    assert delivered.scientific_problems == recovered.scientific_problems == ("synthetic finding",)
+    assert delivered.confirmed_input_digest == recovered.confirmed_input_digest
+    assert delivered.composition_digest == recovered.composition_digest == inputs["composition_pin"]
+    stat = destination.stat()
+    assert recover_configured_pdf(config, source, **inputs, destination=destination) == delivered
+    assert destination.stat().st_mtime_ns == stat.st_mtime_ns
+    assert _authority_snapshot() == before and len(reads) == 3 and len(calls) == 2
+
+
+@pytest.mark.parametrize("fault", ["extract_provider", "extract_profile", "translate_profile",
+                                  "source", "receipt", "aggregate", "measurement",
+                                  "mandate", "composition", "compilation", "missing_receipt",
+                                  "destination_overlap"])
+def test_configured_pdf_rejects_inconsistent_subject(configured_recovery_subject, tmp_path, fault):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+    from apps.bootstrap.extraction_config import ExtractionProviderId
+
+    config, source, inputs, artifact, reads, calls, reservations = configured_recovery_subject
+    destination = tmp_path / "translated.pdf"
+    if fault == "extract_provider":
+        config = replace(config, extraction=replace(config.extraction, provider_id=ExtractionProviderId.PYMUPDF))
+    elif fault == "extract_profile":
+        config = replace(config, extraction=replace(config.extraction, profile="unadmitted"))
+    elif fault == "translate_profile":
+        config = replace(config, translation=replace(config.translation, profile="unadmitted"))
+    elif fault == "source":
+        source += b"changed"
+    elif fault in ("receipt", "aggregate", "measurement", "composition", "compilation"):
+        keys = {"receipt": "capture_receipt_pin", "aggregate": "capture_aggregate_pin",
+                "measurement": "measurement_pin", "composition": "composition_pin",
+                "compilation": "compilation_pin"}
+        inputs[keys[fault]] = "0" * 64
+    elif fault == "mandate":
+        mandates = inputs["mandates"]
+        inputs["mandates"] = ((mandates[0][0], "0" * 64), *mandates[1:])
+    elif fault == "missing_receipt":
+        (reservations[-1][0].directory / "receipt.json").unlink()
+    else:
+        destination = artifact.pdf.parent / "unexpected.pdf"
+    before = _authority_snapshot()
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert not destination.exists() and _authority_snapshot() == before
+    assert len(reads) == (1 if fault == "destination_overlap" else 0)
+    assert len(calls) == 2
+
+
+def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, monkeypatch):
+    from apps.bootstrap import document_pipeline as pipeline, provider_factory, translation_factory
+    from infra.adapters import miktex_compiler as compiler
+    from infra.adapters.mineru_execution import MinerUInvocation
+
+    config, source, inputs, artifact, reads, calls, _ = configured_recovery_subject
+    config = replace(config, compiler=tmp_path / "pdflatex.exe")
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab, folder, pin, mandates = (inputs[k] for k in (
+        "vocabulary_json", "measurement_folder", "measurement_pin", "mandates"))
+    measured = translation_factory.supervision.admit_measurement(
+        folder, pin, document, vocab, config.translation.resources)
+    restored = effect.recover_document(document, measured, vocab, mandates)
+    invocation = MinerUInvocation(tmp_path / "fresh-capture", tmp_path / "preflight",
+                                  "c" * 64, True, True, True, True)
+    generation, workspace = tmp_path / "fresh-generation", tmp_path / "fresh-compilation"
+    measure_mandate, measure_pin = b"synthetic measurement mandate", "d" * 64
+    events = []
+
+    def extract(resources, received, data):
+        assert (resources, received, data) == (config.extraction.resources, invocation, source)
+        events.append("extract")
+        return document.evidence
+
+    def measure(doc, vocabulary, resources, received_folder, mandate, mandate_pin):
+        assert (doc, vocabulary, resources, received_folder, mandate, mandate_pin) == (
+            document, vocab, config.translation.resources, folder, measure_mandate, measure_pin)
+        events.append("measure")
+        return measured
+
+    def generate(received_config, doc, vocabulary, received_folder, received_pin,
+                 received_mandates, generation_folder, *, selection):
+        assert (received_config, doc, vocabulary, received_folder, received_pin,
+                received_mandates, generation_folder, selection) == (
+            config.translation, document, vocab, folder, pin, mandates, generation, None)
+        events.append("generate")
+        return restored
+
+    def materialize(confirmed, composition_pin, tex, assets, root, binary):
+        assert (confirmed, composition_pin, tex, assets, root, binary) == (
+            composition.confirmed_input_digest, composition.composition_digest,
+            composition.tex, composition.assets, workspace, config.compiler)
+        events.append("compile")
+        return artifact
+
+    monkeypatch.setattr(provider_factory, "extract_mineru", extract)
+    monkeypatch.setattr(translation_factory.supervision, "measure_supervised", measure)
+    monkeypatch.setattr(translation_factory, "translate_native_document", generate)
+    monkeypatch.setattr(compiler, "materialize", materialize)
+    before = _authority_snapshot()
+    prepared = pipeline.prepare_configured_pdf(
+        config, source, invocation=invocation, scientific_problems=document.scientific_problems)
+    assert prepared == document and events == ["extract"]
+    assert pipeline.measure_configured_pdf(config, prepared, vocab, folder,
+                                           measure_mandate, measure_pin) == measured
+    assert events == ["extract", "measure"]
+    assert pipeline.translate_configured_pdf(config, prepared, vocab, folder, pin,
+                                             mandates, generation) == restored
+    assert events == ["extract", "measure", "generate"]
+    composition = pipeline.compose_configured_pdf(config, prepared, vocab, folder, pin, mandates)
+    assert composition.composition_digest == inputs["composition_pin"]
+    assert events == ["extract", "measure", "generate"]
+    result = pipeline.compile_configured_pdf(config, composition, inputs["composition_pin"],
+                                              workspace, execution_authorized=True)
+    assert result.artifact == artifact and result.scientific_problems == document.scientific_problems
+    assert result.confirmed_input_digest == composition.confirmed_input_digest
+    assert events == ["extract", "measure", "generate", "compile"]
+    assert not reads and len(calls) == 2 and _authority_snapshot() == before
+    assert not any(p.exists() for p in (invocation.output, generation, workspace))
+
+
+@pytest.mark.parametrize("fault", ["prepare_config", "measure_profile", "translate_profile",
+                                  "compose_profile", "compile_config", "compiler_missing",
+                                  "compile_unauthorized", "composition_pin"])
+def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, tmp_path, monkeypatch, fault):
+    from apps.bootstrap import document_pipeline as pipeline, translation_factory
+    from infra.adapters.mineru_execution import MinerUInvocation
+
+    config, source, inputs, _, reads, calls, _ = configured_recovery_subject
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab, folder, pin, mandates = (inputs[k] for k in (
+        "vocabulary_json", "measurement_folder", "measurement_pin", "mandates"))
+    composition = pipeline.compose_configured_pdf(config, document, vocab, folder, pin, mandates)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("incompatible stage entered native generation")
+
+    monkeypatch.setattr(translation_factory, "translate_native_document", forbidden)
+    before = _authority_snapshot()
+    if fault == "prepare_config":
+        bad = replace(config, translation=replace(config.translation, profile="unadmitted"))
+        invocation = MinerUInvocation(tmp_path / "capture-new", tmp_path / "preflight",
+                                      "c" * 64, True, True, True, True)
+        with pytest.raises(ValueError, match="unsupported translation provider/profile"):
+            pipeline.prepare_configured_pdf(bad, source, invocation=invocation)
+    elif fault in ("measure_profile", "translate_profile", "compose_profile"):
+        bad_document = replace(document, evidence=replace(document.evidence, profile="unadmitted"))
+        with pytest.raises(ValueError, match="document extraction profile differs"):
+            if fault == "measure_profile":
+                pipeline.measure_configured_pdf(config, bad_document, vocab, folder, b"", pin)
+            elif fault == "translate_profile":
+                pipeline.translate_configured_pdf(config, bad_document, vocab, folder, pin,
+                                                  mandates, tmp_path / "generation-new")
+            else:
+                pipeline.compose_configured_pdf(config, bad_document, vocab, folder, pin, mandates)
+    else:
+        if fault != "compiler_missing":
+            config = replace(config, compiler=tmp_path / "pdflatex.exe")
+        if fault == "compile_config":
+            config = replace(config, translation=replace(config.translation, profile="unadmitted"))
+        reason = {"compile_config": "unsupported translation provider/profile",
+                  "compiler_missing": "explicit compiler configuration required",
+                  "compile_unauthorized": "compilation authorization required",
+                  "composition_pin": "composition pin differs"}[fault]
+        with pytest.raises(ValueError, match=reason):
+            pipeline.compile_configured_pdf(
+                config, composition,
+                "0" * 64 if fault == "composition_pin" else inputs["composition_pin"],
+                tmp_path / "compilation-new", execution_authorized=fault != "compile_unauthorized")
+    assert not reads and len(calls) == 2 and _authority_snapshot() == before
+    assert not any((tmp_path / name).exists() for name in ("capture-new", "generation-new", "compilation-new"))
+
+
+@pytest.mark.parametrize("subject", ["capture_case", "measurement_folder"])
+def test_configured_pdf_delivery_protects_input_evidence(configured_recovery_subject, subject):
+    from apps.bootstrap.document_pipeline import recover_configured_pdf
+
+    config, source, inputs, _, reads, calls, _ = configured_recovery_subject
+    root = inputs[subject]
+    root.mkdir(exist_ok=True)
+    destination = root / "unexpected.pdf"
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    authority = _authority_snapshot()
+    with pytest.raises(ValueError, match="PDF destination overlaps input evidence"):
+        recover_configured_pdf(config, source, **inputs, destination=destination)
+    assert not destination.exists()
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+    assert not reads and len(calls) == 2 and _authority_snapshot() == authority
+
+
+_UNCERTAINTY_TIME = datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc)
+
+
+def _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    monkeypatch.setattr(factory.supervision, "admit_measurement", lambda *a: measured)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("uncertainty observation entered a native effect")
+
+    monkeypatch.setattr(factory.supervision, "measure_supervised", forbidden)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", forbidden)
+    monkeypatch.setattr(effect, "send_once", forbidden)
+    return config, document, vocab, config.resources.binroot / "measure", "a" * 64, mandates
+
+
+def _record_uncertainties(args, observed_at=_UNCERTAINTY_TIME, threshold=60):
+    from apps.bootstrap import translation_factory as factory
+
+    return factory.record_native_uncertainties(
+        *args, observed_at=observed_at, escalate_after_seconds=threshold)
+
+
+def test_uncertainty_first_detection_reentry_and_threshold(configured_translation, monkeypatch):
+    from apps.bootstrap import translation_factory as factory
+
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    reservation = effect.reserve(requests[0], *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    before = _authority_snapshot()
+    rows = factory.recover_native_document(*args)
+    assert tuple(r.state for r in rows) == ("UNKNOWN", "UNRESERVED", "UNRESERVED")
+    assert _authority_snapshot() == before
+    recorded = _record_uncertainties(args)
+    assert tuple(r.translation for r in recorded) == rows
+    first = recorded[0]
+    assert first.attempt == "initial" and first.mandate_pin == mandates[0][1]
+    assert first.first_detected_at == _UNCERTAINTY_TIME and first.custody_verified is True
+    assert not any(r.escalation_due for r in recorded)
+    assert all(r.first_detected_at is None and r.custody_verified is None for r in recorded[1:])
+    record = reservation.directory / "uncertainty.json"
+    assert record.read_bytes() == effect._json({
+        "contract": "r5.t2.uncertainty.v1", "attempt": "initial",
+        **effect._binding(requests[0], mandates[0][0]),
+        "first_detected_at": _UNCERTAINTY_TIME.isoformat(), "custody_verified": True})
+    after = _authority_snapshot()
+    assert len(after) == len(before) + 1 and all(after[k] == v for k, v in before.items())
+    assert not _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(seconds=59))[0].escalation_due
+    later = _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(seconds=60))[0]
+    assert later == replace(first, escalation_due=True)
+    assert _authority_snapshot() == after
+    with pytest.raises(FileExistsError):
+        effect.reserve(requests[0], *mandates[0])
+
+
+def test_uncertainty_partial_reservation_is_not_verified(configured_translation, monkeypatch):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    folder = effect._location(requests[1])
+    folder.mkdir(parents=True)
+    (folder / "mandate.json").write_bytes(mandates[1][0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    before = _authority_snapshot()
+    rows = _record_uncertainties(args, threshold=0)
+    assert tuple(r.translation.state for r in rows) == ("UNRESERVED", "UNKNOWN", "UNRESERVED")
+    assert rows[1].first_detected_at == _UNCERTAINTY_TIME
+    assert rows[1].custody_verified is False and rows[1].escalation_due
+    assert not rows[0].escalation_due and not rows[2].escalation_due
+    after = _authority_snapshot()
+    assert len(after) == len(before) + 1 and all(after[k] == v for k, v in before.items())
+    assert not effect._location(requests[0]).exists() and not effect._location(requests[2]).exists()
+
+
+def test_uncertainty_preserved_after_confirmed_recovery(reserved_document, tmp_path, monkeypatch):
+    document, _, measured, vocab, reservations, _ = reserved_document
+    observed, calls = _observe_document(reserved_document, monkeypatch)
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    args = _uncertainty_args(document, measured, vocab, mandates, _recovery_config(tmp_path), monkeypatch)
+    first = _record_uncertainties(args, threshold=0)
+    assert all(r.translation.state == "UNKNOWN" and r.escalation_due for r in first)
+    records = tuple((r.directory / "uncertainty.json").read_bytes() for r, _ in reservations)
+    restored = effect.confirm_document(document, measured, vocab, reservations, observed, _synthetic_closure())
+    before = _authority_snapshot()
+    later = _record_uncertainties(args, _UNCERTAINTY_TIME + timedelta(hours=1))
+    assert tuple(r.translation.state for r in later) == ("RECOVERED",) * 3
+    assert tuple(r.translation.restored for r in later) == restored
+    assert all(r.first_detected_at == _UNCERTAINTY_TIME and not r.escalation_due for r in later)
+    assert tuple((r.directory / "uncertainty.json").read_bytes() for r, _ in reservations) == records
+    assert _authority_snapshot() == before and len(calls) == 3
+
+
+def test_uncertainty_separate_retake_and_blocked_selection(configured_translation, monkeypatch):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    request = requests[0]
+    initial = effect.reserve(request, *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    _record_uncertainties(args)
+    original = (initial.directory / "uncertainty.json").read_bytes()
+    proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB", "cause": "RAM guard",
+                          "job_created": False, "worker_launch_attempted": False,
+                          "available_ram": 1, "required_ram": 2,
+                          **effect._binding(request, initial.mandate)})
+    effect.close_not_started(initial, proof, prep.sha(proof))
+    mandate = effect._json(effect.retake_mandate_fields(request, prep.sha(proof)))
+    newer = ((mandate, prep.sha(mandate)), *mandates[1:])
+    selected = (*args[:-1], newer)
+    before = _authority_snapshot()
+    row = _record_uncertainties(selected)[0]
+    assert row.translation.state == "NOT_STARTED" and not row.escalation_due
+    assert row.first_detected_at is None and _authority_snapshot() == before
+    retake = effect.retake(request, mandate, prep.sha(mandate), 2)
+    moment = _UNCERTAINTY_TIME + timedelta(seconds=1)
+    row = _record_uncertainties(selected, moment)[0]
+    assert row.attempt == "retake" and row.mandate_pin == prep.sha(mandate)
+    assert row.first_detected_at == moment and row.custody_verified is True
+    assert (retake.directory / "uncertainty.json").is_file()
+    assert (initial.directory / "uncertainty.json").read_bytes() == original
+    before = _authority_snapshot()
+    blocked = _record_uncertainties(args, moment)[0]
+    assert blocked.translation.state == "BLOCKED" and blocked.escalation_due
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("fault", ["naive", "backwards", "threshold", "corrupt",
+                                  "binding", "mandate", "custody"])
+def test_uncertainty_rejects_invalid_observations(configured_translation, monkeypatch, fault):
+    document, _, measured, vocab, requests, mandates, config = configured_translation
+    reservation = effect.reserve(requests[0], *mandates[0])
+    args = _uncertainty_args(document, measured, vocab, mandates, config, monkeypatch)
+    moment, threshold = _UNCERTAINTY_TIME, 60
+    if fault in ("backwards", "corrupt", "binding"):
+        _record_uncertainties(args)
+        path = reservation.directory / "uncertainty.json"
+        if fault == "backwards":
+            moment -= timedelta(seconds=1)
+        elif fault == "corrupt":
+            path.write_bytes(b"{")
+        else:
+            record = json.loads(path.read_bytes())
+            record["effect"] = "0" * 64
+            path.write_bytes(effect._json(record))
+    elif fault == "naive":
+        moment = moment.replace(tzinfo=None)
+    elif fault == "threshold":
+        threshold = True
+    elif fault == "mandate":
+        args = (*args[:-1], (*mandates[:-1], (mandates[-1][0], "0" * 64)))
+    else:
+        (reservation.directory / "request.json").write_bytes(b"contradiction")
+    before = _authority_snapshot()
+    with pytest.raises(ValueError):
+        _record_uncertainties(args, moment, threshold)
+    assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
+@pytest.mark.parametrize("interrupted", [False, True, "retake"])
+def test_common_operation_start_reentry_and_uncertainty(
+        configured_recovery_subject, tmp_path, monkeypatch, interrupted):
+    from shutil import copytree
+    from apps.bootstrap import document_pipeline as pipeline, provider_factory, translation_factory as factory
+    from infra.adapters import miktex_compiler as compiler
+
+    config, source, inputs, original, _, _, _ = configured_recovery_subject
+    document = prep.prepare_capture_document(
+        inputs["capture_case"], source, inputs["capture_aggregate"],
+        expected_receipt_sha256=inputs["capture_receipt_pin"],
+        expected_aggregate_sha256=inputs["capture_aggregate_pin"],
+        scientific_problems=inputs["scientific_problems"])
+    vocab = inputs["vocabulary_json"]
+    measured = factory.supervision.admit_measurement(
+        inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
+    # Keep the original confirmed fixture separate from this fresh operation.
+    home = tmp_path / "operation-home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    resources = tmp_path / "resources"
+    config = replace(config, compiler=resources / "pdflatex.exe",
+        extraction=replace(config.extraction, resources=replace(
+            config.extraction.resources, venv=resources / "venv", model_root=resources / "mineru")),
+        translation=replace(config.translation, resources=replace(
+            config.translation.resources, binroot=resources / "bin",
+            model=Path(effect._model()), runtime_manifest=resources / "manifest.json")))
+    work, destination = tmp_path / "operation", tmp_path / "ordinary.pdf"
+    events = []
+    objectives = prep.prepare_document_objectives(document)
+    closure = _synthetic_closure()
+    generation_report = b'{"synthetic":"normal closed generation"}'
+    measurement_report = b'{"synthetic":"normal closed measurement"}'
+    compilation_report = b'{"synthetic":"normal closed compilation"}'
+    raw_pdf = original.pdf.read_bytes()
+    observed = []
+    reserved = []
+    compiled = []
+    real_confirm = effect.confirm_document
+    ram = [factory.host.GIB if interrupted == "retake" else 32 * factory.host.GIB]
+    monkeypatch.setattr(factory.host, "require_host", lambda: None)
+    monkeypatch.setattr(factory.host, "memory", lambda: (ram[0], 16 * factory.host.GIB))
+
+    def probe(resources_arg, data, folder, **declarations):
+        assert resources_arg == config.extraction.resources and data == source
+        assert folder == work / "preflight" and all(declarations.values())
+        events.append("preflight")
+        folder.mkdir()
+        report = folder / "r5_native_summary.json"
+        report.write_bytes(b"synthetic preflight")
+        return prep.sha(report.read_bytes())
+
+    def extract(resources_arg, invocation, data):
+        assert resources_arg == config.extraction.resources and data == source
+        assert invocation.output == work / "capture" and invocation.preflight == work / "preflight"
+        assert invocation.expected_preflight_sha256 == prep.sha(b"synthetic preflight")
+        events.append("capture")
+        invocation.output.mkdir()
+        copytree(inputs["capture_case"], invocation.output / "document")
+        (invocation.output / "r5_native_summary.json").write_bytes(inputs["capture_aggregate"].read_bytes())
+        return document.evidence
+
+    def measure(doc, vocabulary, resources_arg, folder, mandate, pin):
+        assert (doc, vocabulary, resources_arg, folder) == (
+            document, vocab, config.translation.resources, work / "measurement")
+        factory.supervision._admit_mandate(
+            factory.supervision.measurement_request(doc, vocabulary, resources_arg), mandate, pin)
+        events.append("measurement")
+        folder.mkdir()
+        (folder / "supervision.json").write_bytes(measurement_report)
+        return measured
+
+    def admit(folder, pin, doc, vocabulary, resources_arg):
+        assert (folder, pin, doc, vocabulary, resources_arg) == (
+            work / "measurement", prep.sha(measurement_report), document, vocab, config.translation.resources)
+        assert (folder / "supervision.json").read_bytes() == measurement_report
+        return measured
+
+    def validate(folder, measurement, resources_arg, candidates):
+        assert folder == work / "generation" and measurement == work / "measurement"
+        assert resources_arg == config.translation.resources and len(candidates) == len(objectives)
+        assert not folder.exists()
+
+    def supervise(resources_arg, doc, measurements, vocabulary, reservations,
+                  measurement, measurement_pin, folder, *, selection):
+        assert (resources_arg, doc, measurements, vocabulary, measurement, measurement_pin, folder, selection) == (
+            config.translation.resources, document, measured, vocab, work / "measurement",
+            prep.sha(measurement_report), work / "generation", None)
+        events.append("generation")
+        assert all((r.directory.name == "retake") == (interrupted == "retake")
+                   for r, _ in reservations)
+        folder.mkdir()
+        streams = tuple(effect_fixture.stream(
+            (r.request, r.mandate, pin, prompt, objective), text)
+            for (r, pin), (prompt, _, _), objective, text in zip(
+                reservations, measured, objectives, ("Dados {v0} y {v1}, siga.", "Leyenda"), strict=True))
+        transports, calls = _observe_document(
+            (doc, objectives, measurements, vocabulary, reservations, streams), monkeypatch)
+        assert len(calls) == len(objectives)
+        observed.extend(transports)
+        reserved.extend(reservations)
+        (folder / "supervision.json").write_bytes(generation_report)
+        return (), transports, closure
+
+    def confirm(*args, **kwargs):
+        assert (work / "generation.confirmed.json").is_file()
+        if interrupted is True and not kwargs.get("allow_existing", False):
+            raise OSError("synthetic interruption before receipt confirmation")
+        return real_confirm(*args, **kwargs)
+
+    def reconcile(translation, doc, vocabulary, measurement, pin, mandates, folder, generation_pin, *, selection):
+        assert (translation, doc, vocabulary, measurement, pin, folder, generation_pin, selection) == (
+            config.translation, document, vocab, work / "measurement", prep.sha(measurement_report),
+            work / "generation", prep.sha(generation_report), None)
+        assert mandates == tuple((r.mandate, p) for r, p in reserved)
+        events.append("reconciliation")
+        return real_confirm(doc, measured, vocabulary, tuple(reserved), tuple(observed), closure,
+                            allow_existing=True)
+
+    def materialize(confirmed, composition, tex, assets, root, binary):
+        assert root == work / "compilation" and binary == config.compiler
+        events.append("compilation")
+        root.mkdir()
+        target = root / "document.pdf"
+        target.write_bytes(raw_pdf)
+        (root / "supervision.json").write_bytes(compilation_report)
+        artifact = replace(original, pdf=target)
+        compiled.append((confirmed, composition, tex, assets, artifact))
+        return artifact
+
+    def readmit(confirmed, composition, tex, assets, root, pin):
+        assert root == work / "compilation" and pin == prep.sha(compilation_report)
+        assert (confirmed, composition, tex, assets) == compiled[0][:4]
+        return compiled[0][4]
+
+    monkeypatch.setattr(pipeline, "preflight_mineru", probe)
+    monkeypatch.setattr(provider_factory, "extract_mineru", extract)
+    monkeypatch.setattr(factory.supervision, "measure_supervised", measure)
+    monkeypatch.setattr(factory.supervision, "admit_measurement", admit)
+    monkeypatch.setattr(factory.supervision, "validate_generation_folder", validate)
+    monkeypatch.setattr(factory.supervision, "supervise_generation", supervise)
+    monkeypatch.setattr(factory.session, "verify_observations", lambda *a, **kw: None)
+    monkeypatch.setattr(effect, "confirm_document", confirm)
+    monkeypatch.setattr(factory, "reconcile_native_document", reconcile)
+    monkeypatch.setattr(compiler, "materialize", materialize)
+    monkeypatch.setattr(compiler, "readmit", readmit)
+    kwargs = dict(digital_layer_declared_reliable=True, offline_confirmed=True,
+                  personal_use_license_confirmed=True, scientific_problems=document.scientific_problems,
+                  observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
+
+    def run(mode, authorized=False):
+        return pipeline.run_configured_pdf(
+            config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+
+    with pytest.raises(ValueError, match="authorization"):
+        run("start")
+    assert not work.exists() and not events
+    if interrupted is False:
+        with pytest.raises(ValueError, match="unsupported font size"):
+            pipeline.run_configured_pdf(
+                replace(config, font_size=9), source, vocab, work, destination,
+                mode="start", execution_authorized=True, **kwargs)
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+            stat = Path.stat
+
+            def other_volume(path, *args, **kw):
+                info = stat(path, *args, **kw)
+                if path == home and not args and not kw:
+                    return SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+                return info
+
+            patch.setattr(Path, "stat", other_volume)
+            with pytest.raises(RuntimeError, match="generation volume differs"):
+                run("start", True)
+        assert not work.exists() and not (home / effect.ROOT_NAME).exists() and not events
+    first = run("start", True)
+    expected = ["preflight", "capture", "measurement", "generation"]
+    if interrupted == "retake":
+        assert first.state == "NOT_STARTED" and not destination.exists(), first
+        assert events == expected[:-1] and not (work / "generation").exists()
+        assert (work / "generation.not-started.json").is_file()
+        initial = _authority_snapshot()
+        assert all(u.translation.state == "NOT_STARTED" for u in first.uncertainties)
+        assert run("status").state == "NOT_STARTED"
+        assert run("resume", True).state == "NOT_STARTED"
+        assert _authority_snapshot() == initial and events == expected[:-1]
+        ram[0] = 32 * factory.host.GIB
+        first = run("resume", True)
+        assert all(_authority_snapshot()[k] == v for k, v in initial.items())
+    if interrupted is True:
+        assert first.state == "BLOCKED" and not destination.exists(), first
+        assert events == expected
+        status = run("status")
+        assert status.state == "UNKNOWN", status
+        assert all(u.first_detected_at == _UNCERTAINTY_TIME and u.escalation_due
+                   for u in status.uncertainties)
+        assert events == expected
+        first = run("resume", True)
+        expected.append("reconciliation")
+    expected.append("compilation")
+    assert first.state == "DELIVERED" and first.compiled.artifact.pdf == destination, first
+    assert first.compiled.scientific_problems == document.scientific_problems
+    assert events == expected and destination.read_bytes() == raw_pdf
+    before = _authority_snapshot()
+    stamp = destination.stat().st_mtime_ns
+    assert run("resume", True) == first
+    assert run("status") == first
+    assert events == expected and destination.stat().st_mtime_ns == stamp
+    assert _authority_snapshot() == before
+    with pytest.raises(ValueError, match="subject differs"):
+        pipeline.run_configured_pdf(config, source + b"changed", vocab, work, destination,
+                                    mode="resume", execution_authorized=True, **kwargs)
+    # Removing only a synthetic marker is not permission to mint a new pin.
+    (work / "measurement.confirmed.json").unlink()
+    blocked = run("resume", True)
+    assert blocked.state == "BLOCKED" and "retained confirmation pin" in blocked.reason
+    assert events == expected and destination.read_bytes() == raw_pdf
+    assert _authority_snapshot() == before

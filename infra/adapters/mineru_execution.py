@@ -283,13 +283,7 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
                     "helper_sha256": report["helper_sha256"], "mode": mode}
             host.dump(folder / "job_gate.tmp", gate)
             (folder / "job_gate.tmp").rename(folder / "job_assigned.json")
-            last = time.monotonic()
-            while proc.poll() is None:
-                check_case()
-                if time.monotonic() - last >= 15:
-                    host.offline(record["guard"])
-                    last = time.monotonic()
-                time.sleep(.5)
+            host.wait_worker(proc, check_case, record["guard"])
             record["returncode"] = proc.returncode
             record["active_processes_at_return"] = job.active()
             host.require(record["active_processes_at_return"] == 0, "worker left active descendants")

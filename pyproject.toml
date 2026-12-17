@@ -49,9 +49,6 @@ dev = [
     "hypothesis>=6.100",
 ]
 
-[project.scripts]
-translator-pdf = "apps.cli.main:main"
-
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["apps*", "core*", "infra*", "runtime*"]
@@ -115,14 +112,6 @@ name = "Domain must not import from Infrastructure"
 type = "forbidden"
 source_modules = ["core"]
 forbidden_modules = ["infra", "apps"]
-ignore_imports = [
-    # DEUDA TÉCNICA PRE-EXISTENTE: core.execution.handlers importa de infra.db
-    # (deuda de Fase 17, no relacionada con DF-06 que fue sobre core/benchmark/runners)
-    "core.execution.handlers -> infra.db.fsm_repository",
-    "core.compiler.service -> apps.compiler.tex_builder",
-    "core.execution.handlers -> infra.db.fsm_repository",
-    "core.pipeline.state_store -> infra.db.fsm_repository",
-]
 
 # Activo desde Wave 1.1: frontera Infrastructure → Application
 [[tool.importlinter.contracts]]

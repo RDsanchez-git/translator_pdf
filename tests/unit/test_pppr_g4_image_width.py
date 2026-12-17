@@ -1,31 +1,25 @@
 """Gate 4 Wave 4.2: image width uncertainty at real G5 boundaries.
 
-Exercises the physical adapter, mapper, render factory, TexBuilder and
-CompilationService. No Tectonic or scientific quality is claimed.
+Exercises the physical adapter, mapper, render factory and TexBuilder. No Tectonic or scientific quality is claimed.
 """
 from hashlib import sha256
 from math import inf, nan
 
 import pytest
 
-from apps.compiler.__main__ import RenderAssetAdapter, RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderAssetAdapter, RenderGeometryAdapter
 from apps.compiler.tex_builder import TexBuilder
 from core.ast.enums import ContentNodeType, TranslationStrategy
 from core.ast.models import (
-    ASTNode, ImagePayload, NodeMetadata, ParagraphPayload, PhysicalRegion,
+    ASTNode, ImagePayload, NodeMetadata, PhysicalRegion,
 )
-from core.compiler.assembler import DocumentAssembler
-from core.compiler.assembly_context import AssemblyExecutionContext
-from core.compiler.exceptions import ASTConsistencyError
 from core.compiler.rendering.context import RenderContextFactory
 from core.compiler.rendering.mapper import DefaultRenderUnitMapper
 from core.compiler.rendering.models import AssetReference, RenderGeometry, RenderUnit
-from core.compiler.service import CompilationService
 from core.document_profile.models import (
     InferredDocumentProfile, PageLayout, ProfileDiagnostics, SamplingCoverage,
 )
 from core.domain.document import BoundingBox
-from core.execution.ports import ProjectionRecord
 
 
 _DIGEST = sha256(b"fixture").hexdigest()
@@ -73,6 +67,7 @@ def test_attested_narrow_and_wide_image(
 ) -> None:
     unit = _mapper().map_to_unit([_image((_region(page_width),))], "")
     assert unit.geometry is not None
+    assert unit.asset == AssetReference(path=_ASSET)
     tex = TexBuilder(RenderContextFactory.create(_profile())).build([unit])
     assert environment in tex
     assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" not in tex
@@ -84,6 +79,7 @@ def test_attested_narrow_and_wide_image(
     (),
     (_region(None),),
     (_region(200), _region(200)),
+    (_region(50),),  # bbox outside the accredited page
 ])
 def test_absent_or_ambiguous_physical_image_width_is_not_verified_narrow(
     regions: tuple[PhysicalRegion, ...],
@@ -135,55 +131,6 @@ def test_invalid_width_emits_attributable_safe_tex_comment(
     assert tex.splitlines().count(r"\end{document}") == 1
 
 
-class _NoFallback:
-    def get_verified_payload(
-        self, job_id: str, chunk_id: str, expected_sha256: str,
-    ) -> str:
-        pytest.fail("CURRENT projections must not fall back to original source")
-
-
-class _Profiles:
-    def __init__(self, profile: InferredDocumentProfile):
-        self._profile = profile
-
-    def get(self, document_id: str) -> InferredDocumentProfile:
-        assert document_id == "synthetic-doc"
-        return self._profile
-
-
-def _service(profile: InferredDocumentProfile | None = None) -> CompilationService:
-    repo = _NoFallback()
-    return CompilationService(
-        DocumentAssembler(repo), repo, _Profiles(profile or _profile()), _mapper(),
-    )
-
-
-def _image_context(regions: tuple[PhysicalRegion, ...]) -> AssemblyExecutionContext:
-    image = _image(regions)
-    return AssemblyExecutionContext(
-        document_id="synthetic-doc", ast_hash="generation",
-        ast_nodes=(image,),
-        projections=(ProjectionRecord(image.node_id, _ASSET, 1),),
-        projection_version=1,
-    )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("page_width", "environment"),
-    [(200.0, r"\begin{figure}"), (80.0, r"\begin{figure*}")],
-)
-def test_compilation_service_accepts_attested_image_width(
-    page_width: float, environment: str,
-) -> None:
-    tex, assets = _service().compile_document_with_assets(
-        _image_context((_region(page_width),))
-    )
-    assert environment in tex
-    assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" not in tex
-    assert assets == (AssetReference(path=_ASSET),)
-
-
 @pytest.mark.unit
 def test_single_column_does_not_require_an_image_span_decision() -> None:
     profile = InferredDocumentProfile(
@@ -193,60 +140,10 @@ def test_single_column_does_not_require_an_image_span_decision() -> None:
             sampling_coverage=SamplingCoverage.STRICT_SCOPE,
         ),
     )
-    tex, assets = _service(profile).compile_document_with_assets(_image_context(()))
+    unit = _mapper().map_to_unit([_image(())], "")
+    assert unit.asset == AssetReference(path=_ASSET)
+    tex = TexBuilder(RenderContextFactory.create(profile)).build([unit])
     assert r"\begin{figure}" in tex
     assert r"\begin{figure*}" not in tex
     assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" not in tex
-    assert assets == (AssetReference(path=_ASSET),)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("regions", [
-    (),
-    (_region(None),),
-    (_region(200), _region(200)),
-    (_region(50),),  # bbox outside its accredited page
-])
-def test_unverified_two_column_image_blocks_conforming_compilation(
-    regions: tuple[PhysicalRegion, ...], caplog,
-) -> None:
-    image = _image(regions)
-    paragraph = ASTNode(
-        node_id="paragraph-2", sequence_id=2,
-        node_type=ContentNodeType.PARAGRAPH,
-        payload=ParagraphPayload(content="Original"),
-        metadata=NodeMetadata(physical_regions=(_region(None),)),
-    )
-    context = AssemblyExecutionContext(
-        document_id="synthetic-doc", ast_hash="generation",
-        ast_nodes=(image, paragraph),
-        projections=(
-            ProjectionRecord("figure-1", _ASSET, 1),
-            ProjectionRecord("paragraph-2", "Texto independiente", 1),
-        ),
-        projection_version=1,
-    )
-    with pytest.raises(ASTConsistencyError, match="PPPR_G4_IMAGE_WIDTH_UNVERIFIED.*figure-1"):
-        _service().compile_document_with_assets(context)
-    assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" in caplog.text
-    assert "figure-1" in caplog.text
-
-
-@pytest.mark.unit
-def test_independent_paragraph_survives_unknown_physical_geometry() -> None:
-    paragraph = ASTNode(
-        node_id="paragraph-1", sequence_id=1,
-        node_type=ContentNodeType.PARAGRAPH,
-        payload=ParagraphPayload(content="Original"),
-        metadata=NodeMetadata(physical_regions=(_region(None),)),
-    )
-    context = AssemblyExecutionContext(
-        document_id="synthetic-doc", ast_hash="generation",
-        ast_nodes=(paragraph,),
-        projections=(ProjectionRecord("paragraph-1", "Texto traducido", 1),),
-        projection_version=1,
-    )
-    tex, assets = _service().compile_document_with_assets(context)
-    assert "Texto traducido" in tex
-    assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" not in tex
-    assert assets == ()
+    assert "assets/" + _DIGEST + ".png" in tex

@@ -351,3 +351,242 @@ def test_complete_preflight_queries_each_resource_once(tmp_path, monkeypatch, mi
     (root / "preflight.json").write_bytes(c._json(data))
     with pytest.raises(RuntimeError, match="overlapping font evidence"):
         c._verify_resources(root)
+
+
+def closed_dossier(staged, monkeypatch, producer="current"):
+    root, request = staged
+    code = c._code() if producer == "current" else dict(c._PR118_CODE)
+    if producer == "unknown":
+        code["miktex_compiler.py"] = "0" * 64
+    request.update(contract="r5.miktex.development.v1", code=code,
+                   python=str(root.parent / "python.exe"),
+                   python_pin=c._pin(b"synthetic interpreter"))
+    raw = c._json(request)
+    pin = c._sha(raw)
+    c._write(root / "request.json", raw)
+    gate = {"job_name": "Local\\R5-extraction-" + "a" * 32, "launcher_pid": 123,
+            "helper_sha256": code["miktex_compiler.py"], "mode": "capture"}
+    c._write(root / "job_assigned.json", c._json(gate))
+    c._write(root / "job_membership.json", c._json(dict(
+        gate, worker_pid=123, parent_pid=456, exact_job_member=True)))
+    c._write(root / "worker.log", b"synthetic worker")
+    c._write(root / "preflight.json", b"synthetic preflight, host mocked")
+    calls = synthetic_run(root, request, monkeypatch, (True, False))
+    result = c._passes(root, request, gate["job_name"])
+    c._write(root / "worker_result.json", c._json({"request": pin, **result}))
+    names = ("request.json", "job_assigned.json", "job_membership.json",
+             "worker.log", "preflight.json", "worker_result.json",
+             "pass_1/confirmed.json", "pass_2/confirmed.json")
+    report = {"status": "COMPILED_PENDING_REVIEW", "errors": [], "request": pin,
+              "worker_returncode": 0, "active_processes_at_return": 0,
+              "active_processes_before_close": 0, "job_closed": True,
+              "evidence": {name: c._record(root / name) for name in names}}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("closed compilation must not launch or observe live resources")
+
+    monkeypatch.setattr(c, "_verify_resources", forbidden)
+    monkeypatch.setattr(c, "_fls_inventory", forbidden)
+    monkeypatch.setattr(c, "_binaries", forbidden)
+    monkeypatch.setattr(c.subprocess, "run", forbidden)
+    monkeypatch.setattr(c.subprocess, "Popen", forbidden)
+    assert len(calls) == 2
+    return root, report
+
+
+def seal_report(root, report):
+    raw = c._json(report)
+    (root / "supervision.json").write_bytes(raw)
+    return c._sha(raw)
+
+
+def dossier_snapshot(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes()
+            for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("producer", ["current", "historical"])
+def test_readmit_closed_compilation(staged, monkeypatch, producer):
+    root, report = closed_dossier(staged, monkeypatch, producer)
+    pin = seal_report(root, report)
+    before = dossier_snapshot(root)
+    artifact = c.readmit(*subject(), root, pin)
+    assert artifact.passes == 2 and artifact.pages_reported == 1
+    assert artifact.sha256 == c._sha(artifact.pdf.read_bytes())
+    assert artifact == c.readmit(*subject(), root, pin)
+    assert dossier_snapshot(root) == before
+
+
+@pytest.mark.parametrize("fault", ["pin", "composition", "stopped", "boolean", "inventory",
+                                  "proof", "pdf", "unknown", "request", "receipt"])
+def test_readmit_rejects_invalid_closure(staged, monkeypatch, fault):
+    root, report = closed_dossier(staged, monkeypatch,
+                                  "unknown" if fault == "unknown" else "current")
+    args = subject()
+    if fault == "composition":
+        confirmed, _, tex, assets = args
+        tex += b" changed"
+        composition = identity({"contract": "r5.recovered-composition.v1",
+                                "confirmed_input": confirmed, "tex": c._sha(tex),
+                                "assets": [(name, c._sha(blob)) for name, blob in assets]})
+        args = confirmed, composition, tex, assets
+    elif fault == "stopped":
+        report["status"] = "STOPPED"
+    elif fault == "boolean":
+        report["worker_returncode"] = False
+    elif fault == "inventory":
+        del report["evidence"]["preflight.json"]
+    elif fault == "proof":
+        path = root / "job_membership.json"
+        proof = c._load(path)
+        proof["worker_pid"] = 999
+        path.write_bytes(c._json(proof))
+        report["evidence"]["job_membership.json"] = c._record(path)
+    elif fault == "pdf":
+        (root / "work/document.pdf").write_bytes(b"changed")
+    elif fault == "request":
+        report["request"] = "0" * 64
+    elif fault == "receipt":
+        (root / "pass_2/confirmed.json").unlink()
+    pin = seal_report(root, report)
+    before = dossier_snapshot(root)
+    with pytest.raises((RuntimeError, ValueError, OSError)):
+        c.readmit(*args, root, "0" * 64 if fault == "pin" else pin)
+    assert dossier_snapshot(root) == before
+
+
+@pytest.mark.parametrize("fault", [None, "conflict", "link", "inside", "changed"])
+def test_publish_readmitted_bytes(staged, monkeypatch, fault):
+    root, report = closed_dossier(staged, monkeypatch)
+    artifact = c.readmit(*subject(), root, seal_report(root, report))
+    destination = root.parent / "translated.pdf"
+    if fault == "conflict":
+        destination.write_bytes(b"existing PDF")
+    elif fault == "link":
+        def fail_link(*args, **kwargs):
+            raise OSError("unsupported filesystem")
+        monkeypatch.setattr(c.os, "link", fail_link)
+    elif fault == "inside":
+        destination = root / "translated.pdf"
+    elif fault == "changed":
+        artifact.pdf.write_bytes(b"changed after readmission")
+    before = dossier_snapshot(root)
+    if fault is None:
+        delivered = c.publish_artifact(artifact, root, destination)
+        assert delivered.pdf == destination and destination.read_bytes() == artifact.pdf.read_bytes()
+        monkeypatch.setattr(c.tempfile, "NamedTemporaryFile",
+                            lambda *a, **k: pytest.fail("identical output must not be rewritten"))
+        assert c.publish_artifact(artifact, root, destination) == delivered
+    else:
+        with pytest.raises((RuntimeError, OSError)):
+            c.publish_artifact(artifact, root, destination)
+        if fault == "conflict":
+            assert destination.read_bytes() == b"existing PDF"
+        else:
+            assert not destination.exists()
+    assert dossier_snapshot(root) == before
+    assert not tuple(root.parent.glob(".r5-pdf-*.tmp"))
+
+
+def _forbid_closed_effects(patch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("closed PDF delivery must not compile or observe live resources")
+
+    for name in ("materialize", "_worker", "_passes", "_preflight",
+                 "_verify_resources", "_fls_inventory", "_binaries"):
+        patch.setattr(c, name, forbidden)
+    patch.setattr(c.subprocess, "run", forbidden)
+    patch.setattr(c.subprocess, "Popen", forbidden)
+
+
+def _publication_child(root, pin, phase):
+    import os
+
+    root = Path(root)
+    destination = root.parent / "translated.pdf"
+    link = os.link
+    with pytest.MonkeyPatch.context() as patch:
+        _forbid_closed_effects(patch)
+        artifact = c.readmit(*subject(), root, pin)
+        raw = artifact.pdf.read_bytes()
+
+        def interrupt(source, target):
+            assert target == destination and source.read_bytes() == raw
+            assert not target.exists()
+            if phase == "after":
+                link(source, target)
+                assert target.read_bytes() == raw
+            else:
+                assert phase == "before"
+            os._exit(73)
+
+        patch.setattr(os, "link", interrupt)
+        c.publish_artifact(artifact, root, destination)
+    raise AssertionError("publication returned instead of terminating")
+
+
+def _file_identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@pytest.mark.parametrize("phase", ["before", "after"])
+def test_abrupt_pdf_publication_recovers_closed_bytes(staged, monkeypatch, phase):
+    import sys
+
+    # Restore the fixture's subprocess seams before launching the single
+    # authorized Python witness; no native tool is launched in either process.
+    with pytest.MonkeyPatch.context() as seal:
+        root, report = closed_dossier(staged, seal)
+        pin = seal_report(root, report)
+    before = dossier_snapshot(root)
+    raw = before["work/document.pdf"]
+    destination = root.parent / "translated.pdf"
+    assert not destination.exists()
+    assert not tuple(root.parent.glob(".r5-pdf-*.tmp"))
+    child = subprocess.run(
+        [sys.executable, "-c",
+         "import runpy,sys; runpy.run_path(sys.argv[1])['_publication_child'](*sys.argv[2:])",
+         str(Path(__file__).resolve()), str(root), pin, phase],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30, check=False,
+    )
+    assert child.returncode == 73, (child.stdout, child.stderr)
+    assert dossier_snapshot(root) == before
+    abandoned, = root.parent.glob(".r5-pdf-*.tmp")
+    assert abandoned.read_bytes() == raw
+    abandoned_identity = _file_identity(abandoned)
+
+    _forbid_closed_effects(monkeypatch)
+    artifact = c.readmit(*subject(), root, pin)
+    assert artifact.sha256 == c._sha(raw) and artifact.size == len(raw)
+
+    def forbidden_write(*args, **kwargs):
+        pytest.fail("already published bytes must not be written again")
+
+    if phase == "before":
+        assert not destination.exists()
+        delivered = c.publish_artifact(artifact, root, destination)
+    else:
+        assert destination.read_bytes() == raw
+        original_identity = _file_identity(destination)
+        monkeypatch.setattr(c.tempfile, "NamedTemporaryFile", forbidden_write)
+        monkeypatch.setattr(c.os, "link", forbidden_write)
+        delivered = c.publish_artifact(artifact, root, destination)
+        assert _file_identity(destination) == original_identity
+    assert delivered.pdf == destination and destination.read_bytes() == raw
+    assert delivered.sha256 == artifact.sha256 and delivered.size == artifact.size
+    delivered_identity = _file_identity(destination)
+    monkeypatch.setattr(c.tempfile, "NamedTemporaryFile", forbidden_write)
+    monkeypatch.setattr(c.os, "link", forbidden_write)
+    assert c.publish_artifact(c.readmit(*subject(), root, pin), root, destination) == delivered
+    assert _file_identity(destination) == delivered_identity
+    conflict = root.parent / "conflict.pdf"
+    conflict.write_bytes(b"different existing bytes")
+    conflict_identity = _file_identity(conflict)
+    with pytest.raises(RuntimeError, match="different bytes"):
+        c.publish_artifact(artifact, root, conflict)
+    assert conflict.read_bytes() == b"different existing bytes"
+    assert _file_identity(conflict) == conflict_identity
+    assert tuple(root.parent.glob(".r5-pdf-*.tmp")) == (abandoned,)
+    assert abandoned.read_bytes() == raw and _file_identity(abandoned) == abandoned_identity
+    assert dossier_snapshot(root) == before

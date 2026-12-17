@@ -18,7 +18,7 @@ from core.prompting.inference_result import InferenceResult
 from apps.llm_workers.prompt_builder import PromptBuilder, PromptEnvelope
 from apps.llm_workers.rate_limiter import RateLimitedProvider, QuotaManager
 from apps.llm_workers.cache_provider import CachedLLMProvider
-from apps.llm_workers.dispatcher import AsyncDispatcher, NullEventPlane
+from apps.llm_workers.dispatcher import AsyncDispatcher
 from core.validation.pipeline import ValidationPipeline
 from core.healing.pipeline import HealingPipeline
 
@@ -88,7 +88,6 @@ class TestLegacyDispatcherCache(unittest.IsolatedAsyncioTestCase):
             provider_stack=self.cache_provider,
             validation_pipeline=validation_pipeline,
             healing_pipeline=healing_pipeline,
-            event_plane=NullEventPlane(),
         )
 
     def _bridge_ast_to_units(self, ast_nodes: list[dict[str, Any]]) -> list[TranslationUnit]:

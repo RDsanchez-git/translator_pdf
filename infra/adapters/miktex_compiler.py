@@ -1,4 +1,4 @@
-"""Private MiKTeX development materialization; no product publication or retry.
+"""Private MiKTeX development materialization and closed-result recovery/transfer.
 
 One temporary worker in the existing Windows Job. A trusted application caller
 has independently admitted the composition and authorized this invocation.
@@ -6,7 +6,7 @@ has independently admitted the composition and authorized this invocation.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -401,7 +402,8 @@ def _worker(root: Path, name: str, pin: str) -> None:
     _write(root / "worker_result.json", _json({"request": pin, **result}))
 
 
-def _result(root: Path, request: dict[str, Any], request_pin: str) -> CompiledArtifact:
+def _result(root: Path, request: dict[str, Any], request_pin: str, *,
+            closed: bool = False) -> CompiledArtifact:
     work = root / "work"
     _verify_inputs(work, request)
     result = _load(root / "worker_result.json")
@@ -432,11 +434,15 @@ def _result(root: Path, request: dict[str, Any], request_pin: str) -> CompiledAr
     rerun = _rerun(_read(work / "document.log"))
     host.require(receipt == _pdf_record(final)
                  and all(_record(work / name) == _record(final / name) for name in OUTPUTS)
-                 and _fls_inventory(work, work, request["files"]) == _load(final / "fls_inventory.json")
+                 and (closed or _fls_inventory(work, work, request["files"]) ==
+                      _load(final / "fls_inventory.json"))
                  and result == {"request": request_pin, **receipt, "passes": passes,
                                 "rerun_requested_after_final": rerun}
                  and (passes == 2 or not rerun), "final compiler artifact differs")
-    _verify_resources(root)
+    # A separately admitted closed report binds the original preflight and
+    # pass inventories; do not re-observe external TeX resources after closure.
+    if not closed:
+        _verify_resources(root)
     return CompiledArtifact(work / "document.pdf", receipt["sha256"], receipt["bytes"],
                             receipt["pages_reported"], passes, rerun)
 
@@ -489,13 +495,8 @@ def materialize(confirmed: str, composition: str, tex: bytes,
                     "helper_sha256": request["code"]["miktex_compiler.py"], "mode": "capture"}
             _write(root / "gate.tmp", _json(gate))
             (root / "gate.tmp").rename(root / "job_assigned.json")
-            last_net = time.monotonic()
-            while proc.poll() is None:
-                _guard(root, start, report["guard"], active=True)
-                if time.monotonic() - last_net >= 15:
-                    host.offline(report["guard"])
-                    last_net = time.monotonic()
-                time.sleep(.5)
+            host.wait_worker(proc, lambda: _guard(root, start, report["guard"], active=True),
+                             report["guard"])
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
@@ -518,24 +519,7 @@ def materialize(confirmed: str, composition: str, tex: bytes,
     except BaseException as exc:
         error = exc
     finally:
-        if job is not None:
-            try:
-                report["active_processes_before_close"] = job.active()
-                report["peak_job_commit_bytes"] = job.peak()
-            except Exception as exc:
-                report["errors"].append(str(exc))
-            try:
-                job.close()
-                report["job_closed"] = True
-            except Exception as exc:
-                report["errors"].append(str(exc))
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=10)
-            except Exception as exc:
-                report["errors"].append(str(exc))
+        host.close_worker(job, proc, report)
         if error is not None:
             report["errors"].append(str(error))
         if (artifact is not None and error is None and not report["errors"]
@@ -558,6 +542,90 @@ def materialize(confirmed: str, composition: str, tex: bytes,
     if artifact is None or report["status"] != "COMPILED_PENDING_REVIEW":
         raise RuntimeError("compiler closure not verified")
     return artifact
+
+
+# Exact physical producer of PR118 V2, not an open version compatibility rule.
+_PR118_CODE = {
+    "miktex_compiler.py": "a0b46b3be2324a09ab127a82bc40ab283cd1a0771182655ccd55c01a57b98fa8",
+    "mineru_host.py": "5e77e3e4bdcc6636246fbcb3c6b04933e0ac5304f0f414df9525dbbbb3c2de83",
+}
+
+
+def readmit(confirmed: str, composition: str, tex: bytes,
+            assets: tuple[tuple[str, bytes], ...], root: Path,
+            report_pin: str) -> CompiledArtifact:
+    """Read-only admission of a pinned normal closure at its original workspace."""
+    files = _input_files(confirmed, composition, tex, assets)
+    host.plain(root)
+    raw_report = _read(root / "supervision.json")
+    host.require(_sha(raw_report) == report_pin, "compilation report pin differs")
+    report = json.loads(raw_report)
+    normal = {"status": "COMPILED_PENDING_REVIEW", "errors": [],
+              "worker_returncode": 0, "active_processes_at_return": 0,
+              "active_processes_before_close": 0, "job_closed": True}
+    host.require(isinstance(report, dict) and all(
+        type(report.get(k)) is type(v) and report.get(k) == v for k, v in normal.items()),
+        "compilation closure differs")
+    raw = _read(root / "request.json")
+    pin = _sha(raw)
+    request = json.loads(raw)
+    host.require(isinstance(request, dict)
+                 and set(request) == {"contract", "confirmed", "composition", "files",
+                                      "compiler", "python", "python_pin", "code"}
+                 and raw == _json(request) and report["request"] == pin
+                 and request["contract"] == "r5.miktex.development.v1"
+                 and request["confirmed"] == confirmed and request["composition"] == composition
+                 and request["files"] == {name: _pin(data) for name, data in files},
+                 "closed compilation request differs")
+    host.require(request["code"] == _PR118_CODE or request["code"] == _code(),
+                 "closed compiler producer differs")
+    evidence = report["evidence"]
+    result = _load(root / "worker_result.json")
+    passes = result["passes"]
+    host.require(type(passes) is int and passes in (1, 2), "closed pass count differs")
+    names = ("request.json", "job_assigned.json", "job_membership.json",
+             "worker.log", "preflight.json", "worker_result.json",
+             *(f"pass_{n}/confirmed.json" for n in range(1, passes + 1)))
+    host.require(evidence == {name: _record(root / name) for name in names},
+                 "closed compilation evidence differs")
+    gate = _load(root / "job_assigned.json")
+    proof = _load(root / "job_membership.json")
+    host.verify_proof(proof, gate)
+    host.require(gate["mode"] == "capture"
+                 and gate["helper_sha256"] == request["code"]["miktex_compiler.py"]
+                 and proof["worker_pid"] == gate["launcher_pid"], "closed compiler proof differs")
+    return _result(root, request, pin, closed=True)
+
+
+def publish_artifact(artifact: CompiledArtifact, root: Path, destination: Path) -> CompiledArtifact:
+    """Transfer a readmitted artifact without replacing any existing file.
+
+    The application caller must first readmit the independent closure.
+    A filesystem without atomic hard-link creation fails explicitly.
+    """
+    host.require(destination.is_absolute() and ".." not in destination.parts
+                 and destination.suffix.casefold() == ".pdf"
+                 and not destination.is_relative_to(root), "invalid PDF destination")
+    host.require(host.plain(destination.parent).is_dir(), "invalid PDF destination parent")
+    raw = _read(artifact.pdf)
+    host.require(_pin(raw) == {"bytes": artifact.size, "sha256": artifact.sha256},
+                 "compiled artifact changed before transfer")
+    if os.path.lexists(destination):
+        host.require(_read(destination) == raw, "PDF destination already exists with different bytes")
+        return replace(artifact, pdf=destination)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".r5-pdf-",
+                                         suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, destination)  # atomic visibility, no replacement
+    finally:
+        if temporary is not None:
+            temporary.unlink()
+    return replace(artifact, pdf=destination)
 
 
 if __name__ == "__main__":

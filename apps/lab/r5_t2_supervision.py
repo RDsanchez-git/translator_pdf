@@ -57,6 +57,24 @@ def _canonical(value: object) -> bytes:
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+# Exact producer admitted by PR117, not a general version compatibility rule.
+_PR117_CODE_SHA256 = "8ef511b9665b8d6e971fe424b8a2c4c4263f58ee81b8f65bdfe7dcda319b5b78"
+
+
+def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
+    if raw == _canonical(expected):
+        return expected
+    host.require(expected.get("contract") != "r5.t2.generation.v2", "closed producer code differs")
+    saved = prep._read_object(raw, prep.sha(raw))
+    code = saved.get("code")
+    host.require(isinstance(code, dict) and set(code) == set(CODE)
+                 and prep.sha(_canonical(code)) == _PR117_CODE_SHA256,
+                 "closed producer code differs")
+    admitted = {**expected, "code": code}
+    host.require(raw == _canonical(admitted), "closed request differs")
+    return admitted
+
+
 def _read(path: Path, limit: int) -> bytes:
     host.require(host.plain(path).is_file() and path.stat().st_size <= limit,
                  "measurement file bound")
@@ -119,12 +137,15 @@ def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start:
     report["max_workspace"] = max(report.get("max_workspace", 0), used)
 
 
-def _inputs(folder: Path, request: dict[str, Any]) -> tuple[PreparedDocument, bytes]:
+def _inputs(folder: Path, request: dict[str, Any], *, closed: bool = False) -> tuple[PreparedDocument, bytes]:
     raw = _read(folder / "document.json", snapshot.MAX_SNAPSHOT_BYTES)
     vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
     document = snapshot.decode_document(raw, request["snapshot_sha256"])
-    host.require(measurement_request(document, vocabulary, _resources(request)) == request,
-                 "measurement input binding differs")
+    expected = measurement_request(document, vocabulary, _resources(request))
+    if closed:
+        _closed_request(_canonical(request), expected)
+    else:
+        host.require(expected == request, "measurement input binding differs")
     return document, vocabulary
 
 
@@ -269,13 +290,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
                     "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
-            last_net = time.monotonic()
-            while proc.poll() is None:
-                guard(report["guard"], start)
-                if time.monotonic() - last_net >= 15:
-                    host.offline(report["guard"])
-                    last_net = time.monotonic()
-                time.sleep(.5)
+            host.wait_worker(proc, lambda: guard(report["guard"], start), report["guard"])
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
@@ -297,24 +312,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
     except BaseException as exc:
         failure = exc
     finally:
-        if job is not None:
-            try:
-                report["active_processes_before_close"] = job.active()
-                report["peak_job_commit_bytes"] = job.peak()
-            except Exception as exc:
-                report["errors"].append(str(exc))
-            try:
-                job.close()
-                report["job_closed"] = True
-            except Exception as exc:
-                report["errors"].append(str(exc))
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.wait(timeout=10)
-            except Exception as exc:
-                report["errors"].append(str(exc))
+        host.close_worker(job, proc, report)
         normal = (normal and report.get("active_processes_before_close") == 0
                   and report.get("job_closed") is True and not report["errors"])
         if failure is not None:
@@ -342,9 +340,8 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     for key, name in (("log_sha256", "worker.log"), ("result_sha256", "worker_result.json"),
                       ("gate_sha256", "job_assigned.json"), ("proof_sha256", "job_membership.json")):
         host.require(host.sha(folder / name) == report[key], "measurement custody differs")
-    request = measurement_request(document, vocabulary, resources)
     request_raw = _read(folder / "request.json", OUTPUT_BYTES)
-    host.require(request_raw == _canonical(request), "measurement request differs")
+    request = _closed_request(request_raw, measurement_request(document, vocabulary, resources))
     mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
     mandate_pin = prep.sha(mandate)
     _admit_mandate(request, mandate, mandate_pin)
@@ -352,7 +349,7 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     host.require(gate["mode"] == "probe" and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
                  "measurement gate differs")
     host.verify_proof(host.load(folder / "job_membership.json"), gate)
-    host.require(_inputs(folder, request) == (document, vocabulary), "measurement inputs differ")
+    host.require(_inputs(folder, request, closed=True) == (document, vocabulary), "measurement inputs differ")
     return _measurements(folder, document, vocabulary, prep.sha(request_raw), mandate_pin,
                          closed=True)
 
@@ -390,11 +387,17 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
 
 def _generation_request(document: PreparedDocument, vocabulary: bytes,
                         resources: runtime.IndexTranslateResources, measurement: Path, pin: str,
-                        reservations: tuple[tuple[effect.ReservedEffect, str], ...]) -> dict[str, Any]:
-    return {**measurement_request(document, vocabulary, resources),
+                        reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+                        *, selection: tuple[str, ...] | None = None) -> dict[str, Any]:
+    request = {**measurement_request(document, vocabulary, resources),
             "contract": "r5.t2.generation.v1", "measurement": str(measurement),
             "measurement_pin": pin, "effects": [
                 {"candidate": r.request.digest, "mandate": p} for r, p in reservations]}
+    if selection is not None:
+        host.require(tuple(effect.effect_digest(r.request) for r, _ in reservations) == selection,
+                     "generation selection differs")
+        request.update(contract="r5.t2.generation.v2", selection=list(selection))
+    return request
 
 
 def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> None:
@@ -416,16 +419,30 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
     vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
     document = snapshot.decode_document(raw, request["snapshot_sha256"])
     measured = admit_measurement(measurement, request["measurement_pin"], document, vocabulary, resources)
-    candidates = prep.prepare_document_requests(document, measured, vocabulary)
-    reservations = tuple((effect.ReservedEffect(c, _read(effect._location(c) / "mandate.json", OUTPUT_BYTES),
-                                               effect._location(c)), row["mandate"])
+    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    selection = None
+    if request["contract"] == "r5.t2.generation.v2":
+        host.require(isinstance(request.get("selection"), list), "generation selection differs")
+        selection = tuple(request["selection"])
+    indices = effect._selected_indices(complete, selection)
+    candidates = tuple(complete[i] for i in indices)
+    def admitted_reservation(candidate: prep.PreparedRequest, pin: str) -> tuple[effect.ReservedEffect, str]:
+        folder = effect._location(candidate)
+        mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
+        if prep.sha(mandate) != pin:
+            folder = folder / "retake"
+            mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
+        effect._validate(candidate, mandate, pin, allow_retake=True)
+        return effect.ReservedEffect(candidate, mandate, folder), pin
+
+    reservations = tuple(admitted_reservation(c, row["mandate"])
                          for c, row in zip(candidates, request["effects"], strict=True))
     host.require(_generation_request(document, vocabulary, resources, measurement,
-                                     request["measurement_pin"], reservations) == request,
+                                     request["measurement_pin"], reservations, selection=selection) == request,
                  "generation request differs")
     effect._verify_document_reservations(candidates, reservations)
     for reservation, pin in reservations:
-        effect._validate(reservation.request, reservation.mandate, pin)
+        effect._validate(reservation.request, reservation.mandate, pin, allow_retake=True)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
     host.dump(folder / "job_membership.json", proof)
@@ -443,7 +460,8 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
 
     def consume(port: int, key: str, live: Callable[[], None], stop: Callable[[], None]) -> tuple[str, ...]:
         return session.dispatch_verified_document(document, measured, vocabulary, reservations,
-                                                  resources.model, port, key, live, stop, record)
+                                                  resources.model, port, key, live, stop, record,
+                                                  selection=selection)
 
     observed = server.run_server(resources, folder, job_name, report, check, consume)
     host.dump(folder / "worker_result.json", {"request": request_pin, "mandate": mandate_pin,
@@ -465,18 +483,74 @@ def validate_generation_folder(folder: Path, measurement: Path, resources: runti
         host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
     host.require(all(effect._location(c).parent == authority for c in candidates),
                  "generation authority differs")
-    volume = folder.parent.stat().st_dev
-    host.require(measurement.stat().st_dev == volume and authority.parent.stat().st_dev == volume,
+    validate_generation_volume(folder.parent, authority, measurement)
+
+
+def validate_generation_volume(work_root: Path, authority: Path, measurement: Path | None = None) -> None:
+    """Before creation, use the volume of the directory that will host each root."""
+    volume = work_root.stat().st_dev
+    root = authority.parent
+    if not effect._exists(root):
+        root = root.parent
+    host.require(host.plain(root).is_dir() and root.stat().st_dev == volume
+                 and (measurement is None or measurement.stat().st_dev == volume),
                  "generation volume differs")
     if effect._exists(authority):
         host.require(host.plain(authority).is_dir() and authority.stat().st_dev == volume,
                      "generation authority volume differs")
 
 
+def _generation_outputs(
+    folder: Path, document: PreparedDocument, measured: tuple[tuple[bytes, bytes, str], ...],
+    vocabulary: bytes, model: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+    request_pin: str, binding_pin: str, *, result_pin: str | None = None,
+    selection: tuple[str, ...] | None = None,
+) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
+    """Validate outputs of the same worker before confirmation, live or readmitted."""
+    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    indices = effect._selected_indices(complete, selection)
+    candidates = tuple(complete[i] for i in indices)
+    effect._verify_document_reservations(candidates, reservations)
+    raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
+    result = prep._read_object(raw_result, prep.sha(raw_result) if result_pin is None else result_pin)
+    expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
+                "job_assigned.json", "job_membership.json", "worker_result.json",
+                "worker.log", "llama-server.log", "local_temp", "temp"}
+    if result_pin is not None:
+        expected.add("supervision.json")
+    expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
+    host.require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
+    for p in folder.iterdir():
+        host.require(host.plain(p).is_dir() if p.name in ("local_temp", "temp") else host.plain(p).is_file(),
+                     "generation artifact type differs")
+    host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
+                 "generation result binding differs")
+    state = result["server"]
+    host.require(state["model_launch_attempted"] is True and state["server_stopped"] is True
+                 and state["intentional_server_termination"] is True
+                 and type(state["server_returncode"]) is int, "generation server closure differs")
+    rows = result["observations"]
+    host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
+    observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
+                         for i, pin in enumerate(rows, 1))
+    session.verify_observations(document, measured, vocabulary, model, observations, selection=selection)
+    host.require(isinstance(result["transports"], list)
+                 and len(result["transports"]) == len(reservations), "generation transport coverage differs")
+    transports = tuple(result["transports"])
+    for (reservation, _), (prompt, _, _), pin in zip(reservations, (measured[i] for i in indices), transports, strict=True):
+        effect._started(reservation.request, reservation.mandate, reservation.directory)
+        raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
+        host.require(prep.sha(raw) == pin, "generation transport pin differs")
+        effect.parse_response(raw, reservation.request.body, prompt, effect._model())
+    return observations, transports
+
+
+
 def supervise_generation(resources: runtime.IndexTranslateResources, document: PreparedDocument,
                          measured: tuple[tuple[bytes, bytes, str], ...], vocabulary: bytes,
                          reservations: tuple[tuple[effect.ReservedEffect, str], ...],
-                         measurement: Path, measurement_pin: str, folder: Path
+                         measurement: Path, measurement_pin: str, folder: Path,
+                         *, selection: tuple[str, ...] | None = None,
                          ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
     """Concrete trusted supervisor; never writes a confirmed receipt."""
     host.require_host()
@@ -484,13 +558,15 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                  "generation measurement differs")
     candidates = prep.prepare_document_requests(document, measured, vocabulary)
-    effect._verify_document_reservations(candidates, reservations)
+    indices = effect._selected_indices(candidates, selection)
+    effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
     for reservation, pin in reservations:
-        effect._validate(reservation.request, reservation.mandate, pin)
+        effect._validate(reservation.request, reservation.mandate, pin, allow_retake=True)
         host.require(not effect._exists(reservation.directory / "ENTRY.json"), "generation already entered")
         effect._no_effect_artifacts(reservation.directory)
     validate_generation_folder(folder, measurement, resources, candidates)
-    request = _generation_request(document, vocabulary, resources, measurement, measurement_pin, reservations)
+    request = _generation_request(document, vocabulary, resources, measurement, measurement_pin,
+                                  reservations, selection=selection)
     binding = _canonical(request["effects"])
     raw, _ = snapshot.encode_document(document)
     inputs = (("request.json", _canonical(request)), ("mandate.json", binding),
@@ -498,37 +574,10 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     folder.mkdir(exist_ok=False)
 
     def validate(request_pin: str, binding_pin: str) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
-        raw_result = _read(folder / "worker_result.json", OUTPUT_BYTES)
-        result = prep._read_object(raw_result, prep.sha(raw_result))
-        expected = {"request.json", "mandate.json", "document.json", "vocabulary.json",
-                    "job_assigned.json", "job_membership.json", "worker_result.json",
-                    "worker.log", "llama-server.log", "local_temp", "temp"}
-        expected.update(f"{i:06d}.observation.json" for i in range(1, len(candidates) + 1))
-        host.require({p.name for p in folder.iterdir()} == expected, "generation file coverage differs")
-        for p in folder.iterdir():
-            host.require(host.plain(p).is_dir() if p.name in ("local_temp", "temp") else host.plain(p).is_file(),
-                         "generation artifact type differs")
-        host.require(result["request"] == request_pin and result["mandate"] == binding_pin,
-                     "generation result binding differs")
-        state = result["server"]
-        host.require(state["model_launch_attempted"] is True and state["server_stopped"] is True
-                     and state["intentional_server_termination"] is True
-                     and type(state["server_returncode"]) is int, "generation server closure differs")
         host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                      "generation measurement changed")
-        rows = result["observations"]
-        host.require(isinstance(rows, list) and len(rows) == len(candidates), "generation observations differ")
-        observations = tuple((_read(folder / f"{i:06d}.observation.json", OUTPUT_BYTES), pin)
-                             for i, pin in enumerate(rows, 1))
-        session.verify_observations(document, measured, vocabulary, resources.model, observations)
-        transports = tuple(result["transports"])
-        host.require(len(transports) == len(reservations), "generation transport coverage differs")
-        for (reservation, _), (prompt, _, _), pin in zip(reservations, measured, transports, strict=True):
-            effect._started(reservation.request, reservation.mandate, reservation.directory)
-            raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
-            host.require(prep.sha(raw) == pin, "generation transport pin differs")
-            effect.parse_response(raw, reservation.request.body, prompt, effect._model())
-        return observations, transports
+        return _generation_outputs(folder, document, measured, vocabulary, resources.model,
+                                   reservations, request_pin, binding_pin, selection=selection)
 
     result, report = _supervise(folder, resources, request, inputs, prep.sha(binding), start, "capture",
                                 "GENERATION_COMPLETE_UNCONFIRMED",

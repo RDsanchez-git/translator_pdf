@@ -7,7 +7,6 @@ from apps.llm_workers.dispatcher import AsyncDispatcher
 
 from apps.llm_workers.prompt_builder import PromptEnvelope, PromptBuilder
 
-from apps.llm_workers.dispatcher import NullEventPlane
 
 # Constantes de Test (NADR-F18-03 §5.1 R1: contexto de autoridad)
 TEST_DOCUMENT_ID = "test_doc_unit"
@@ -50,7 +49,6 @@ class TestAsyncDispatcher(unittest.IsolatedAsyncioTestCase):
             provider_stack=self.mock_provider,
             validation_pipeline=validation_pipeline,
             healing_pipeline=healing_pipeline,
-            event_plane=NullEventPlane(),  # Tests no escriben en journal de producción
         )
 
     def _create_mock_unit(self, chunk_index: int, chunk_type: TranslationTaskType) -> TranslationUnit:

@@ -1,6 +1,6 @@
 from typing import List, Callable
 from core.ast.models import ASTNode
-from core.pipeline.orchestrator import ParserProtocol
+from core.pipeline.protocols import ParserProtocol
 from core.domain.document import DocumentLayout
 from core.execution.exceptions import LayoutRecoveryError, ASTMappingError
 from core.extraction.provider import ExtractionProvider

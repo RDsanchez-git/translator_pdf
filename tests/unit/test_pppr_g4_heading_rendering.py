@@ -5,7 +5,7 @@ They do not pretend to exercise Tectonic or infer linguistic quality.
 """
 import pytest
 
-from apps.compiler.__main__ import RenderGeometryAdapter
+from core.compiler.rendering.mapper import RenderGeometryAdapter
 from apps.compiler.tex_builder import TexBuilder
 from core.ast.enums import ContentNodeType, HeadingLevel, TranslationStrategy
 from core.ast.models import ASTNode, HeadingPayload, NodeMetadata, PhysicalRegion
@@ -138,25 +138,9 @@ def test_missing_or_ambiguous_physical_geometry_does_not_fabricate_coordinates()
 
 
 @pytest.mark.unit
-def test_unverified_physical_region_does_not_reject_unrelated_paragraph(caplog):
+def test_unverified_physical_region_does_not_reject_unrelated_paragraph():
     """FPPPR-04 R9: no invented geometry, no blanket document rejection."""
     from core.ast.models import ParagraphPayload
-    from core.compiler.assembler import DocumentAssembler
-    from core.compiler.assembly_context import AssemblyExecutionContext
-    from core.compiler.service import CompilationService
-    from core.execution.ports import ProjectionRecord
-
-    class NoFallback:
-        def get_verified_payload(self, job_id, chunk_id, expected_sha256):
-            pytest.fail("Complete CURRENT projection must not call fallback")
-
-    class ProfileStore:
-        def get(self, document_id):
-            assert document_id == "synthetic-doc"
-            return InferredDocumentProfile(
-                layout=PageLayout.SINGLE_COLUMN, document_type=None,
-            )
-
     region = PhysicalRegion(
         source_document="synthetic-input.pdf", page_number=1,
         bbox=BoundingBox(x0=20, y0=35, x1=90, y1=75),
@@ -172,19 +156,9 @@ def test_unverified_physical_region_does_not_reject_unrelated_paragraph(caplog):
     unit = mapper.map_to_unit([node], "Texto recibido")
     assert unit.geometry is None
 
-    repository = NoFallback()
-    service = CompilationService(
-        DocumentAssembler(repository),
-        repository, ProfileStore(), mapper,
-    )
-    context = AssemblyExecutionContext(
-        document_id="synthetic-doc", ast_hash="ast-generation",
-        ast_nodes=(node,),
-        projections=(ProjectionRecord("paragraph-1", "Texto recibido", 1),),
-        projection_version=1,
-    )
-    tex = service.compile_document(context)
+    profile = InferredDocumentProfile(layout=PageLayout.SINGLE_COLUMN, document_type=None)
+    tex = TexBuilder(RenderContextFactory.create(profile)).build([unit])
     assert "Texto recibido" in tex
     assert "Original" not in tex
-    assert "PPPR_G4_GEOMETRY_UNVERIFIED" in caplog.text
-    assert "paragraph-1" in caplog.text
+    assert unit.asset is None
+    assert "PPPR_G4_IMAGE_WIDTH_UNVERIFIED" not in tex

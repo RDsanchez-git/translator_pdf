@@ -159,7 +159,7 @@ class AdaptiveFloatStrategy(RenderStrategy):
         is_wide = width is not None and width > threshold
         environment = "figure*" if self._config.is_multi_column and is_wide else "figure"
         # Unknown width is not a verified narrow image. Retain a conservative
-        # diagnostic representation; publication is gated by CompilationService.
+        # diagnostic representation for historical rendering tests.
         diagnostic = (
             f"% [PPPR_G4_IMAGE_WIDTH_UNVERIFIED] [NODE_ID: {ascii(unit.node_id)}]\n"
             if self._config.is_multi_column and width is None else ""

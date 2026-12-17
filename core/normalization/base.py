@@ -1,7 +1,7 @@
 import hashlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import List, Dict, Any
+from typing import List
 
 @dataclass(frozen=True, slots=True)
 class WarningEntry:
@@ -16,32 +16,6 @@ class NormalizerResult:
     fixes: List[str] = field(default_factory=list)
     warnings: List[WarningEntry] = field(default_factory=list)
     hard_fails: List[str] = field(default_factory=list)
-
-@dataclass(frozen=True, slots=True)
-class NormalizerTrace:
-    """Registro inmutable de auditoría profunda por componente."""
-    normalizer_id: str
-    fixes: List[str]
-
-@dataclass(frozen=True, slots=True)
-class NormalizationReport:
-    """Estado final del procesamiento de un nodo del AST."""
-    node: Any
-    changed: bool
-    traces: List[NormalizerTrace] = field(default_factory=list)
-    metrics: Dict[str, int] = field(default_factory=dict)
-    warnings: List[WarningEntry] = field(default_factory=list)
-    hard_fails: List[str] = field(default_factory=list)
-
-@dataclass(frozen=True, slots=True)
-class NormalizationEvent:
-    """DTO estructurado para el Write-Ahead Log (WAL)."""
-    node_id: str
-    node_type: str
-    changed: bool
-    metrics_json: str
-    traces_json: str
-    timestamp: float
 
 class BaseNormalizer(ABC):
     """Interfaz inmutable para los fixers lógicos del DNL."""
