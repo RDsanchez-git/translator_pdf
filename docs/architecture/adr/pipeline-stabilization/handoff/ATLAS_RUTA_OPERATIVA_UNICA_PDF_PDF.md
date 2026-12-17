@@ -1,11 +1,49 @@
 # Atlas de la Ruta Operativa Única PDF→PDF — arquitectura implementada
 
-**Versión:** 1.0.2 (rutas de tests auditadas; diagramas verificados estructuralmente) · **corte técnico:** 2026-11-13 · **estado:** CURRENT IMPLEMENTED ROUTE / DOCUMENTACIÓN DESCRIPTIVA  
-**Código anclado:** [PR #46 fusionado, commit `6818e86e21b14e77a606f0c863e9c199b4627601`](https://github.com/RDsanchez-git/translator_pdf/commit/6818e86e21b14e77a606f0c863e9c199b4627601), rama `pipeline_stabilization`. **Alcance de esta revisión:** correspondencia estática entre código pinneado, diagramas, contratos y Compose; sin reejecución de C2/T07.  
-**Dirección:** D-1/D-2 aprobada por el owner el 2026-11-08; ejecución C0–C4 y DoD §8 (9/9) acreditados en laboratorio con fake.  
+**Versión:** 1.1.0 (reconciliación R5 de desarrollo; cartografía histórica conservada) · **corte técnico:** 2026-12-16 ART · **estado:** DEVELOPMENT ROUTE / DOCUMENTACIÓN DESCRIPTIVA  
+**Anclaje histórico de §§0–10:** [PR #46 fusionado, commit `6818e86e21b14e77a606f0c863e9c199b4627601`](https://github.com/RDsanchez-git/translator_pdf/commit/6818e86e21b14e77a606f0c863e9c199b4627601), rama `pipeline_stabilization`. **Alcance de esta revisión:** correspondencia estática entre código pinneado, diagramas, contratos y Compose; sin reejecución de C2/T07.  
+**Dirección histórica:** D-1/D-2 aprobada por el owner el 2026-11-08; ejecución C0–C4 y DoD §8 (9/9) acreditados en laboratorio con fake.  
 **Clase:** mapa AS-IMPLEMENTED de composición, código, flujos, fronteras y riesgos para mantenimiento. **No** es NADR, nuevo plan, autorización de despliegue ni certificación científica.
 
 > **Cómo leer este Atlas.** «Código verificado» = comportamiento que puede seguirse en el commit pinneado. «Observado por owner» = salida local atribuible a una corrida C0–C4 y conservada en actas. «No demostrado» = propiedad que los ensayos/código no permiten afirmar. Si el código evoluciona, este Atlas no certifica automáticamente el nuevo HEAD. Los paths y símbolos son una instantánea, no un mecanismo universal de descubrimiento de servicios externos.
+
+## Mapa vigente de desarrollo R5 — PR119, incremento 15.C–D
+
+**2026-12-16 ART · INSPECCIÓN ESTÁTICA + CI en alcance** — [HEAD de código ff2729e](https://github.com/RDsanchez-git/translator_pdf/commit/ff2729e3321c595b3bc6f090ae61273b797e3890), CI49941151444 SUCCESS 3/3; baseline PR118 `7684637b`. [DC-14 §§13.77–78](../../pipeline_professionalization/DC/DC-14.md) detalla consumidores, balance y propuesta Staff; [NADR-FR5-01](../../pipeline_professionalization/NADR/NADR-FR5-01.md) gobierna sucesión por sujeto. Este mapa es descriptivo de desarrollo, **no** root de producto seleccionado. PR119 Draft, revisión Board pendiente; PRODUCT_DISPATCH BLOCKED.
+
+~~~mermaid
+flowchart TD
+  C["Caller serial confiable<br/>start / resume / status"] --> O["run_configured_pdf<br/>config y manifiesto de trabajo"]
+  O --> P["preflight + captura MinerU<br/>recibo y agregado pinneados"]
+  P --> N["ExtractionEvidence"]
+  N --> D["PreparedDocument<br/>objetivos y protegidos"]
+  D --> M["Medición nativa vocab-only<br/>peticiones y presupuesto"]
+  M --> G["Index-Translate / llama.cpp<br/>mandatos y reserva exclusiva"]
+  G --> U["Observación por intento<br/>RECOVERED / UNKNOWN / BLOCKED"]
+  U -->|RECOVERED| R["Restauración y composición LaTeX"]
+  R --> K["MiKTeX supervisado<br/>expediente confirmado"]
+  K --> E["Readmisión y entrega PDF<br/>sin reemplazar evidencia ajena"]
+  U -->|UNKNOWN / BLOCKED| S["Detener / conservar / escalar"]
+  U -->|NOT_STARTED positivo| T["Retoma única autorizada<br/>recurso remediado"]
+  T --> G
+  O -.-> A["Pines de confirmación por etapa<br/>autoridad por efecto"]
+  A -.-> U
+~~~
+
+| Frontera | Código y autoridad | Testigos pertinentes |
+|---|---|---|
+| Operación y admisión | apps/bootstrap/document_pipeline.py::run_configured_pdf, provider_factory, translation_factory; manifiesto fuente/configuración/vocabulario/destino, pines separados, caller serial | test_r5_document_preparation (operación común, retoma, incertidumbre, readmisión y negativos) |
+| Extracción y representación | mineru_execution/host/capture/middle/native; core/extraction/document_evidence.py, core/chunking/document_preparation.py; r5_t2_snapshot sólo transporte | test_r5_mineru_execution, test_r5_mineru_native, test_r5_document_preparation, test_r5_process_failure |
+| Medición y generación | r5_t2_preparation/session/supervision/effect; index_translate_* y r5_t2_transport; autoridad exclusiva antes de efecto, cierre y recibos; sin cola distribuida | test_r5_t2_effect, test_r5_process_failure, test_r5_document_preparation, test_r5_index_translate_* |
+| Composición y entrega | apps/document_reconstruction.py, core/compiler/rendering/document_latex.py, apps/document_compilation.py, infra/adapters/miktex_compiler.py; artefacto pinneado sin reemplazo | test_r5_document_latex, test_r5_document_reconstruction, test_r5_document_compilation, test_r5_miktex_compiler |
+| Incertidumbre | translation_factory.record_native_uncertainties por intento, primera observación UTC, umbral configurado; status no inicia efecto; falta de pin bloquea; resolver sólo con prueba positiva | test_r5_document_preparation y test_r5_process_failure |
+| Ausencia de raíces históricas | C4/T06; CLI R1/foreground, OCR/G3/G5, R3, watchdog/resumer, reconciler/sweeper, Compose y autoridad FSM/CQRS retirados | test_c4_t06_supported_roots; CI técnica completa, cuatro contratos |
+
+No hay ruta productiva paralela. Los módulos AST, PyMuPDF/Docling, contexto, bridge, cuotas/cache/SQLite y Tectonic que permanecen pertenecen a bibliotecas, evaluación científica, benchmarks, tests y lectores independientes; no ejecutan la operación R5 por fallback. CV SMOKE/FULL conserva el sujeto científico histórico y sus oráculos. Ninguna ruta soportada debe ejecutar launchers de las secciones históricas siguientes; no reutilizar comandos del runbook antiguo en HEAD actual. Las garantías de efecto y evidencia no equivalen a fidelidad científica, NTFS físico, capacidad integral, exactamente una vez universal ni aceptación productiva. Los replays primarios PR117/118 permanecen anclados a su alcance; no extrapolar la CI sintética.
+
+## Archivo de la ruta histórica (PR46, 6818e86)
+
+**Secciones 0–10 y nota previa: HISTORICAL / SUPERSEDED COMO MAPA DE EJECUCIÓN DEL HEAD PR119.** Se conservan los hechos observados, diagramas, rutas y anclajes de su sujeto original; no son instrucciones de ejecución de la nueva rama. La nota siguiente, fechada 2026-12-15, es un checkpoint intermedio y no describe la retirada final C8.
 
 ## Nota de contraste R5 — PR119 (2026-12-15)
 

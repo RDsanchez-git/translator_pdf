@@ -375,6 +375,8 @@ Se conserva la función útil de los artefactos, no su obligatoriedad como caden
 
 ### 6.8 Registro vivo de progreso de grupos e incrementos
 
+**Último corte G-R5-03 · PR119.** La reconciliación 15.C y el balance 15.D se presentan a dictamen independiente en [DC-14 §§13.77–78](../DC/DC-14.md). Se mantiene IN_PROGRESS hasta la decisión correspondiente.
+
 **Planificación de referencia ratificada por owner y Board (2026-12-10 ART).** Sucesión efectiva del pipeline, sin ruta productiva paralela. Cada corte integra capacidad acreditada y retira mecanismos efectivamente sucedidos conforme DC-18; DC vivos, DC-16/18/19 transversales. No es autorización anticipada de código, efectos o merge ni cantidad contractual de PR. Mantener §6.2, §6.5 y DoD §10.
 
 | Incremento | Grupo / DC principales | Resultado de referencia |
@@ -528,6 +530,9 @@ Los DC del Maestro identifican decisiones fundacionales y puntos de reconciliaci
 Estados de esta propuesta: **RESUELTA** (la decisión de nivel Maestro se sostiene en evidencia y autoridad canónica); **DERIVADA** (respuesta de nivel Maestro: la decisión concreta pertenece explícitamente al destino identificado, con límites y condición de entrada); **OPEN** (evidencia o decisión insuficiente, bloquea FROZEN). La suficiencia de una resolución se juzga contra la pregunta formulada; no se confunde con acreditación empírica de un producto. Conforme a `2_METH_ADR_MASTER.md` §5, los estados terminales requieren evidencia o destino explícito. No se utilizan destinos genéricos para cerrar preguntas cuya incertidumbre pueda invalidar la visión global. No se cierra ningún GAP por una resolución del Maestro. OPEN bloquea FROZEN, no todo incremento: sólo bloquea un cambio si su incertidumbre es material para ese alcance. Se distingue estado decisorio de estado de ejecución; los resultados se registran como no iniciado, implementado, verificado o bloqueado por incremento, con evidencia y sin inventar un estado de conformidad. Si el código o nueva evidencia invalida la pregunta, conservar ID y disposición SUPERSEDED/NO APLICABLE justificada con vínculo a la decisión sucesora o evidencia; no borrar filas. En PROPOSED se pueden reabrir resoluciones con traza explícita.
 
 ### 8.2 Decisiones fundacionales y resolución inicial
+
+**Reconciliación del incremento 15 (Staff):** [DC14 §§13.77–78](../DC/DC-14.md) distingue retiro de mecanismos y garantías conservadas por sujeto. DC11–14/18/19 permanecen OPEN; disposición F18-01/02/05 y F17BIS-08/09 pendiente de dictamen Board, sin modificación FROZEN ni cierre de DC/GAP. El balance y punto de continuidad se indican en §6.8 y registro final de progreso.
+
 
 | DC | Pregunta fundacional y alcance de la decisión | DC de origen (adscripción primaria) y evidencia | Disposición de esta emisión / condición de resolución | Estado |
 |---|---|---|---|---|
@@ -758,3 +763,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 **Inc15 — herramientas y auxiliares (15.C/C7).** DC14 §13.75. CI 49938836517 SUCCESS en C6. Se retiran cinco archivos con código desconectado y doce vacíos. Se aclara en §13.74 la vigencia de build_extraction_pipeline para verificación continua. Se mantienen pruebas, perfiles SMOKE/FULL, oráculos y evaluación científica. C4/T06 3/3 local, CI de C7 pendiente. 15.C abierto y 15.D pendiente, sin merge ni PRODUCT_DISPATCH.
 
 **Inc15 — validación y extracción (15.C/C8).** DC14 §13.76. CI 49940068394 SUCCESS en C7. Retiro del motor AST sin consumidores, BaseValidator y adaptador Tesseract incompleto. Se preservan validación activa y proveedores con consumidores, y se agrega un caso de rechazo sin lanzamiento. CI de C8 pendiente antes de reconciliar 15.C y realizar el balance 15.D. Sin merge ni PRODUCT_DISPATCH.
+
+**Inc15 — reconciliación 15.C y validación conjunta 15.D (Staff, propuesta de cierre en alcance).** DC14 §§13.77–78: HEAD código `ff2729e`, CI49941151444 SUCCESS 3/3 (1189 unitarios, 2167 técnicos, 2 skipped/20 deselected, Pyright0/4 contratos, 2 PDF sintéticos). 487 fuentes Python verificadas y compiladas en memoria, guard 3/3, 29 blobs centrales R5 idénticos al cierre técnico 15.B. Producción/bibliotecas apps/core/infra/runtime: 381→265 archivos, 38.965→28.185 líneas (-10.780); herramientas 43→38; tests 224→176 archivos; identificadores unitarios 1060 comunes/47 ausentes/129 nuevos. Censo y disposiciones por consumidor, residual normativo F18-01/02/05 y F17BIS-08/09 propuesto por sujeto, ATLAS vigente R5 y mapa histórico segregados. No modificación FROZEN/DC16/oráculos; 15.C–D conformes por Staff en alcance contratado, cierre condicionado a CI documental y dictamen independiente del Board; no merge ni PRODUCT_DISPATCH. No acreditación científica o física integral.
