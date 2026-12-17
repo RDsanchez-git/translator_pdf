@@ -243,6 +243,20 @@ def _asset_options(block: ObservedBlock, page: ObservedPage, body_width_bp: floa
     return rf"width={width:.6f}bp,height=\textheight,keepaspectratio"
 
 
+def resolve_presentation(
+    paper: Paper, orientation: Orientation, font_size: int, margin_mm: Margins,
+    navigation: Navigation, binding_mm: int, two_sided: bool, page_style: PageStyle,
+    page_numbering: PageNumbering, caption_alignment: CaptionAlignment, caption_size: CaptionSize,
+) -> tuple[str, str, float]:
+    require(navigation in ("flat", "hierarchical"), "unsupported navigation")
+    require(page_style in ("plain", "empty", "header-number"), "unsupported page style")
+    require(page_numbering in ("arabic", "roman", "Roman"), "unsupported page numbering")
+    require(caption_alignment in ("normal", "center", "left"), "unsupported caption alignment")
+    require(caption_size in ("small", "footnotesize", "normalsize"), "unsupported caption size")
+    return _page_configuration(
+        paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
+
+
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
@@ -255,13 +269,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     Reuse preparation invariants, without changing decisions or source findings.
     Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
     """
-    require(navigation in ("flat", "hierarchical"), "unsupported navigation")
-    require(page_style in ("plain", "empty", "header-number"), "unsupported page style")
-    require(page_numbering in ("arabic", "roman", "Roman"), "unsupported page numbering")
-    require(caption_alignment in ("normal", "center", "left"), "unsupported caption alignment")
-    require(caption_size in ("small", "footnotesize", "normalsize"), "unsupported caption size")
-    class_options, geometry_options, body_width_bp = _page_configuration(
-        paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
+    class_options, geometry_options, body_width_bp = resolve_presentation(
+        paper, orientation, font_size, margin_mm, navigation, binding_mm, two_sided,
+        page_style, page_numbering, caption_alignment, caption_size)
     evidence = document.evidence
     require(document == prepare_document(
         evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,

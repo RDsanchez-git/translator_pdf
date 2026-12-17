@@ -30,7 +30,7 @@ from infra.adapters import mineru_host as host
 from apps.lab import r5_t2_effect as effect, r5_t2_preparation as prep
 from core.compiler.rendering.document_latex import (
     CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
-    PageStyle, Paper,
+    PageStyle, Paper, resolve_presentation,
 )
 
 
@@ -55,6 +55,10 @@ class DocumentPipelineConfiguration:
 def _admit_configuration(config: DocumentPipelineConfiguration) -> None:
     admit_document_extraction(config.extraction)
     translation_factory._admit_configuration(config.translation)
+    resolve_presentation(
+        config.paper, config.orientation, config.font_size, config.margin_mm, config.navigation,
+        config.binding_mm, config.two_sided, config.page_style, config.page_numbering,
+        config.caption_alignment, config.caption_size)
 
 
 def _admit_document(config: DocumentPipelineConfiguration, document: PreparedDocument) -> None:
@@ -263,6 +267,9 @@ def run_configured_pdf(
             "invalid uncertainty observation policy")
     prep.admitted_vocabulary(vocabulary_json)
     authority = _operation_paths(config, work, destination)
+    if mode != "status":
+        root = work.parent if mode == "start" else host.plain(work)
+        translation_factory.supervision.validate_generation_volume(root, authority / effect.AUTHORITY_NAME)
     manifest = _operation_manifest(config, source, vocabulary_json, work, destination, scientific_problems)
     binding = prep.sha(manifest)
     if mode == "start":

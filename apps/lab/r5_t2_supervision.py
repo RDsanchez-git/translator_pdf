@@ -483,8 +483,17 @@ def validate_generation_folder(folder: Path, measurement: Path, resources: runti
         host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
     host.require(all(effect._location(c).parent == authority for c in candidates),
                  "generation authority differs")
-    volume = folder.parent.stat().st_dev
-    host.require(measurement.stat().st_dev == volume and authority.parent.stat().st_dev == volume,
+    validate_generation_volume(folder.parent, authority, measurement)
+
+
+def validate_generation_volume(work_root: Path, authority: Path, measurement: Path | None = None) -> None:
+    """Before creation, use the volume of the directory that will host each root."""
+    volume = work_root.stat().st_dev
+    root = authority.parent
+    if not effect._exists(root):
+        root = root.parent
+    host.require(host.plain(root).is_dir() and root.stat().st_dev == volume
+                 and (measurement is None or measurement.stat().st_dev == volume),
                  "generation volume differs")
     if effect._exists(authority):
         host.require(host.plain(authority).is_dir() and authority.stat().st_dev == volume,

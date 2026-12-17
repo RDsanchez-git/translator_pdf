@@ -2793,6 +2793,25 @@ def test_common_operation_start_reentry_and_uncertainty(
     with pytest.raises(ValueError, match="authorization"):
         run("start")
     assert not work.exists() and not events
+    if interrupted is False:
+        with pytest.raises(ValueError, match="unsupported font size"):
+            pipeline.run_configured_pdf(
+                replace(config, font_size=9), source, vocab, work, destination,
+                mode="start", execution_authorized=True, **kwargs)
+        with monkeypatch.context() as patch:
+            from types import SimpleNamespace
+            stat = Path.stat
+
+            def other_volume(path, *args, **kw):
+                info = stat(path, *args, **kw)
+                if path == home and not args and not kw:
+                    return SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+                return info
+
+            patch.setattr(Path, "stat", other_volume)
+            with pytest.raises(RuntimeError, match="generation volume differs"):
+                run("start", True)
+        assert not work.exists() and not (home / effect.ROOT_NAME).exists() and not events
     first = run("start", True)
     expected = ["preflight", "capture", "measurement", "generation"]
     if interrupted == "retake":
