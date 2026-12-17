@@ -1,5 +1,11 @@
 """DC-20 §5. No engine, compiler, download or real user directory."""
 import json
+import io
+import os
+import subprocess
+import sys
+from contextlib import redirect_stdout, redirect_stderr
+from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from apps.bootstrap import local_api as api
+from apps.bootstrap import local_api as api, local_cli as cli
 from apps.lab import r5_t2_effect as effect
 
 pytestmark = pytest.mark.unit
@@ -44,6 +50,8 @@ class LocalApiTest(TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.enterContext(patch.object(api.host, "require_host"))
+        self.enterContext(patch.object(api.metadata, "version", return_value="5.15.2"))
         self.file = self.home / "job.toml"
         self.file.write_text(JOB, encoding="utf-8")
         (self.home / "in.pdf").write_bytes(b"%PDF-1.7\r\n")
@@ -142,3 +150,75 @@ class LocalApiTest(TestCase):
                 item.write_bytes(original)
             launch.assert_not_called()
             self.assertEqual((work / "operation.json").read_bytes(), raw)
+
+    def invoke(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main([*args, "--json"])
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn(str(self.home), out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["exit_code"], code)
+        self.assertEqual(report["schema_version"], 1)
+        return report
+
+    def test_cli_parity_states_and_redaction(self):
+        for mode, state, code in (("start", "DELIVERED", 0), ("status", "READY", 3),
+                                  ("resume", "NOT_STARTED", 4), ("status", "BLOCKED", 5),
+                                  ("status", "UNKNOWN", 6)):
+            result = api.pipeline.DocumentOperationResult("delivery", state, reason="private snippet")
+            if state == "DELIVERED":
+                pdf = SimpleNamespace(pdf=self.home / "secret.pdf", size=51, sha256="a"*64, pages_reported=1)
+                compiled = SimpleNamespace(artifact=pdf, scientific_problems=("private snippet",))
+                result = api.pipeline.DocumentOperationResult("delivery", state, compiled=compiled)
+            with patch.object(api.pipeline, "run_configured_pdf", return_value=result) as operation:
+                api.run_pdf(self.file, mode=mode, execution_authorized=mode != "status")
+                expected = operation.call_args
+                operation.reset_mock()
+                flags = [] if mode == "status" else ["--authorize"]
+                report = self.invoke(mode, "--config", str(self.file), *flags)
+                operation.assert_called_once()
+                self.assertEqual(expected, operation.call_args)
+                self.assertEqual((report["state"], report["exit_code"]), (state, code))
+                self.assertNotIn("private snippet", str(report))
+                self.assertNotIn("secret.pdf", str(report))
+                if state == "DELIVERED":
+                    self.assertEqual(report["artifact"]["sha256"], "a"*64)
+
+    def test_cli_inspection_and_rejections(self):
+        with patch.object(api.pipeline, "run_configured_pdf") as operation:
+            config = ["--config", str(self.file)]
+            self.assertEqual(self.invoke("profiles")["checks"]["translation"], "UNCHECKED")
+            self.assertEqual(self.invoke("profiles", *config)["checks"]["translation"], "PRESENT")
+            (self.home / "bin/llama-server.exe").unlink()
+            report = self.invoke("doctor", *config)
+            self.assertEqual(report["checks"]["translation"], "MISSING")
+            self.assertEqual(report["eligibility"], "UNVERIFIED")
+            self.assertEqual(report["exit_code"], 1)
+            for args in (["start", *config], ["resume", *config], ["status", *config, "--authorize"],
+                         ["status", *config, *config], ["start", *config, "--auth"],
+                         ["start", *config, "--authorize"], ["doctor", "--config", "missing.toml"]):
+                self.assertEqual(self.invoke(*args)["exit_code"], 2)
+            with patch.object(api.host, "require_host", side_effect=RuntimeError("host")):
+                self.assertEqual(self.invoke("start", *config, "--authorize")["exit_code"], 2)
+            operation.assert_not_called()
+            self.assertFalse((self.home / "work").exists())
+
+    def test_second_terminal_refused_and_gate_released(self):
+        command = [sys.executable, "-B", "-m", "apps.bootstrap.local_cli", "status",
+                   "--config", str(self.home / "absent.toml"), "--json"]
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
+
+        def probe():
+            child = subprocess.run(command, env=env, capture_output=True, timeout=20, check=False)
+            self.assertFalse(child.stderr, child.stderr)
+            return json.loads(child.stdout)["error"]
+
+        def during(*args, **kwargs):
+            self.assertEqual(probe(), "BUSY")
+            raise RuntimeError("synthetic failure")
+
+        with patch.object(api.pipeline, "run_configured_pdf", side_effect=during):
+            with self.assertRaisesRegex(RuntimeError, "synthetic failure"):
+                api.run_pdf(self.file, mode="status")
+        self.assertEqual(probe(), "INPUT")
