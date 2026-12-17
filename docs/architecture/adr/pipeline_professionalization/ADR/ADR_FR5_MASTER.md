@@ -752,3 +752,5 @@ La satisfacción de B-01…B-12 se acredita conjuntamente, no por conteo parcial
 
 
 **Inc15 — bifurcación AST y chunker streaming desconectados (15.C/C5).** DC14 §13.73, CI49931593571 SUCCESS 3/3 para C4 (1188 unitarios, 2166 técnicos). REMOVE nueve módulos sin consumidor externo a esos conjuntos, ADAPT puerto exclusivamente para retirar PassthroughSink y guard C4/T06. KEEP ParserProtocol, TokenBudgetChunker/contextual_plan, bridge, herramientas, oráculos y garantías de preparación/medición R5. Todos los casos de prueba conservados; 522 fuentes parseadas, guard 3/3 y dos falsadores locales rechazados. CI del corte pendiente; 15.C–D abiertos, no merge ni PRODUCT_DISPATCH.
+
+**Inc15 — normalización y contexto (15.C/C6).** DC14 §13.74. CI 49937251985 SUCCESS en C5. Se retiran siete módulos desconectados y tres tipos exclusivos. Se preservan contexto dinámico, normalizadores con pruebas, evaluación y contratos compartidos. C4/T06 3/3 y resolver 7/7 locales. CI de C6 pendiente. 15.C abierto, 15.D pendiente, sin merge ni PRODUCT_DISPATCH.
