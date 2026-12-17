@@ -230,6 +230,7 @@ def test_configured_capture_without_prose_is_rejected_after_confirmed_extraction
 
 @pytest.mark.parametrize("provider,profile", [
     (ExtractionProviderId.PYMUPDF, PROFILE), (ExtractionProviderId.DOCLING, PROFILE),
+    (ExtractionProviderId.TESSERACT, PROFILE),
     (ExtractionProviderId.MINERU, "unaccredited"),
 ])
 def test_configured_selection_rejects_unsupported(simulated, provider, profile):

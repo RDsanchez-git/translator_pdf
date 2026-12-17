@@ -104,7 +104,10 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "NormalizerTrace", "NormalizationReport", "NormalizationEvent",
                "ExternalProcessRunner", "ProcessExecutionResult", "ProcessRunnerError",
                "ProcessTimeoutError", "ProcessExecutionError", "PromptHasher",
-               "StageExecutionRecord", "TelemetryPort", "NullTelemetryAdapter"}
+               "StageExecutionRecord", "TelemetryPort", "NullTelemetryAdapter",
+               "build_default_validation_engine", "StronglyTypedTextExtractor",
+               "PolymorphicValidationEngine", "StructuralEquationValidator",
+               "PassthroughIntegrityValidator", "TesseractProvider"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -152,8 +155,15 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "apps.api", "apps.api.server", "apps.ocr_workers", "apps.ocr_workers.router",
                        "infra.redis", "infra.redis.queues", "core.utils.config", "core.utils.time",
                        "core.validation.error_taxonomy", "core.validation.latex_validator",
-                       "core.validation.math_validator"}
-    for package in ("tools/evaluation/execution", "apps/api", "apps/ocr_workers", "infra/redis"):
+                       "core.validation.math_validator", "core.validation.interfaces",
+                       "core.validation.ast", "core.validation.ast.engine",
+                       "core.validation.ast.extractors", "core.validation.ast.factory",
+                       "core.validation.ast.models", "core.validation.ast.protocols",
+                       "core.validation.ast.validators", "core.validation.ast.validators.strategy",
+                       "core.validation.ast.validators.structural",
+                       "infra.extraction.providers.tesseract_provider"}
+    for package in ("tools/evaluation/execution", "apps/api", "apps/ocr_workers", "infra/redis",
+                    "core/validation/ast", "core/validation/ast/validators"):
         assert not (ROOT / package / "__init__.py").exists(), package
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
