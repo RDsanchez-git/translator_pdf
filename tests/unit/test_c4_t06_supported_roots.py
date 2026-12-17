@@ -101,7 +101,10 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                "AtomicNodeTooLargeException", "ChunkConstructionException",
                "RuntimeContextMappingProvider", "TextNormalizer", "NormalizationPipeline",
                "NormalizationDomain", "NormalizationPolicyRegistry", "bootstrap_normalization_layer",
-               "NormalizerTrace", "NormalizationReport", "NormalizationEvent"}
+               "NormalizerTrace", "NormalizationReport", "NormalizationEvent",
+               "ExternalProcessRunner", "ProcessExecutionResult", "ProcessRunnerError",
+               "ProcessTimeoutError", "ProcessExecutionError", "PromptHasher",
+               "StageExecutionRecord", "TelemetryPort", "NullTelemetryAdapter"}
     retired_modules = {"core.pipeline.orchestrator", "core.pipeline.job",
                        "core.pipeline.state_projection", "core.pipeline.state_store",
                        "core.metrics.exporters", "apps.llm_workers.__main__",
@@ -143,7 +146,15 @@ def test_t06_retired_r1_symbols_have_no_source_references():
                        "core.context.runtime_provider", "core.normalization.bootstrap",
                        "core.normalization.pipeline", "core.normalization.registry",
                        "core.normalization.normalizer", "core.normalization.html_decoder",
-                       "core.normalization.unicode"}
+                       "core.normalization.unicode", "tools.evaluation.execution",
+                       "tools.evaluation.execution.process_runner", "tools.evaluation.execution.errors",
+                       "core.metrics.metrics", "core.telemetry.ports", "core.prompting.hasher",
+                       "apps.api", "apps.api.server", "apps.ocr_workers", "apps.ocr_workers.router",
+                       "infra.redis", "infra.redis.queues", "core.utils.config", "core.utils.time",
+                       "core.validation.error_taxonomy", "core.validation.latex_validator",
+                       "core.validation.math_validator"}
+    for package in ("tools/evaluation/execution", "apps/api", "apps/ocr_workers", "infra/redis"):
+        assert not (ROOT / package / "__init__.py").exists(), package
     for ddl in ("schema.sql", "schema_fsm.sql", "schema_queue.sql",
                 "schema_event.sql", "schema_materialized.sql"):
         assert not (ROOT / "infra" / "db" / ddl).exists(), ddl
