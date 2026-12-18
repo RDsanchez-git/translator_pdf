@@ -24,6 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).absolute().parents[2]))
 
 from core.chunking.protected_unit import identity
+from core.extraction.document_evidence import image_suffix
 from infra.adapters import mineru_host as host
 
 COMPILER = (2736640, "37659e30ba4537584b6418de22ce310247128edbc1481fc97fd9b24260f11caf")
@@ -111,8 +112,8 @@ def _input_files(confirmed: str, composition: str, tex: bytes,
     names = tuple(name for name, _ in assets)
     host.require(names == tuple(sorted(set(names))), "asset order or uniqueness differs")
     for name, data in assets:
-        host.require(type(data) is bytes and name == "assets/" + _sha(data) + ".jpg"
-                     and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"),
+        host.require(type(data) is bytes and bool(image_suffix(data))
+                     and name == "assets/" + _sha(data) + image_suffix(data),
                      "asset identity differs")
     host.require(composition == identity({"contract": "r5.recovered-composition.v1",
                  "confirmed_input": confirmed, "tex": _sha(tex),
@@ -129,7 +130,7 @@ def _verify_inputs(work: Path, request: dict[str, Any]) -> None:
     files = request["files"]
     host.require(isinstance(files, dict) and "document.tex" in files
                  and all(name == "document.tex" or
-                         re.fullmatch(r"assets/[0-9a-f]{64}\.jpg", name) is not None
+                         re.fullmatch(r"assets/[0-9a-f]{64}\.(?:jpg|png)", name) is not None
                          for name in files), "invalid staged input names")
     assets = tuple((name, _read(work / name)) for name in sorted(files)
                    if name != "document.tex")

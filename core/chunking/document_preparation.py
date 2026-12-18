@@ -89,7 +89,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     prepared: list[PreparedBlock] = []
     continuations: dict[int, list[ProtectedUnit]] = {}
     leader: int | None = None
-    for block, decision in zip(evidence.blocks, decisions):
+    for index, (block, decision) in enumerate(zip(evidence.blocks, decisions)):
         require(decision.action in _ACTIONS and isinstance(decision.reason, str)
                 and bool(decision.reason.strip()), "invalid block decision")
         descendants = children.get(block.locator, [])
@@ -108,11 +108,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
             code = (block.role == "code" and block.parent is None and not block.spans
-                    and block.asset_path is None and block.literal is not None
-                    and bool(block.literal.strip()))
-            if code and block.literal is not None:
-                require(block.literal.isascii() and all(c.isprintable() or c in "\n\r\t"
-                                                        for c in block.literal), "unsupported code characters")
+                    and block.literal is None and block.bbox is not None
+                    and block.asset_path == f"code/{index}.png")
             require(not descendants and (visual or folio or code), "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
@@ -176,7 +173,7 @@ def prepare_observed_document(
         else:
             action = "unresolved"
         decisions.append(BlockDecision(block.locator, action, "observed-role:" + action))
-    warning = "Código extraído sin traducir. Verificar sangría y contenido con el original."
+    warning = "Código conservado como imagen. Verificar límites del recorte con el original."
     if any(b.role == "code" for b in evidence.blocks) and warning not in scientific_problems:
         scientific_problems += (warning,)
     plan = identity({

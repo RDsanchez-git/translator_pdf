@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text
 from core.compiler.rendering.latex_text import LatexEscaper
-from core.extraction.document_evidence import ObservedBlock, ObservedPage
+from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
 
 # Restricted active math vocabulary, not a semantic parser or TeX sandbox.
 _GREEK = {
@@ -277,7 +277,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
-    Stage the exact evidence JPEGs separately under assets/<sha256>.jpg.
+    Stage the exact evidence images separately under assets/<sha256>.<suffix>.
     """
     class_options, geometry_options, body_width_bp = resolve_presentation(
         paper, orientation, font_size, margin_mm, navigation, binding_mm, two_sided,
@@ -297,10 +297,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     assets: dict[str, str] = {}
     for asset in evidence.assets:
         blob = asset.evidence
-        require(sha256(blob.data).hexdigest() == blob.sha256
-                and blob.data.startswith(b"\xff\xd8\xff") and blob.data.endswith(b"\xff\xd9"),
-                "asset identity or JPEG envelope mismatch")
-        assets[asset.path] = blob.sha256
+        suffix = image_suffix(blob.data)
+        require(sha256(blob.data).hexdigest() == blob.sha256 and bool(suffix)
+                and (suffix == ".png") == asset.path.startswith("code/"),
+                "asset identity or image envelope mismatch")
+        assets[asset.path] = blob.sha256 + suffix
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)
     preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
@@ -389,15 +390,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "code" and block.literal is not None:
-                # Never let source text participate in TeX parsing, even as a delimiter.
-                lines.append(r"{\small Código extraído sin traducir. Verificar sangría con el original.\par}")
-                lines.append(r"{\small\ttfamily\raggedright")
-                for row in block.literal.expandtabs(4).splitlines():
-                    glyphs = (r"\ " if c == " " else LatexEscaper.escape(c) for c in row)
-                    lines.append(r"\noindent\strut " + r"\allowbreak{}".join(glyphs) + r"\par")
-                lines.append("}")
-            elif block.role == "page_number":
+            if block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
                 validate_text(literal, prose=True)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
@@ -408,7 +401,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append("% visual scale: source bbox absent; development bound")
                 options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
-                             + assets[block.asset_path] + r".jpg}}\par")
+                             + assets[block.asset_path] + r"}}\par")
         else:
             raise ValueError("unresolved composition block")
     if group is not None:

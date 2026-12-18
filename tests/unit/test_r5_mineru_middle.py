@@ -5,7 +5,7 @@ import json
 import fitz
 import pytest
 
-from infra.adapters.mineru_middle import PROFILE, EvidenceError, adapt_mineru_middle
+from infra.adapters.mineru_middle import PROFILE, EvidenceError, adapt_mineru_middle, _rgb_has_variation
 
 pytestmark = pytest.mark.unit
 
@@ -302,17 +302,84 @@ def test_review_rejects_tampered_snapshot(tmp_path):
     assert aggregate.read_bytes() == original_aggregate
 
 
-def test_code_listing_is_literal_and_only_single_matching_body_is_supported():
+def test_code_uses_source_pixels_only_for_one_matching_body():
     pdf, middle = _fixture()
     blocks = middle["pages"][0]["blocks"]
-    box = [0.1, 0.4, 0.9, 0.6]
-    literal = "if x:\n    print(x)"
+    box = [0.1, 0.06, 0.6, 0.1]
+    literal = "wrong transcript α"
     body = dict(type="code_body", index=3, bbox=box, content=literal)
     listing = dict(type="code", index=3, bbox=box, content=[body], sub_type="code", guess_lang="txt")
     blocks.append(listing)
-    block = adapt_mineru_middle(**_kwargs(pdf, middle)).blocks[-1]
-    assert (block.role, block.literal, block.spans, block.asset_path) == ("code", literal, (), None)
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle))
+    block = evidence.blocks[-1]
+    asset = evidence.assets[-1]
+    assert (block.role, block.literal, block.spans, block.asset_path) == ("code", None, (), asset.path)
+    assert asset.path.endswith(".png") and asset.evidence.sha256 == _sha(asset.evidence.data)
+    pixmap = fitz.Pixmap(asset.evidence.data)
+    assert pixmap.width == 1225 and pixmap.height in (127, 128)
+    assert min(pixmap.samples) < 100
+    body["content"] = r"\input{file}"
+    assert adapt_mineru_middle(**_kwargs(pdf, middle)).assets[-1] == asset
+    for bad in (None, [0.1, 0.4, 0.9, 0.6]):
+        listing["bbox"] = body["bbox"] = bad
+        with pytest.raises(EvidenceError, match="unsupported code|invalid top-level order"):
+            adapt_mineru_middle(**_kwargs(pdf, middle))
+    listing["bbox"] = body["bbox"] = box
     for children in ([body, body], [dict(body, index=4)], [dict(body, type="text")]):
         listing["content"] = children
         with pytest.raises(EvidenceError, match="unsupported code"):
             adapt_mineru_middle(**_kwargs(pdf, middle))
+
+
+def test_rgb_visibility_ignores_nonvisual_row_padding():
+    # Three RGB pixels require 9 bytes of content, but a synthetic stride uses 12.
+    blank_row = b"\xff" * 9 + b"\x00" * 3
+    blank = blank_row * 2
+    assert blank.count(blank[:1]) != len(blank)  # Old check falsely admitted padding.
+    assert not _rgb_has_variation(3, 2, 12, blank)
+    assert not _rgb_has_variation(3, 2, 9, bytes((20, 80, 180)) * 6)
+    visible_row = b"\xff" * 6 + b"\x00" * 3 + b"\x00" * 3
+    assert _rgb_has_variation(3, 2, 12, blank_row + visible_row)
+    with pytest.raises(EvidenceError, match="invalid RGB bitmap layout"):
+        _rgb_has_variation(3, 2, 8, blank)
+
+
+def test_blank_source_region_is_rejected_even_with_mismatched_native_transcript():
+    pdf, middle = _fixture()
+    box = [0.1, 0.4, 0.6, 0.5]  # No visible content in the source PDF.
+    body = dict(type="code_body", index=3, bbox=box, content="print('imaginary')")
+    middle["pages"][0]["blocks"].append(
+        dict(type="code", index=3, bbox=box, content=[body], sub_type="code", guess_lang="py"))
+    with pytest.raises(EvidenceError, match="unsupported code crop"):
+        adapt_mineru_middle(**_kwargs(pdf, middle))
+
+
+def test_code_crop_keeps_source_content_and_excludes_adjacent_region():
+    with fitz.open() as original:
+        page = original.new_page(width=612, height=792)
+        page.insert_text((88, 98), "if True:", fontname="cour", fontsize=12)
+        page.insert_text((88, 113), "    print('code')", fontname="cour", fontsize=12)
+        page.insert_text((350, 98), "ADJACENT", fontname="cour", fontsize=12,
+                         color=(0, 0, 1))
+        page.draw_rect(fitz.Rect(90, 119, 105, 128),
+                       color=(1, 0, 0), fill=(1, 0, 0))
+        page.draw_rect(fitz.Rect(350, 119, 365, 128),
+                       color=(0, 0, 1), fill=(0, 0, 1))
+        source_pdf = original.tobytes()
+    _, middle = _fixture()
+    box = [0.1, 0.08, 0.5, 0.17]  # Code and red sentinel, not blue neighbor.
+    body = dict(type="code_body", index=3, bbox=box, content="unreliable transcript")
+    middle["pages"][0]["blocks"].append(
+        dict(type="code", index=3, bbox=box, content=[body], sub_type="code", guess_lang="py"))
+    out = adapt_mineru_middle(**_kwargs(source_pdf, middle))
+    assert out.blocks[-1].asset_path == out.assets[-1].path
+    image = fitz.Pixmap(out.assets[-1].evidence.data)
+    assert image.n == 3
+    rgb = image.samples
+    samples = (rgb[i:i + 3] for i in range(0, len(rgb), 3))
+    has_code_ink = has_red_sentinel = has_blue_neighbor = False
+    for r, g, b in samples:
+        has_code_ink |= max(r, g, b) < 80
+        has_red_sentinel |= r > 170 and g < 80 and b < 80
+        has_blue_neighbor |= b > 170 and r < 80 and g < 80
+    assert has_code_ink and has_red_sentinel and not has_blue_neighbor
