@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -88,3 +89,44 @@ class TestWindowsDev(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "installed bytes"):
                 dev.activate(new, self.site, root, a.name)
             self.assertEqual(cmd.read_bytes(), baseline)
+
+    def test_rollback_with_distinct_packaged_activators(self):
+        root = self.root / "releases"
+        update = self.root / "update.zip"
+        extra = "apps/bootstrap/extra.py"
+
+        def blob(path):
+            if path == extra:
+                return b"FEATURE = True\n"
+            data = (ROOT / path).read_bytes()
+            if path == "tools/windows_dev.py":
+                anchor = b"apps/bootstrap/__init__.py"
+                return data.replace(anchor, anchor + b"\n" + extra.encode(), 1)
+            return data
+
+        # Build B and execute both ZIPs' own functions, without invoking the Windows CLI.
+        from unittest.mock import patch
+        with patch.object(dev, "SOURCES", [*dev.SOURCES, extra]):
+            dev.package(update, "b" * 40, blob)
+        first = runpy.run_path(str(self.archive))
+        second = runpy.run_path(str(update))
+        with ZipFile(self.archive) as old, ZipFile(update) as new:
+            a = first["install"](old, self.site, root)
+            b = second["install"](new, self.site, root)
+            self.assertFalse((a / extra).exists())
+            self.assertEqual((b / extra).read_bytes(), blob(extra))
+            cmd = first["activate"](old, self.site, root, None)
+            before = cmd.read_bytes()
+            with self.assertRaisesRegex(ValueError, "incompatible inventory"):
+                first["activate"](new, self.site, root, a.name)
+            self.assertEqual(cmd.read_bytes(), before)
+            second["activate"](new, self.site, root, a.name)
+            with self.assertRaisesRegex(ValueError, "incompatible inventory"):
+                second["activate"](old, self.site, root, b.name)
+            self.assertEqual(cmd.read_bytes(), dev.launcher(b.name))
+            first["activate"](old, self.site, root, b.name)
+            self.assertEqual(cmd.read_bytes(), before)
+            (b / extra).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "installed bytes"):
+                second["activate"](new, self.site, root, a.name)
+            self.assertEqual(cmd.read_bytes(), before)

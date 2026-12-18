@@ -118,7 +118,10 @@ def payload(archive: ZipFile, site: Path) -> tuple[str, dict[str, bytes]]:
     name = info["release"]
     launcher(name)  # Validate before using the release as a directory name.
     files = {"release.json": raw}
-    for path in [*SOURCES, "translator.cmd", "launch.py"]:
+    expected = [*SOURCES, "translator.cmd", "launch.py"]
+    if set(info["files"]) != set(expected):
+        raise ValueError("incompatible inventory: use the target release's activator")
+    for path in expected:
         data = archive.read(path)
         if hashlib.sha256(data).hexdigest() != info["files"][path]:
             raise ValueError("release digest mismatch: " + path)
