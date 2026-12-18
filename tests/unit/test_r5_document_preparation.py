@@ -2407,7 +2407,7 @@ def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, mo
     assert not any(p.exists() for p in (invocation.output, generation, workspace))
 
 
-@pytest.mark.parametrize("fault", ["prepare_config", "measure_profile", "translate_profile",
+@pytest.mark.parametrize("fault", ["prepare_config", "layout", "measure_profile", "translate_profile",
                                   "compose_profile", "compile_config", "compiler_missing",
                                   "compile_unauthorized", "composition_pin"])
 def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, tmp_path, monkeypatch, fault):
@@ -2429,7 +2429,15 @@ def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, t
 
     monkeypatch.setattr(translation_factory, "translate_native_document", forbidden)
     before = _authority_snapshot()
-    if fault == "prepare_config":
+    if fault == "layout":
+        monkeypatch.setattr(translation_factory, "measure_native_document", forbidden)
+        bad = replace(document.evidence.blocks[0], reported_anchor="unsupported")
+        invalid = replace(document, evidence=replace(document.evidence, blocks=(bad, *document.evidence.blocks[1:])))
+        with pytest.raises(ValueError, match="unsupported locator"):
+            pipeline.measure_configured_pdf(config, invalid, vocab, folder, b"", pin)
+        with pytest.raises(ValueError, match="unsupported locator"):
+            pipeline.translate_configured_pdf(config, invalid, vocab, folder, pin, mandates, tmp_path)
+    elif fault == "prepare_config":
         bad = replace(config, translation=replace(config.translation, profile="unadmitted"))
         invocation = MinerUInvocation(tmp_path / "capture-new", tmp_path / "preflight",
                                       "c" * 64, True, True, True, True)

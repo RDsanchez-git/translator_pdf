@@ -432,7 +432,9 @@ def _result(root: Path, request: dict[str, Any], request_pin: str, *,
             host.require(_rerun(_read(folder / "document.log")), "unjustified second pass")
     final = root / f"pass_{passes}"
     receipt = _pdf_record(work)
-    rerun = _rerun(_read(work / "document.log"))
+    log = _read(work / "document.log")
+    host.require(not re.search(rb"(?m)^Missing character:", log), "compiler missing glyph")
+    rerun = _rerun(log)
     host.require(receipt == _pdf_record(final)
                  and all(_record(work / name) == _record(final / name) for name in OUTPUTS)
                  and (closed or _fls_inventory(work, work, request["files"]) ==

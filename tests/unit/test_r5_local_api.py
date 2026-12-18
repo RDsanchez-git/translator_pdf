@@ -185,6 +185,16 @@ class LocalApiTest(TestCase):
                 if state == "DELIVERED":
                     self.assertEqual(report["artifact"]["sha256"], "a"*64)
 
+    def test_cli_composition_reasons_are_closed(self):
+        for detail, reason in (("compiler missing glyph", "MISSING_GLYPH"),
+                               ("[R5-UNIT-001] unsupported active math token", "UNSUPPORTED_MATH"),
+                               ("compiler missing glyph private", "SEE_LOCAL_EVIDENCE")):
+            result = api.pipeline.DocumentOperationResult("compilation", "BLOCKED", reason=detail)
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual((row["exit_code"], row["reason"]), (5, reason))
+            self.assertNotIn("private", str(row))
+
     def test_cli_block_location_without_native_payload(self):
         for kind, reason in (("code", "UNSUPPORTED_CODE_BLOCK"), ("private", "UNSUPPORTED_BLOCK")):
             result = api.pipeline.DocumentOperationResult(

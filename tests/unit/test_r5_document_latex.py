@@ -263,9 +263,10 @@ def test_common_typography_and_language(subject):
         assert "\\" + penalty + "=10000" in tex
 
 
-def test_heading_requires_observed_level(subject):
+@pytest.mark.parametrize("level", [None, 0, 7, True])
+def test_heading_requires_observed_level(subject, level):
     doc, restored, objectives = subject
-    blocks = (replace(doc.evidence.blocks[0], reported_level=None), *doc.evidence.blocks[1:])
+    blocks = (replace(doc.evidence.blocks[0], reported_level=level), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     with pytest.raises(ValueError, match="unsupported heading level"):
         render_document(doc, restored, objectives)
@@ -469,6 +470,7 @@ def test_invalid_page_configuration(paper, orientation, font_size, margin, reaso
 
 @pytest.mark.parametrize("levels,expected", [
     ((1, 2, 3, 2, 3, 1, 2), (0, 1, 2, 1, 2, 0, 1)),
+    ((2, 3, 4, 5, 6, 4), (0, 1, 2, 3, 4, 2)),
     ((2, 3, 2, 3), (0, 1, 0, 1)),
     ((1, 3, 2, 3), (0, 0, 0, 1)),
     ((3, 3, 1), (0, 0, 0)),
@@ -498,6 +500,9 @@ def test_hierarchical_navigation_observed_levels(subject, levels, expected):
         f"r5.heading.pages.0.blocks.{i}" for i, level in enumerate(levels) if level >= 0)
     assert hierarchical.count("% source ") == len(blocks)
     assert hierarchical.count(FORMULA) == sum(level < 0 for level in levels)
+    if max(levels) > 3:
+        assert "bookmarksdepth=5" in hierarchical
+        hierarchical = hierarchical.replace(",bookmarksdepth=5", "")
     assert re.sub(r"\\pdfbookmark\[\d+\]", lambda _: r"\pdfbookmark[0]", hierarchical) == flat
 
 
@@ -717,3 +722,46 @@ def test_variable_continuation_offsets(subject):
                        pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)))
     unit, = prepare(evidence, ("translate", "continue")).require_complete_units()
     assert "Use {v0} and {v1}." in prepare_objective(unit).user_message
+
+
+def test_math_symbols_across_prose_and_typed_formula(subject):
+    from core.chunking.protected_unit import GREEK_VARIABLES, MATH_SYMBOLS
+    from core.compiler.rendering.document_latex import _SYMBOLS, validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    assert set(_SYMBOLS) == set(GREEK_VARIABLES + MATH_SYMBOLS)
+    for char, name in _SYMBOLS.items():
+        assert _math(char) == _math("-" if char == "−" else "\\" + name)
+    paragraph = block(0, "text", spans=(span("/p", "text", "If α≤β, use "),
+                                        span("/m", "math", "γx_1≠δ−2")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "If {v0}{v1}{v2}, use {v3}" in obj.user_message
+    reply = "Si {v0}{v1}{v2}, usar {v3}"
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert r"Si \(\alpha\)\(\leq\)\(\beta\), usar \(\gamma x_1\neq\delta-2\)" in tex
+    for replacement in ("", "≥", "{v1}≤", "{v2}", "{v1}{v1}"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("{v1}", replacement), obj.digest)
+
+
+@pytest.mark.parametrize("formula", [r"\α", r"β\input{a}", "x≤☃", r"\left(α\right]"])
+def test_unsupported_fragment_fails_without_translation(subject, formula):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Given "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    with pytest.raises(ValueError):
+        validate_render_inputs(doc, 400)
+
+def test_page_regression_blocks_layout_before_translation(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    blocks = (replace(doc.evidence.blocks[0], page_number=2), *doc.evidence.blocks[1:])
+    evidence = replace(doc.evidence, blocks=blocks, pages=(*doc.evidence.pages, ObservedPage(2, 600, 800)))
+    with pytest.raises(ValueError, match="page order"):
+        validate_render_inputs(replace(doc, evidence=evidence), 400)

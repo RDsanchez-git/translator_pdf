@@ -206,8 +206,10 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
 
 # Closed alphabet for isolated variables, not a parser for words or formulae.
 GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"
-_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>≤≥±×−"""
-ISOLATED_VARIABLE = re.compile(rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])")
+MATH_SYMBOLS = "≤≥≠≈±×÷−∞∈∉⊂⊆∪∩→↔⇒⇔⊥∂∇"
+_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>""" + MATH_SYMBOLS
+ISOLATED_VARIABLE = re.compile(
+    rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])|[{MATH_SYMBOLS}]")
 
 
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:

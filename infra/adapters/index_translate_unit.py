@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 
 from core.chunking.protected_unit import (
-    GREEK_VARIABLES, ISOLATED_VARIABLE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
+    ISOLATED_VARIABLE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
     identity, require, validate_text,
 )
 
@@ -80,7 +80,7 @@ def restore_objective(objective: PreparedObjective, response: str,
     matches = tuple(_MARKER.finditer(response))
     require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")
-    if any(p.kind == "math" and len(p.raw) == 1 and p.raw in GREEK_VARIABLES for p in protected):
+    if any(p.kind == "math" and ISOLATED_VARIABLE.search(p.raw) for p in protected):
         require(not ISOLATED_VARIABLE.search(_MARKER.sub(" ", response)),
                 "unexpected unprotected variable")
     spans: list[RestoredSpan] = []

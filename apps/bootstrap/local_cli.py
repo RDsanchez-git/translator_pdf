@@ -69,10 +69,21 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "generation RAM guard not remediated": "LOW_RAM",
             "unresolved translation attempt": "UNRESOLVED_TRANSLATION",
             "dossier exists without retained confirmation pin": "MISSING_CONFIRMATION",
+            "compiler missing glyph": "MISSING_GLYPH",
+            "unsupported active math token": "UNSUPPORTED_MATH",
+            "unsupported active math command": "UNSUPPORTED_MATH",
+            "unsupported active math": "UNSUPPORTED_MATH",
+            "unsupported literal URL": "UNSUPPORTED_LINK",
+            "document page order differs": "PAGE_ORDER",
+            "noncontiguous document group": "NONCONTIGUOUS_GROUP",
+            "unsupported heading level": "UNSUPPORTED_HEADING",
+            "unsupported locator/anchor/continuation": "UNSUPPORTED_STRUCTURE",
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
         if report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
+        elif report["reason"] == "MISSING_GLYPH":
+            report["message"] = "El compilador informó caracteres ausentes. Conservá el expediente."
         # Expose only controlled categories and numeric coordinates, never native text.
         match = re.fullmatch(
             r"\[R5-EXTRACT-001\] (unsupported block type [a-z_]+ at|unsupported code (?:body|group|crop)) "

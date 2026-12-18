@@ -9,7 +9,9 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
-from core.chunking.protected_unit import ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text
+from core.chunking.protected_unit import (
+    GREEK_VARIABLES, MATH_SYMBOLS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
+)
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
 
@@ -22,9 +24,17 @@ _GREEK = {
     "Γ": "Gamma", "Δ": "Delta", "Θ": "Theta", "Λ": "Lambda", "Ξ": "Xi", "Π": "Pi",
     "Σ": "Sigma", "Υ": "Upsilon", "Φ": "Phi", "Ψ": "Psi", "Ω": "Omega",
 }
-_TOKEN = re.compile(r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
-_COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
-                       r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
+_SYMBOLS = {
+    **_GREEK, "≤": "leq", "≥": "geq", "≠": "neq", "≈": "approx", "±": "pm",
+    "×": "times", "÷": "div", "−": "-", "∞": "infty", "∈": "in", "∉": "notin",
+    "⊂": "subset", "⊆": "subseteq", "∪": "cup", "∩": "cap", "→": "to",
+    "↔": "leftrightarrow", "⇒": "Rightarrow", "⇔": "Leftrightarrow",
+    "⊥": "perp", "∂": "partial", "∇": "nabla",
+}
+_TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_SYMBOLS}]|"
+                    r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
+_COMMANDS = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\top", r"\cdot", r"\;",
+             *("\\" + name for name in _SYMBOLS.values() if name != "-")}
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
 # Native article/geometry sizes, in mm before orientation is applied.
@@ -95,8 +105,6 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 def _math(value: str) -> str:
     validate_text(value, prose=False)
     require("^^" not in value and bool(value.strip()), "unsupported active math")
-    if value in _GREEK:
-        return "\\(\\" + _GREEK[value] + r"\)"
     tokens = _TOKEN.findall(value)
     require("".join(tokens) == value, "unsupported active math token")
     tokens = [token for token in tokens if token != " "]
@@ -145,7 +153,15 @@ def _math(value: str) -> str:
                 cell = True
         i += 1
     require(not stack and columns == 0, "unbalanced active math")
-    return r"\(" + value + r"\)"
+    # Tokenize before substitution so a stray backslash cannot introduce a command.
+    def symbol(match: re.Match[str]) -> str:
+        name = _SYMBOLS[match[0]]
+        if name == "-":
+            return name
+        following = value[match.end():match.end() + 1]
+        return "\\" + name + (" " if following.isascii() and following.isalpha() else "")
+
+    return r"\(" + re.sub(rf"[{GREEK_VARIABLES}{MATH_SYMBOLS}]", symbol, value) + r"\)"
 
 
 def _url(value: str) -> str:
@@ -171,22 +187,22 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
                 and span.kind == piece.kind and span.locator == piece.selection.locator
                 and span.text == piece.selection.adjudicated == piece.raw, "protected occurrence mismatch")
     require(any(s.kind == "text" and s.text.strip() for s in restored.spans), "missing translated prose")
-    fragments: list[str] = []
     for span in restored.spans:
         if span.kind == "text":
             require(span.locator is None and span.occurrence is None, "unexpected prose provenance")
-            validate_text(span.text, prose=True)
-            fragments.append(LatexEscaper.escape(span.text))
-        elif span.kind == "math":
-            fragments.append(_math(span.text))
-        elif span.kind == "subscript":
-            validate_text(span.text, prose=True)
-            fragments.append(r"\textsubscript{" + LatexEscaper.escape(span.text) + "}")
-        elif span.kind == "link":
-            fragments.append(_url(span.text))
-        else:
-            raise ValueError("unsupported restored kind")
-    return "".join(fragments)
+    return "".join(_fragment(span.kind, span.text) for span in restored.spans)
+
+
+def _fragment(kind: str, text: str) -> str:
+    if kind == "math":
+        return _math(text)
+    if kind == "link":
+        return _url(text)
+    validate_text(text, prose=True)
+    if kind == "subscript":
+        return r"\textsubscript{" + LatexEscaper.escape(text) + "}"
+    require(kind == "text", "unsupported restored kind")
+    return LatexEscaper.escape(text)
 
 
 def _page_configuration(paper: Paper, orientation: Orientation, font_size: int,
@@ -267,6 +283,57 @@ def resolve_presentation(
         paper, orientation, font_size, margin_mm, binding_mm=binding_mm, two_sided=two_sided)
 
 
+_HEADINGS = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*",
+             4: r"\bfseries\itshape", 5: r"\itshape", 6: r"\small\itshape"}
+
+
+def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
+    evidence = document.evidence
+    assets: dict[str, str] = {}
+    for asset in evidence.assets:
+        blob = asset.evidence
+        suffix = image_suffix(blob.data)
+        require(sha256(blob.data).hexdigest() == blob.sha256 and bool(suffix)
+                and (suffix == ".png") == asset.path.startswith("code/"),
+                "asset identity or image envelope mismatch")
+        assets[asset.path] = blob.sha256 + suffix
+    visuals: dict[str, tuple[str, str]] = {}
+    group: str | None = None
+    page = 0
+    for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
+        require(block.page_number >= page, "document page order differs")
+        page = block.page_number
+        require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
+                and (block.reported_continuation is not True or prepared.decision.action == "continue"),
+                "unsupported locator/anchor/continuation")
+        if block.parent is None:
+            group = block.locator if prepared.decision.action == "group" else None
+        else:
+            require(block.parent == group, "noncontiguous document group")
+        if block.role in ("heading", "document_title"):
+            level = block.reported_level
+            require(type(level) is int and level in _HEADINGS
+                    and (block.role != "document_title" or level == 1), "unsupported heading level")
+        if prepared.decision.action == "preserve":
+            if block.role == "page_number":
+                validate_text("".join(s.text for s in block.spans), prose=True)
+            else:
+                if block.asset_path is None or block.asset_path not in assets:
+                    raise ValueError("missing visual asset")
+                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
+                visuals[block.locator] = assets[block.asset_path], options
+    return visuals
+
+
+def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> None:
+    """Check only immutable inputs. Never fabricate translations or authorize a compiler."""
+    _layout(document, body_width_bp)
+    for unit in document.require_complete_units():
+        for piece in unit.pieces:
+            if piece.kind != "text":
+                _fragment(piece.kind, piece.raw)
+
+
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
                     objectives: tuple[str, ...], *, paper: Paper = "a4",
                     orientation: Orientation = "portrait", font_size: int = 11,
@@ -294,17 +361,13 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     rendered = {u.block_locator: _unit(u, r, o)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
-    assets: dict[str, str] = {}
-    for asset in evidence.assets:
-        blob = asset.evidence
-        suffix = image_suffix(blob.data)
-        require(sha256(blob.data).hexdigest() == blob.sha256 and bool(suffix)
-                and (suffix == ".png") == asset.path.startswith("code/"),
-                "asset identity or image envelope mismatch")
-        assets[asset.path] = blob.sha256 + suffix
+    assets = _layout(document, body_width_bp)
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)
     preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
+    if navigation == "hierarchical" and any((b.reported_level or 0) > 3 for b in evidence.blocks):
+        # hyperref otherwise omits deep bookmarks even when explicitly emitted.
+        preamble = preamble.replace("unicode,hidelinks", "unicode,hidelinks,bookmarksdepth=5")
     if page_numbering != "arabic":
         preamble = preamble.replace(r"\begin{document}", r"\begin{document}" + "\n"
                                     + r"\pagenumbering{" + page_numbering + "}")
@@ -312,13 +375,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     group: str | None = None
     bookmark_path: list[int] = []
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
-        require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
-                and (block.reported_continuation is not True or prepared.decision.action == "continue"),
-                "unsupported locator/anchor/continuation")
         if block.parent is None and group is not None:
             lines.append(r"\end{sourcegroup}")
             group = None
-        require(block.parent == group, "noncontiguous document group")
         action = prepared.decision.action
         if action == "continue":
             # All member provenance is emitted at the paragraph leader.
@@ -333,11 +392,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             body = rendered[block.locator]
             if block.role in ("heading", "document_title"):
                 level = block.reported_level
-                if level is None:
-                    raise ValueError("unsupported heading level")
-                command = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*"}.get(level)
-                if command is None:
-                    raise ValueError("unsupported heading level")
+                assert level is not None
+                command = _HEADINGS[level]
                 if block.role == "document_title":
                     lines.append(r"\begin{center}")
                 spans = restorations[block.locator].spans
@@ -369,7 +425,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"\end{center}")
                 else:
                     anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
-                    lines.append(command + "{" + anchor + body + "}")
+                    if level <= 3:
+                        lines.append(command + "{" + anchor + body + "}")
+                    else:
+                        # Avoid article's run-in headings swallowing the next block.
+                        lines.append("{" + command + " " + anchor + body + r"\par}\nobreak")
                     if bookmark is None:
                         lines.append("% navigation: heading PDF string not supported")
             else:
@@ -392,16 +452,14 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         elif action == "preserve":
             if block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
-                validate_text(literal, prose=True)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
             else:
-                if block.asset_path is None or block.asset_path not in assets:
-                    raise ValueError("missing visual asset")
+                assert block.asset_path is not None
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
-                options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
+                filename, options = assets[block.locator]
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
-                             + assets[block.asset_path] + r"}}\par")
+                             + filename + r"}}\par")
         else:
             raise ValueError("unresolved composition block")
     if group is not None:

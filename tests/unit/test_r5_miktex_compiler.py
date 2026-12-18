@@ -43,7 +43,7 @@ def staged(tmp_path, monkeypatch):
     return root, request
 
 
-def synthetic_run(root, request, monkeypatch, warnings, *, fail=False, timeout=False):
+def synthetic_run(root, request, monkeypatch, warnings, *, fail=False, timeout=False, diagnostic=""):
     calls = []
 
     def run(command, **kwargs):
@@ -61,7 +61,7 @@ def synthetic_run(root, request, monkeypatch, warnings, *, fail=False, timeout=F
         log = f"Output written on document.pdf (1 page, {len(pdf)} bytes)\n"
         if warnings[len(calls) - 1]:
             log += "LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right.\n"
-        (work / "document.log").write_text(log, encoding="utf-8")
+        (work / "document.log").write_text(log + diagnostic, encoding="utf-8")
         fls = "PWD " + str(work) + "\n" + "".join("INPUT " + name + "\n" for name in request["files"])
         (work / "document.fls").write_text(fls + "OUTPUT document.pdf\n", encoding="utf-8")
         (work / "packages.txt").write_text("synthetic", encoding="utf-8")
@@ -590,3 +590,15 @@ def test_abrupt_pdf_publication_recovers_closed_bytes(staged, monkeypatch, phase
     assert tuple(root.parent.glob(".r5-pdf-*.tmp")) == (abandoned,)
     assert abandoned.read_bytes() == raw and _file_identity(abandoned) == abandoned_identity
     assert dossier_snapshot(root) == before
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_missing_character_blocks_acceptance_even_with_valid_pdf(staged, monkeypatch, closed):
+    root, request = staged
+    calls = synthetic_run(root, request, monkeypatch, (False,),
+                          diagnostic="Missing character: There is no X in font test!\n")
+    result = c._passes(root, request, "test")
+    c._write(root / "worker_result.json", c._json({"request": "pin", **result}))
+    with pytest.raises(RuntimeError, match="compiler missing glyph"):
+        c._result(root, request, "pin", closed=closed)
+    assert len(calls) == 1
