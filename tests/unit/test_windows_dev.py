@@ -63,3 +63,28 @@ class TestWindowsDev(unittest.TestCase):
         with ZipFile(altered) as z, self.assertRaisesRegex(ValueError, "release digest"):
             dev.install(z, self.site, self.root)
         self.assertFalse(list(self.root.glob("0.1.0-*")))
+
+    def test_select_and_rollback_preserve_releases(self):
+        from apps.bootstrap.local_api import BusyError, _process_gate
+        root = self.root / "releases"
+        update = self.root / "update.zip"
+        dev.package(update, "b" * 40, lambda p: (ROOT / p).read_bytes())
+        with ZipFile(self.archive) as old, ZipFile(update) as new:
+            a = dev.install(old, self.site, root)
+            b = dev.install(new, self.site, root)
+            cmd = dev.activate(old, self.site, root, None)
+            baseline = cmd.read_bytes()
+            with _process_gate(), self.assertRaises(BusyError):
+                dev.activate(new, self.site, root, a.name)
+            with self.assertRaisesRegex(ValueError, "active release"):
+                dev.activate(new, self.site, root, b.name)
+            self.assertEqual(cmd.read_bytes(), baseline)
+            dev.activate(new, self.site, root, a.name)
+            self.assertIn(b.name.encode(), cmd.read_bytes())
+            dev.activate(old, self.site, root, b.name)
+            self.assertEqual(cmd.read_bytes(), baseline)
+            producer = b / "apps/lab/r5_t2_supervision.py"
+            producer.write_bytes(producer.read_bytes().replace(b"\n", b"\r\n"))
+            with self.assertRaisesRegex(ValueError, "installed bytes"):
+                dev.activate(new, self.site, root, a.name)
+            self.assertEqual(cmd.read_bytes(), baseline)

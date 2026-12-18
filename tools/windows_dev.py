@@ -5,6 +5,7 @@ import hashlib
 from importlib import metadata
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -111,13 +112,11 @@ def pdfium(site: Path) -> dict[str, bytes]:
     return files
 
 
-def install(archive: ZipFile, site: Path, root: Path) -> Path:
+def payload(archive: ZipFile, site: Path) -> tuple[str, dict[str, bytes]]:
     raw = archive.read("release.json")
     info = json.loads(raw)
     name = info["release"]
-    if not name or name in {".", ".."} or Path(name).name != name or ":" in name:
-        raise ValueError("invalid release")
-    dest = root / name
+    launcher(name)  # Validate before using the release as a directory name.
     files = {"release.json": raw}
     for path in [*SOURCES, "translator.cmd", "launch.py"]:
         data = archive.read(path)
@@ -125,6 +124,48 @@ def install(archive: ZipFile, site: Path, root: Path) -> Path:
             raise ValueError("release digest mismatch: " + path)
         files[path] = data
     files.update(pdfium(site))
+    return name, files
+
+
+def launcher(name: str) -> bytes:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}", name):
+        raise ValueError("invalid release")
+    return LAUNCHER.replace(b"launch.py", f"releases\\{name}\\launch.py".encode("ascii"))
+
+
+def activate(archive: ZipFile, site: Path, root: Path, previous: str | None) -> Path:
+    """Select an installed release against its trusted original ZIP, including rollback."""
+    name, files = payload(archive, site)
+    app = root / name
+    target = root.parent / "translator.cmd"
+    expected = launcher(previous) if previous else None
+    actual = {p.relative_to(app).as_posix() for p in app.rglob("*") if p.is_file()}
+    if actual != set(files):
+        raise ValueError("installed inventory differs")
+    for path, data in files.items():
+        item = app / path
+        if item.resolve() != item.absolute() or item.read_bytes() != data:
+            raise ValueError("installed bytes differ: " + path)
+
+    # One isolated CLI process per change. Reuse the operation gate of the verified app.
+    sys.path.insert(0, str(app))
+    try:
+        from apps.bootstrap.local_api import _process_gate
+    finally:
+        sys.path.pop(0)
+    with _process_gate():
+        if target.is_symlink() or (target.read_bytes() if target.exists() else None) != expected:
+            raise ValueError("active release changed or unknown launcher")
+        with TemporaryDirectory(dir=target.parent) as tmp:
+            candidate = Path(tmp) / target.name
+            candidate.write_bytes(launcher(name))
+            os.replace(candidate, target)
+    return target
+
+
+def install(archive: ZipFile, site: Path, root: Path) -> Path:
+    name, files = payload(archive, site)
+    dest = root / name
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp) / "candidate"
@@ -150,8 +191,16 @@ if __name__ == "__main__":
         build(parser.parse_args().build)
     else:
         parser.add_argument("--pdfium-site", type=Path, required=True)
+        parser.add_argument("--activate", type=Path, metavar="TRUSTED_ZIP")
+        parser.add_argument("--from-release", help="required to replace an existing launcher")
         args = parser.parse_args()
+        if args.from_release and not args.activate:
+            parser.error("--from-release requires --activate")
         if os.name != "nt" or sys.version_info[:3] != (3, 11, 9) or sys.maxsize <= 2**32:
             parser.error("Windows x64 Python 3.11.9 required")
-        with ZipFile(sys.argv[0]) as package:
-            print(install(package, args.pdfium_site, Path(os.environ["LOCALAPPDATA"]) / "Traductor" / "releases"))
+        root = Path(os.environ["LOCALAPPDATA"]) / "Traductor" / "releases"
+        with ZipFile(args.activate or sys.argv[0]) as package:
+            if args.activate:
+                print(activate(package, args.pdfium_site, root, args.from_release))
+            else:
+                print(install(package, args.pdfium_site, root))
