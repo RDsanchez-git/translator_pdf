@@ -1,0 +1,65 @@
+"""Offline packaging checks with synthetic PDFium metadata, without native execution."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from zipfile import ZipFile
+
+from tools import windows_dev as dev
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestWindowsDev(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory(prefix="release test ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.site = self.root / "site"
+        dist = self.site / "pypdfium2-5.15.2.dist-info"
+        dist.mkdir(parents=True)
+        records = []
+        for name, data in [("pypdfium2/__init__.py", b"from pypdfium2_cfg import DEBUG_AUTOCLOSE"),
+                           ("pypdfium2_cfg/__init__.py", b"DEBUG_AUTOCLOSE = False"),
+                           ("pypdfium2/raw.py", b"import pypdfium2_raw"),
+                           ("pypdfium2_raw/__init__.py", b""),
+                           (dist.name + "/METADATA", b"Name: pypdfium2\nVersion: 5.15.2\n")]:
+            path = self.site / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+            pin = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            records.append(f"{name},sha256={pin},{len(data)}")
+        (dist / "RECORD").write_text("\n".join(records))
+        (self.site / "other.pth").write_text("not part of this distribution")
+        self.archive = self.root / "app.zip"
+        dev.package(self.archive, "a" * 40, lambda p: (ROOT / p).read_bytes())
+
+    def test_install_cli_and_existing_version(self):
+        from apps.lab import r5_t2_supervision as supervisor
+        with ZipFile(self.archive) as z:
+            app = dev.install(z, self.site, self.root)
+            with self.assertRaises(FileExistsError):
+                dev.install(z, self.site, self.root)
+        self.assertFalse((app / "other.pth").exists())
+        for path in supervisor.CODE:
+            self.assertEqual((app / path).read_bytes(), (ROOT / path).read_bytes())
+        output = subprocess.check_output([sys.executable, "-I", "-S", "-B", app / "launch.py",
+                                          "profiles", "--json"], cwd=self.root)
+        self.assertEqual(json.loads(output)["exit_code"], 0)
+
+    def test_reject_changed_dependency_and_producer(self):
+        (self.site / "pypdfium2/raw.py").write_bytes(b"changed")
+        with ZipFile(self.archive) as z, self.assertRaisesRegex(ValueError, "RECORD"):
+            dev.install(z, self.site, self.root)
+        altered = self.root / "altered.zip"
+        with ZipFile(self.archive) as z, ZipFile(altered, "w") as out:
+            for path in z.namelist():
+                data = z.read(path)
+                out.writestr(path, data.replace(b"\n", b"\r\n") if path.endswith("r5_t2_supervision.py") else data)
+        with ZipFile(altered) as z, self.assertRaisesRegex(ValueError, "release digest"):
+            dev.install(z, self.site, self.root)
+        self.assertFalse(list(self.root.glob("0.1.0-*")))
