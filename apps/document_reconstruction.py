@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import PreparedDocument
+from core.extraction.document_evidence import image_suffix
 from core.chunking.protected_unit import identity, require
 from core.compiler.rendering.document_latex import (
     CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
@@ -56,7 +57,7 @@ def recover_composition(
     ).encode("utf-8")
     assets: dict[str, bytes] = {}
     for asset in document.evidence.assets:
-        name = "assets/" + asset.evidence.sha256 + ".jpg"
+        name = "assets/" + asset.evidence.sha256 + image_suffix(asset.evidence.data)
         require(name not in assets or assets[name] == asset.evidence.data,
                 "conflicting asset identity")
         assets[name] = asset.evidence.data

@@ -2,6 +2,15 @@
 from dataclasses import dataclass
 from typing import Literal
 
+
+def image_suffix(data: bytes) -> str:
+    if data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
+        return ".png"
+    return ""
+
+
 Box = tuple[float, float, float, float]
 BlockRole = Literal[
     "text", "document_title", "heading", "reference", "header", "footer",

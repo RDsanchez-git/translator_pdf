@@ -3,6 +3,9 @@ import hashlib
 import json
 import math
 import re
+import struct
+import zlib
+from dataclasses import replace
 from collections.abc import Mapping
 
 from core.extraction.document_evidence import (
@@ -256,15 +259,15 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         spans: tuple[ObservedSpan, ...] = ()
         literal = None
         if kind == "code":
-            # Keep a single literal listing. Never flatten captions or infer indentation.
+            # Only locate a single unambiguous body. Its transcript stays in the native evidence.
             parts = _array(raw, loc)
             _require(parent is None and row.get("sub_type") == "code" and len(parts) == 1
                      and isinstance(row.get("guess_lang", ""), str), f"unsupported code group {loc}")
             body = _object(parts[0], loc)
             _require(body.keys() == {"type", "index", "bbox", "content"}
                      and body["type"] == "code_body" and _integer(body["index"], loc) == index
-                     and _bbox(body["bbox"], loc) == box, f"unsupported code body {loc}")
-            literal = _string(body["content"], loc)
+                     and box is not None and _bbox(body["bbox"], loc) == box
+                     and isinstance(body["content"], str), f"unsupported code body {loc}")
         elif kind in _GROUPS:
             children = _blocks(raw, f"{loc}/content", page, refs, loc)
             direct = [c for c in children if c.parent == loc]
@@ -285,6 +288,62 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
                                     spans, literal, refs.get(loc), anchor))
         result.extend(children)
     return result
+
+
+def _rgb_png(width: int, height: int, stride: int, pixels: bytes) -> bytes:
+    """Lossless RGB rows from PDFium, without a second imaging dependency."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = b"".join(b"\0" + pixels[i * stride:i * stride + width * 3] for i in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAsset, ...]:
+    if not any(b.role == "code" for b in blocks):
+        return ()
+    import pypdfium2 as pdfium
+
+    assets: list[DerivedAsset] = []
+    total = 0
+    scale = 4  # 288 dpi at original size
+    with pdfium.PdfDocument(source) as doc:
+        for i, block in enumerate(blocks):
+            if block.role != "code":
+                continue
+            box = block.bbox
+            if box is None:
+                raise EvidenceError(f"[R5-EXTRACT-001] unsupported code body {block.locator}")
+            x0, y0, x1, y1 = box
+            error = f"unsupported code crop {block.locator}"
+            page = doc[block.page_number - 1]
+            try:
+                w, h = page.get_size()
+                _require(max(w, h) * scale <= 65536, error)
+                # Normalized top-left coordinates to PDFium margins. Round outwards.
+                crop = tuple(math.floor(v * scale) / scale for v in
+                             (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h))
+                width = math.ceil(w * scale) - int((crop[0] + crop[2]) * scale)
+                height = math.ceil(h * scale) - int((crop[1] + crop[3]) * scale)
+                _require(min(width, height) > 1 and width * height <= 12_000_000, error)
+                bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
+                try:
+                    _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)
+                    pixels = bytes(bitmap.buffer)
+                    _require(pixels.count(pixels[:1]) != len(pixels), error)
+                    png = _rgb_png(width, height, bitmap.stride, pixels)
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+            total += len(png)
+            _require(total <= 64 * 1024 * 1024, error)
+            path = f"code/{i}.png"
+            blocks[i] = replace(block, asset_path=path)
+            assets.append(DerivedAsset(path, _blob(png)))
+    return tuple(assets)
 
 
 def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
@@ -358,5 +417,6 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
     _require(bool(observations), "empty document observations")
     _require({b.locator for b in observations if b.asset_path is not None} == set(refs),
              "unassociated asset references")
+    materialized += _code_assets(source_pdf, observations)
     return ExtractionEvidence(profile, source, receipt, native, official, pages,
                               tuple(observations), materialized)

@@ -302,16 +302,29 @@ def test_review_rejects_tampered_snapshot(tmp_path):
     assert aggregate.read_bytes() == original_aggregate
 
 
-def test_code_listing_is_literal_and_only_single_matching_body_is_supported():
+def test_code_uses_source_pixels_only_for_one_matching_body():
     pdf, middle = _fixture()
     blocks = middle["pages"][0]["blocks"]
-    box = [0.1, 0.4, 0.9, 0.6]
-    literal = "if x:\n    print(x)"
+    box = [0.1, 0.06, 0.6, 0.1]
+    literal = "wrong transcript α"
     body = dict(type="code_body", index=3, bbox=box, content=literal)
     listing = dict(type="code", index=3, bbox=box, content=[body], sub_type="code", guess_lang="txt")
     blocks.append(listing)
-    block = adapt_mineru_middle(**_kwargs(pdf, middle)).blocks[-1]
-    assert (block.role, block.literal, block.spans, block.asset_path) == ("code", literal, (), None)
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle))
+    block = evidence.blocks[-1]
+    asset = evidence.assets[-1]
+    assert (block.role, block.literal, block.spans, block.asset_path) == ("code", None, (), asset.path)
+    assert asset.path.endswith(".png") and asset.evidence.sha256 == _sha(asset.evidence.data)
+    pixmap = fitz.Pixmap(asset.evidence.data)
+    assert pixmap.width == 1225 and pixmap.height in (127, 128)
+    assert min(pixmap.samples) < 100
+    body["content"] = r"\input{file}"
+    assert adapt_mineru_middle(**_kwargs(pdf, middle)).assets[-1] == asset
+    for bad in (None, [0.1, 0.4, 0.9, 0.6]):
+        listing["bbox"] = body["bbox"] = bad
+        with pytest.raises(EvidenceError, match="unsupported code|invalid top-level order"):
+            adapt_mineru_middle(**_kwargs(pdf, middle))
+    listing["bbox"] = body["bbox"] = box
     for children in ([body, body], [dict(body, index=4)], [dict(body, type="text")]):
         listing["content"] = children
         with pytest.raises(EvidenceError, match="unsupported code"):
