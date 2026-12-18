@@ -290,6 +290,16 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
     return result
 
 
+def _rgb_has_variation(width: int, height: int, stride: int, pixels: bytes) -> bool:
+    """Inspect only visible RGB pixels; row padding is never visual evidence."""
+    active = width * 3
+    _require(width > 0 and height > 0 and stride >= active
+             and len(pixels) == stride * height, "invalid RGB bitmap layout")
+    uniform_row = pixels[:3] * width
+    return any(pixels[offset:offset + active] != uniform_row
+               for offset in range(0, len(pixels), stride))
+
+
 def _rgb_png(width: int, height: int, stride: int, pixels: bytes) -> bytes:
     """Lossless RGB rows from PDFium, without a second imaging dependency."""
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -332,7 +342,7 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
                 try:
                     _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)
                     pixels = bytes(bitmap.buffer)
-                    _require(pixels.count(pixels[:1]) != len(pixels), error)
+                    _require(_rgb_has_variation(width, height, bitmap.stride, pixels), error)
                     png = _rgb_png(width, height, bitmap.stride, pixels)
                 finally:
                     bitmap.close()
