@@ -14,6 +14,14 @@ from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage
 
 # Restricted active math vocabulary, not a semantic parser or TeX sandbox.
+_GREEK = {
+    "α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ε": "varepsilon",
+    "ζ": "zeta", "η": "eta", "θ": "theta", "ι": "iota", "κ": "kappa", "λ": "lambda",
+    "μ": "mu", "ν": "nu", "ξ": "xi", "π": "pi", "ρ": "rho", "σ": "sigma", "τ": "tau",
+    "υ": "upsilon", "φ": "varphi", "χ": "chi", "ψ": "psi", "ω": "omega",
+    "Γ": "Gamma", "Δ": "Delta", "Θ": "Theta", "Λ": "Lambda", "Ξ": "Xi", "Π": "Pi",
+    "Σ": "Sigma", "Υ": "Upsilon", "Φ": "Phi", "Ψ": "Psi", "Ω": "Omega",
+}
 _TOKEN = re.compile(r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
 _COMMANDS = frozenset((r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\pi",
                        r"\theta", r"\top", r"\perp", r"\cdot", r"\;"))
@@ -87,6 +95,8 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 def _math(value: str) -> str:
     validate_text(value, prose=False)
     require("^^" not in value and bool(value.strip()), "unsupported active math")
+    if value in _GREEK:
+        return "\\(\\" + _GREEK[value] + r"\)"
     tokens = _TOKEN.findall(value)
     require("".join(tokens) == value, "unsupported active math token")
     tokens = [token for token in tokens if token != " "]

@@ -202,3 +202,52 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
             and any(p.kind == "text" and p.selection.adjudicated.strip() for p in pieces),
             "mixed unit required" if require_math else "translated prose required")
     return ProtectedUnit(source_sha256, native_sha256, reference_sha256, block.locator, tuple(pieces))
+
+
+# Closed alphabet for isolated variables, not a parser for words or formulae.
+GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"
+_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>≤≥±×−"""
+ISOLATED_VARIABLE = re.compile(rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])")
+
+
+def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
+    """Split only exact prose after continuation checks. Retain source offsets."""
+    joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
+    boundaries: list[int] = []
+    pieces: list[UnitPiece] = []
+    occurrence = 0
+    for i, piece in enumerate(unit.pieces):
+        if i in joins:
+            boundaries.append(len(pieces))
+        if piece.kind != "text":
+            pieces.append(replace(piece, occurrence=occurrence))
+            occurrence += 1
+            continue
+        raw = piece.raw
+        # A span boundary alone does not establish a word boundary.
+        left = unit.pieces[i - 1].raw[-1:] if i and i not in joins else ""
+        right = unit.pieces[i + 1].raw[:1] if i + 1 < len(unit.pieces) and i + 1 not in joins else ""
+        start = 0
+        for match in ISOLATED_VARIABLE.finditer(left + raw + right):
+            pos = match.start() - len(left)
+            if not 0 <= pos < len(raw):
+                continue
+            if start < pos:
+                pieces.append(_slice(piece, start, pos, None))
+            pieces.append(_slice(piece, pos, pos + 1, occurrence))
+            occurrence += 1
+            start = pos + 1
+        if start < len(raw):
+            pieces.append(_slice(piece, start, len(raw), None) if start else piece)
+    require(any(p.kind == "text" and p.raw.strip() for p in pieces), "translated prose required")
+    if isinstance(unit, ContinuedUnit):
+        return replace(unit, pieces=tuple(pieces), joins=tuple(boundaries))
+    return replace(unit, pieces=tuple(pieces))
+
+
+def _slice(piece: UnitPiece, start: int, end: int, occurrence: int | None) -> UnitPiece:
+    source = piece.selection
+    require(piece.raw == source.adjudicated, "changed variable source")
+    raw = piece.raw[start:end]
+    selected = SelectedPiece(source.locator, source.start + start, source.start + end, raw)
+    return UnitPiece(selected, "text" if occurrence is None else "math", raw, occurrence)
