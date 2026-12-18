@@ -205,11 +205,17 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
 
 
 # Closed alphabet for isolated variables, not a parser for words or formulae.
-GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"
-MATH_SYMBOLS = "≤≥≠≈±×÷−∞∈∉⊂⊆∪∩→↔⇒⇔⊥∂∇"
-_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>""" + MATH_SYMBOLS
+GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩςϑϕϖϝϱϵϰ"
+# Recognize the mathematical blocks independently of the renderer's repertoire.
+# Unmapped symbols reach the existing pre-translation admission check.
+MATH_PATTERN = (
+    "¬±×÷϶′‵ℂℊℋℌℍℎℏℐℑℒℓℕ℘ℙℚℛℜℝℤ℧ℨℬℭℯℰℱℲℳℴℵℶℷℸℼℽℾℿ⅀"
+    "⌈⌉⌊⌋⌜⌝⌞⌟⌢⌣△▷▸▽▾◁◂◇◊◻◼♭♮♯"
+    "\u2190-\u22ff\u27c0-\u27ff\u2900-\u2aff\U0001d400-\U0001d7ff"
+)
+_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>""" + MATH_PATTERN
 ISOLATED_VARIABLE = re.compile(
-    rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])|[{MATH_SYMBOLS}]")
+    rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])|[{MATH_PATTERN}]")
 
 
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:

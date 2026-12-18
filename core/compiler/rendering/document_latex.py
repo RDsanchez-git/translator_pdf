@@ -3,6 +3,7 @@
 No scientific admission, effect authority, compilation or product publication.
 """
 import re
+import unicodedata
 from hashlib import sha256
 from math import isfinite
 from typing import Literal
@@ -10,7 +11,7 @@ from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
-    GREEK_VARIABLES, MATH_SYMBOLS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
+    GREEK_VARIABLES, MATH_PATTERN, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -31,10 +32,110 @@ _SYMBOLS = {
     "↔": "leftrightarrow", "⇒": "Rightarrow", "⇔": "Leftrightarrow",
     "⊥": "perp", "∂": "partial", "∇": "nabla",
 }
-_TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_SYMBOLS}]|"
+_TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
                     r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
 _COMMANDS = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\top", r"\cdot", r"\;",
              *("\\" + name for name in _SYMBOLS.values() if name != "-")}
+# Renderer-owned expansions only. Keep the raw TeX vocabulary above closed.
+_GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
+               "ϝ": "digamma", "ϱ": "varrho", "ϵ": "epsilon", "ϰ": "varkappa"})
+_SYMBOLS.update(_GREEK)
+# Derived from G. Milde, unimathsymbols.txt (2011-11-08, LPPL 1.3+), filtered for pdfLaTeX.
+_SYMBOLS.update({
+    "¬": "neg", "϶": "backepsilon", "′": "prime", "‵": "backprime", "ℏ": "hslash", "ℑ": "Im",
+    "ℓ": "ell", "℘": "wp", "ℜ": "Re", "℧": "mho", "Ⅎ": "Finv", "ℵ": "aleph", "ℶ": "beth",
+    "ℷ": "gimel", "ℸ": "daleth", "←": "leftarrow", "↑": "uparrow", "↓": "downarrow",
+    "↕": "updownarrow", "↖": "nwarrow", "↗": "nearrow", "↘": "searrow", "↙": "swarrow",
+    "↚": "nleftarrow", "↛": "nrightarrow", "↞": "twoheadleftarrow", "↠": "twoheadrightarrow",
+    "↢": "leftarrowtail", "↣": "rightarrowtail", "↦": "mapsto", "↩": "hookleftarrow",
+    "↪": "hookrightarrow", "↫": "looparrowleft", "↬": "looparrowright",
+    "↭": "leftrightsquigarrow", "↮": "nleftrightarrow", "↰": "Lsh", "↱": "Rsh",
+    "↶": "curvearrowleft", "↷": "curvearrowright", "↺": "circlearrowleft",
+    "↻": "circlearrowright", "↼": "leftharpoonup", "↽": "leftharpoondown", "↾": "upharpoonright",
+    "↿": "upharpoonleft", "⇀": "rightharpoonup", "⇁": "rightharpoondown",
+    "⇂": "downharpoonright", "⇃": "downharpoonleft", "⇄": "rightleftarrows",
+    "⇆": "leftrightarrows", "⇇": "leftleftarrows", "⇈": "upuparrows", "⇉": "rightrightarrows",
+    "⇊": "downdownarrows", "⇋": "leftrightharpoons", "⇌": "rightleftharpoons", "⇍": "nLeftarrow",
+    "⇎": "nLeftrightarrow", "⇏": "nRightarrow", "⇐": "Leftarrow", "⇑": "Uparrow",
+    "⇓": "Downarrow", "⇕": "Updownarrow", "⇚": "Lleftarrow", "⇛": "Rrightarrow",
+    "⇝": "rightsquigarrow", "⇠": "dashleftarrow", "⇢": "dashrightarrow", "∀": "forall",
+    "∁": "complement", "∃": "exists", "∄": "nexists", "∅": "varnothing", "∋": "ni", "∏": "prod",
+    "∐": "coprod", "∑": "sum", "∓": "mp", "∔": "dotplus", "∕": "slash", "∖": "smallsetminus",
+    "∗": "ast", "∘": "circ", "∙": "bullet", "√": "surd", "∝": "propto", "∠": "angle",
+    "∡": "measuredangle", "∢": "sphericalangle", "∣": "mid", "∤": "nmid", "∥": "parallel",
+    "∦": "nparallel", "∧": "wedge", "∨": "vee", "∫": "int", "∬": "iint", "∭": "iiint",
+    "∮": "oint", "∴": "therefore", "∵": "because", "∼": "sim", "∽": "backsim", "≀": "wr",
+    "≁": "nsim", "≂": "eqsim", "≃": "simeq", "≅": "cong", "≇": "ncong", "≊": "approxeq",
+    "≍": "asymp", "≎": "Bumpeq", "≏": "bumpeq", "≐": "doteq", "≑": "Doteq", "≒": "fallingdotseq",
+    "≓": "risingdotseq", "≖": "eqcirc", "≗": "circeq", "≜": "triangleq", "≡": "equiv",
+    "≦": "leqq", "≧": "geqq", "≨": "lneqq", "≩": "gneqq", "≪": "ll", "≫": "gg", "≬": "between",
+    "≮": "nless", "≯": "ngtr", "≰": "nleq", "≱": "ngeq", "≲": "lesssim", "≳": "gtrsim",
+    "≶": "lessgtr", "≷": "gtrless", "≺": "prec", "≻": "succ", "≼": "preccurlyeq",
+    "≽": "succcurlyeq", "≾": "precsim", "≿": "succsim", "⊀": "nprec", "⊁": "nsucc",
+    "⊃": "supset", "⊇": "supseteq", "⊈": "nsubseteq", "⊉": "nsupseteq", "⊊": "subsetneq",
+    "⊋": "supsetneq", "⊎": "uplus", "⊏": "sqsubset", "⊐": "sqsupset", "⊑": "sqsubseteq",
+    "⊒": "sqsupseteq", "⊓": "sqcap", "⊔": "sqcup", "⊕": "oplus", "⊖": "ominus", "⊗": "otimes",
+    "⊘": "oslash", "⊙": "odot", "⊚": "circledcirc", "⊛": "circledast", "⊝": "circleddash",
+    "⊞": "boxplus", "⊟": "boxminus", "⊠": "boxtimes", "⊡": "boxdot", "⊢": "vdash", "⊣": "dashv",
+    "⊤": "top", "⊧": "models", "⊨": "vDash", "⊩": "Vdash", "⊪": "Vvdash", "⊬": "nvdash",
+    "⊭": "nvDash", "⊮": "nVdash", "⊯": "nVDash", "⊲": "vartriangleleft", "⊳": "vartriangleright",
+    "⊴": "trianglelefteq", "⊵": "trianglerighteq", "⊸": "multimap", "⊺": "intercal",
+    "⊻": "veebar", "⊼": "barwedge", "⋀": "bigwedge", "⋁": "bigvee", "⋂": "bigcap", "⋃": "bigcup",
+    "⋄": "diamond", "⋅": "cdot", "⋆": "star", "⋇": "divideontimes", "⋈": "bowtie", "⋉": "ltimes",
+    "⋊": "rtimes", "⋋": "leftthreetimes", "⋌": "rightthreetimes", "⋍": "backsimeq",
+    "⋎": "curlyvee", "⋏": "curlywedge", "⋐": "Subset", "⋑": "Supset", "⋒": "Cap", "⋓": "Cup",
+    "⋔": "pitchfork", "⋖": "lessdot", "⋗": "gtrdot", "⋘": "lll", "⋙": "ggg", "⋚": "lesseqgtr",
+    "⋛": "gtreqless", "⋞": "curlyeqprec", "⋟": "curlyeqsucc", "⋠": "npreceq", "⋡": "nsucceq",
+    "⋦": "lnsim", "⋧": "gnsim", "⋨": "precnsim", "⋩": "succnsim", "⋪": "ntriangleleft",
+    "⋫": "ntriangleright", "⋬": "ntrianglelefteq", "⋭": "ntrianglerighteq", "⋮": "vdots",
+    "⋯": "cdots", "⋱": "ddots", "⌈": "lceil", "⌉": "rceil", "⌊": "lfloor", "⌋": "rfloor",
+    "⌜": "ulcorner", "⌝": "urcorner", "⌞": "llcorner", "⌟": "lrcorner", "⌢": "frown",
+    "⌣": "smile", "△": "bigtriangleup", "▷": "rhd", "▸": "blacktriangleright",
+    "▽": "bigtriangledown", "▾": "blacktriangledown", "◁": "lhd", "◂": "blacktriangleleft",
+    "◇": "Diamond", "◊": "lozenge", "◻": "square", "◼": "blacksquare", "♭": "flat",
+    "♮": "natural", "♯": "sharp", "⟂": "perp", "⟨": "langle", "⟩": "rangle", "⟮": "lgroup",
+    "⟯": "rgroup", "⟵": "longleftarrow", "⟶": "longrightarrow", "⟷": "longleftrightarrow",
+    "⟸": "Longleftarrow", "⟹": "Longrightarrow", "⟺": "Longleftrightarrow", "⟼": "longmapsto",
+    "⧫": "blacklozenge", "⧵": "setminus", "⨀": "bigodot", "⨁": "bigoplus", "⨂": "bigotimes",
+    "⨄": "biguplus", "⨆": "bigsqcup", "⨌": "iiiint", "⨝": "Join", "⨿": "amalg",
+    "⩞": "doublebarwedge", "⩽": "leqslant", "⩾": "geqslant", "⪅": "lessapprox", "⪆": "gtrapprox",
+    "⪇": "lneq", "⪈": "gneq", "⪉": "lnapprox", "⪊": "gnapprox", "⪋": "lesseqqgtr",
+    "⪌": "gtreqqless", "⪕": "eqslantless", "⪖": "eqslantgtr", "⪯": "preceq", "⪰": "succeq",
+    "⪷": "precapprox", "⪸": "succapprox", "⪹": "precnapprox", "⪺": "succnapprox",
+    "⫅": "subseteqq", "⫆": "supseteqq", "⫋": "subsetneqq", "⫌": "supsetneqq",
+})
+_ALPHABETS = {
+    "BOLD": "mathbf", "ITALIC": "mathit", "BOLD ITALIC": "tradBI",
+    "SANS-SERIF": "mathsf", "SANS-SERIF BOLD": "tradSB",
+    "SANS-SERIF ITALIC": "tradSI", "MONOSPACE": "mathtt",
+    "FRAKTUR": "mathfrak", "BOLD FRAKTUR": "tradBF",
+    "BOLD SCRIPT": "tradBC", "SCRIPT": "mathcal", "DOUBLE-STRUCK": "mathbb",
+}
+
+
+def _alphabet(char: str) -> str:
+    # Only explicit font decompositions. Never normalize the surrounding prose.
+    parts = unicodedata.decomposition(char).split()
+    require(len(parts) == 2 and parts[0] == "<font>", "unsupported mathematical symbol")
+    base = chr(int(parts[1], 16))
+    style = unicodedata.name(char).removeprefix("MATHEMATICAL ").replace("BLACK-LETTER", "FRAKTUR")
+    if char == "ℎ":  # Planck constant, the reserved slot in mathematical italic.
+        style = "ITALIC"
+    style = re.split(" CAPITAL | SMALL | DIGIT | (?:EPSILON|THETA|KAPPA|PHI|RHO|PI) SYMBOL", style)[0]
+    if base in _GREEK:
+        greek = _GREEK[base]
+        if base.isupper() and style == "BOLD":
+            return rf"\boldsymbol{{\{greek}}}"
+        if style in ("ITALIC", "BOLD ITALIC"):
+            macro = ("var" if base.isupper() else "") + greek
+            return rf"\boldsymbol{{\{macro}}}" if style == "BOLD ITALIC" else rf"{{\{macro}}}"
+    command = _ALPHABETS.get(style)
+    require(command is not None and base.isascii() and base.isalnum()
+            and (command not in ("mathbb", "mathcal", "tradBC") or base.isupper()),
+            "unsupported mathematical alphabet")
+    return f"\\{command}{{{base}}}"
+
+
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
 # Native article/geometry sizes, in mm before orientation is applied.
@@ -61,6 +162,11 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 \usepackage[utf8]{inputenc}
 \usepackage[a4paper,margin=25mm]{geometry}
 \usepackage{amsmath,amssymb}
+\DeclareMathAlphabet{\tradBC}{OMS}{cmsy}{b}{n}
+\DeclareMathAlphabet{\tradBI}{OT1}{cmr}{bx}{it}
+\DeclareMathAlphabet{\tradSB}{OT1}{cmss}{bx}{n}
+\DeclareMathAlphabet{\tradSI}{OT1}{cmss}{m}{sl}
+\DeclareMathAlphabet{\tradBF}{U}{euf}{b}{n}
 \usepackage{graphicx}
 \usepackage[spanish,es-noshorthands,es-nodecimaldot,es-nolayout]{babel}
 \usepackage[unicode,hidelinks]{hyperref}
@@ -71,6 +177,7 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 \pdfglyphtounicode{braceleftbigg}{007B}
 \pdfglyphtounicode{bracerightbigg}{007D}
 \pdfgentounicode=1
+\newcommand{\tradSymbol}[2]{\leavevmode\pdfliteral direct{/Span << /ActualText <FEFF#1> >> BDC}#2\pdfliteral direct{EMC}}
 \DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
 \DeclareUnicodeCharacter{03C0}{\ensuremath{\pi}}
 \DeclareUnicodeCharacter{03A6}{\ensuremath{\Phi}}
@@ -155,13 +262,15 @@ def _math(value: str) -> str:
     require(not stack and columns == 0, "unbalanced active math")
     # Tokenize before substitution so a stray backslash cannot introduce a command.
     def symbol(match: re.Match[str]) -> str:
-        name = _SYMBOLS[match[0]]
+        name = _SYMBOLS.get(match[0])
+        if name is None:
+            return _alphabet(match[0])
         if name == "-":
             return name
         following = value[match.end():match.end() + 1]
         return "\\" + name + (" " if following.isascii() and following.isalpha() else "")
 
-    return r"\(" + re.sub(rf"[{GREEK_VARIABLES}{MATH_SYMBOLS}]", symbol, value) + r"\)"
+    return r"\(" + re.sub(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]", symbol, value) + r"\)"
 
 
 def _url(value: str) -> str:
@@ -195,7 +304,11 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
 
 def _fragment(kind: str, text: str) -> str:
     if kind == "math":
-        return _math(text)
+        rendered = _math(text)
+        # Preserve the original code point for copying isolated math, never raw TeX.
+        if len(text) == 1 and not text.isascii():
+            return r"\tradSymbol{" + text.encode("utf-16-be").hex() + "}{" + rendered + "}"
+        return rendered
     if kind == "link":
         return _url(text)
     validate_text(text, prose=True)

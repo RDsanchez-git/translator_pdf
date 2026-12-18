@@ -689,7 +689,7 @@ def test_isolated_variables_from_snapshot_to_tex(subject):
     reply = "Para {v0} y {v1}, comparar {v2} con {v3}"
     restored = restore_objective(obj, reply, obj.digest)
     tex = render_document(doc, (restored,), (obj.digest,))
-    assert r"Para \(\alpha\) y \(\alpha\), comparar \(\Delta\) con \(\theta\)" in tex
+    assert r"Para \tradSymbol{03b1}{\(\alpha\)} y \tradSymbol{03b1}{\(\alpha\)}, comparar \tradSymbol{0394}{\(\Delta\)} con \(\theta\)" in tex
     for bad in ("β", "", "{v1}", "{v0}{v0}", "{v0} β"):
         with pytest.raises(ValueError):
             restore_objective(obj, reply.replace("{v0}", bad), obj.digest)
@@ -725,13 +725,13 @@ def test_variable_continuation_offsets(subject):
 
 
 def test_math_symbols_across_prose_and_typed_formula(subject):
-    from core.chunking.protected_unit import GREEK_VARIABLES, MATH_SYMBOLS
+    from core.chunking.protected_unit import ISOLATED_VARIABLE
     from core.compiler.rendering.document_latex import _SYMBOLS, validate_render_inputs
     from infra.adapters.index_translate_unit import prepare_objective, restore_objective
 
-    assert set(_SYMBOLS) == set(GREEK_VARIABLES + MATH_SYMBOLS)
+    assert all(ISOLATED_VARIABLE.fullmatch(c) for c in _SYMBOLS)
     for char, name in _SYMBOLS.items():
-        assert _math(char) == _math("-" if char == "−" else "\\" + name)
+        assert _math(char) == r"\(" + ("-" if char == "−" else "\\" + name) + r"\)"
     paragraph = block(0, "text", spans=(span("/p", "text", "If α≤β, use "),
                                         span("/m", "math", "γx_1≠δ−2")))
     doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
@@ -742,7 +742,7 @@ def test_math_symbols_across_prose_and_typed_formula(subject):
     reply = "Si {v0}{v1}{v2}, usar {v3}"
     restored = restore_objective(obj, reply, obj.digest)
     tex = render_document(doc, (restored,), (obj.digest,))
-    assert r"Si \(\alpha\)\(\leq\)\(\beta\), usar \(\gamma x_1\neq\delta-2\)" in tex
+    assert r"Si \tradSymbol{03b1}{\(\alpha\)}\tradSymbol{2264}{\(\leq\)}\tradSymbol{03b2}{\(\beta\)}, usar \(\gamma x_1\neq\delta-2\)" in tex
     for replacement in ("", "≥", "{v1}≤", "{v2}", "{v1}{v1}"):
         with pytest.raises(ValueError):
             restore_objective(obj, reply.replace("{v1}", replacement), obj.digest)
@@ -765,3 +765,59 @@ def test_page_regression_blocks_layout_before_translation(subject):
     evidence = replace(doc.evidence, blocks=blocks, pages=(*doc.evidence.pages, ObservedPage(2, 600, 800)))
     with pytest.raises(ValueError, match="page order"):
         validate_render_inputs(replace(doc, evidence=evidence), 400)
+
+
+def test_extended_math_preservation_and_admission(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Given ∀ℝ⊗𝑥 and ∀."
+    paragraph = block(0, "text", spans=(span("/s", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    assert [(p.raw, p.selection.start) for p in unit.pieces if p.kind == "math"] == [
+        ("∀", 6), ("ℝ", 7), ("⊗", 8), ("𝑥", 9), ("∀", 15)]
+    obj = prepare_objective(unit)
+    assert "Given {v0}{v1}{v2}{v3} and {v4}." in obj.user_message
+    reply = "Dados {v0}{v1}{v2}{v3} y {v4}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert r"Dados \tradSymbol{2200}{\(\forall\)}\tradSymbol{211d}{\(\mathbb{R}\)}\tradSymbol{2297}{\(\otimes\)}\tradSymbol{d835dc65}{\(\mathit{x}\)} y \tradSymbol{2200}{\(\forall\)}." in tex
+    with pytest.raises(ValueError):
+        restore_objective(obj, reply + "ℝ", obj.digest)
+    for value in ("𝕒", "⨊", "𝒶"):
+        bad = block(0, "text", spans=(span("/s", "text", "Given " + value),))
+        doc = prepare(replace(subject[0].evidence, blocks=(bad,), assets=()), ("translate",))
+        with pytest.raises(ValueError, match="unsupported mathematical"):
+            validate_render_inputs(doc, 400)
+
+
+def test_extended_math_is_not_raw_tex():
+    assert _math("∀x∈ℝ") == r"\(\forall x\in\mathbb{R}\)"
+    assert _math("𝑨𝓐𝕬") == r"\(\tradBI{A}\tradBC{A}\tradBF{A}\)"
+    assert _math("𝛼𝜶") == r"\({\alpha}\boldsymbol{\alpha}\)"
+    for value in (r"\forall", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
+        with pytest.raises(ValueError):
+            _math(value)
+
+
+def test_isolated_math_catalog_preserves_source_unicode():
+    from core.chunking.protected_unit import ISOLATED_VARIABLE
+    from core.compiler.rendering.document_latex import _fragment
+
+    admitted = 0
+    for code in range(0x1D800):
+        char = chr(code)
+        if not ISOLATED_VARIABLE.fullmatch(char):
+            continue
+        try:
+            rendered = _fragment("math", char)
+        except ValueError as exc:
+            assert "unsupported mathematical" in str(exc)
+            continue
+        assert rendered.startswith(r"\tradSymbol{" + char.encode("utf-16-be").hex() + "}{")
+        admitted += 1
+    assert admitted == 1042
+    with pytest.raises(ValueError):
+        _math(r"\pdfliteral{EMC}")
