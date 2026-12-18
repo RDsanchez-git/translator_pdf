@@ -662,3 +662,56 @@ def test_listing_preserved_outside_translation_and_escaped(subject):
     assert r"\ \ \ \ \textbackslash{}input\{file\}\%" in tex.replace(r"\allowbreak{}", "")
     with pytest.raises(ValueError, match="unsupported code characters"):
         prepare_observed_document(replace(evidence, blocks=(replace(listing, literal="x\x00"),)))
+
+
+def test_isolated_variables_from_snapshot_to_tex(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    original = "For α and α, compare Δ with "
+    paragraph = block(0, "text", spans=(span("/p", "text", original), span("/m", "math", r"\theta")))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(paragraph,), assets=()))
+    assert decode_document(*encode_document(doc)) == doc
+    unit, = doc.require_complete_units()
+    assert "".join(p.raw for p in unit.pieces) == original + r"\theta"
+    assert [(p.selection.start, p.selection.end) for p in unit.pieces if p.kind == "math"] == [
+        (4, 5), (10, 11), (21, 22), (0, 6)]
+    obj = prepare_objective(unit)
+    assert "For {v0} and {v1}, compare {v2} with {v3}" in obj.user_message
+    reply = "Para {v0} y {v1}, comparar {v2} con {v3}"
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert r"Para \(\alpha\) y \(\alpha\), comparar \(\Delta\) con \(\theta\)" in tex
+    for bad in ("β", "", "{v1}", "{v0}{v0}", "{v0} β"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("{v0}", bad), obj.digest)
+
+
+def test_variable_boundaries_and_rendering(subject):
+    from core.chunking.protected_unit import GREEK_VARIABLES
+    from core.compiler.rendering.document_latex import _GREEK
+
+    assert set(_GREEK) == set(GREEK_VARIABLES)
+    for symbol in GREEK_VARIABLES:
+        assert re.fullmatch(r"\\\(\\[a-zA-Z]+\\\)", _math(symbol))
+    with pytest.raises(ValueError):
+        _math("α" + r"\input{x}")
+    paragraph = block(0, "text", spans=(
+        span("/1", "text", "Aβ β2 α\u0301 Δx β-block µm U Ελληνι"),
+        span("/2", "text", "κ"), span("/3", "text", "ά (λ).")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [p.raw for p in unit.pieces if p.kind == "math"] == ["λ"]
+
+
+def test_variable_continuation_offsets(subject):
+    from infra.adapters.index_translate_unit import prepare_objective
+
+    first = block(0, "text", spans=(span("/a", "text", "Use α"),))
+    second = replace(block(1, "text", spans=(span("/b", "text", "and β."),)),
+                     page_number=2, reported_continuation=True)
+    evidence = replace(subject[0].evidence, blocks=(first, second), assets=(),
+                       pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)))
+    unit, = prepare(evidence, ("translate", "continue")).require_complete_units()
+    assert "Use {v0} and {v1}." in prepare_objective(unit).user_message
