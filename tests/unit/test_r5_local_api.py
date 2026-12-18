@@ -185,6 +185,16 @@ class LocalApiTest(TestCase):
                 if state == "DELIVERED":
                     self.assertEqual(report["artifact"]["sha256"], "a"*64)
 
+    def test_cli_block_location_without_native_payload(self):
+        for kind, reason in (("code", "UNSUPPORTED_CODE_BLOCK"), ("private", "UNSUPPORTED_BLOCK")):
+            result = api.pipeline.DocumentOperationResult(
+                "capture", "BLOCKED", reason=f"[R5-EXTRACT-001] unsupported block type {kind} at /pages/1/blocks/2")
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual((row["exit_code"], row["reason"]), (5, reason))
+            self.assertIn("página 2, bloque 3", row["message"])
+            self.assertNotIn("private", str(row))
+
     def test_cli_inspection_and_rejections(self):
         with patch.object(api.pipeline, "run_configured_pdf") as operation:
             config = ["--config", str(self.file)]

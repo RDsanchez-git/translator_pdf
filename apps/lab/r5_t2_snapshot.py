@@ -101,7 +101,7 @@ def _block(value: Any) -> ObservedBlock:
     role = _text(row["role"])
     require(role in ("text", "document_title", "heading", "reference", "header", "footer",
                      "page_number", "aside", "footnote", "caption", "figure", "chart",
-                     "table", "visual_body", "equation"), "snapshot block role differs")
+                     "table", "visual_body", "equation", "code"), "snapshot block role differs")
     continuation = row["reported_continuation"]
     require(continuation is None or type(continuation) is bool, "snapshot continuation type")
     return ObservedBlock(_text(row["locator"]), _optional_text(row["parent"]),

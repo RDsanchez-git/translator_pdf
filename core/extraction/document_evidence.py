@@ -6,7 +6,7 @@ Box = tuple[float, float, float, float]
 BlockRole = Literal[
     "text", "document_title", "heading", "reference", "header", "footer",
     "page_number", "aside", "footnote", "caption", "figure", "chart",
-    "table", "visual_body", "equation",
+    "table", "visual_body", "equation", "code",
 ]
 
 

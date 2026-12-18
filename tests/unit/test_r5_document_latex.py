@@ -641,3 +641,24 @@ def test_observed_preparation_to_composition(subject):
     assert "Folio de origen: 91" in tex
     assert document.evidence is previous.evidence
     assert document.scientific_problems == ("source finding",)
+
+
+def test_listing_preserved_outside_translation_and_escaped(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+
+    evidence = subject[0].evidence
+    literal = "if x:\n    " + r"\input{file}%^^41"
+    listing = block(3, "code", literal=literal)
+    evidence = replace(evidence, blocks=(evidence.blocks[0], listing), assets=())
+    doc = prepare_observed_document(evidence)
+    unit, = doc.require_complete_units()
+    assert doc.blocks[1].decision.action == "preserve" and doc.blocks[1].unit is None
+    assert len(doc.scientific_problems) == 1
+    assert decode_document(*encode_document(doc)) == doc
+    restored = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Título"),))
+    tex = render_document(doc, (restored,), (PIN,))
+    assert r"\input{file}" not in tex and "^^41" not in tex
+    assert r"\ \ \ \ \textbackslash{}input\{file\}\%" in tex.replace(r"\allowbreak{}", "")
+    with pytest.raises(ValueError, match="unsupported code characters"):
+        prepare_observed_document(replace(evidence, blocks=(replace(listing, literal="x\x00"),)))

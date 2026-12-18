@@ -300,3 +300,19 @@ def test_review_rejects_tampered_snapshot(tmp_path):
     assert snapshot.read_bytes() == tampered
     assert receipt.read_bytes() == original_receipt
     assert aggregate.read_bytes() == original_aggregate
+
+
+def test_code_listing_is_literal_and_only_single_matching_body_is_supported():
+    pdf, middle = _fixture()
+    blocks = middle["pages"][0]["blocks"]
+    box = [0.1, 0.4, 0.9, 0.6]
+    literal = "if x:\n    print(x)"
+    body = dict(type="code_body", index=3, bbox=box, content=literal)
+    listing = dict(type="code", index=3, bbox=box, content=[body], sub_type="code", guess_lang="txt")
+    blocks.append(listing)
+    block = adapt_mineru_middle(**_kwargs(pdf, middle)).blocks[-1]
+    assert (block.role, block.literal, block.spans, block.asset_path) == ("code", literal, (), None)
+    for children in ([body, body], [dict(body, index=4)], [dict(body, type="text")]):
+        listing["content"] = children
+        with pytest.raises(EvidenceError, match="unsupported code"):
+            adapt_mineru_middle(**_kwargs(pdf, middle))

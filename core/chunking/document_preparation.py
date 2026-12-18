@@ -107,7 +107,13 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             folio = (block.role == "page_number" and block.literal is None and block.asset_path is None
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
-            require(not descendants and (visual or folio), "unsupported preserve disposition")
+            code = (block.role == "code" and block.parent is None and not block.spans
+                    and block.asset_path is None and block.literal is not None
+                    and bool(block.literal.strip()))
+            if code and block.literal is not None:
+                require(block.literal.isascii() and all(c.isprintable() or c in "\n\r\t"
+                                                        for c in block.literal), "unsupported code characters")
+            require(not descendants and (visual or folio or code), "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
                     and block.asset_path is None, "unsupported translate disposition")
@@ -164,11 +170,14 @@ def prepare_observed_document(
             action = "translate"
         elif block.role in _GROUPS:
             action = "group"
-        elif block.role in ("visual_body", "equation", "page_number"):
+        elif block.role in ("visual_body", "equation", "page_number", "code"):
             action = "preserve"
         else:
             action = "unresolved"
         decisions.append(BlockDecision(block.locator, action, "observed-role:" + action))
+    warning = "Código extraído sin traducir. Verificar sangría y contenido con el original."
+    if any(b.role == "code" for b in evidence.blocks) and warning not in scientific_problems:
+        scientific_problems += (warning,)
     plan = identity({
         "contract": "r5.observed-preparation.v1",
         "profile": evidence.profile,

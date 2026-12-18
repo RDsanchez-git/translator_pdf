@@ -379,7 +379,15 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "page_number":
+            if block.role == "code" and block.literal is not None:
+                # Never let source text participate in TeX parsing, even as a delimiter.
+                lines.append(r"{\small Código extraído sin traducir. Verificar sangría con el original.\par}")
+                lines.append(r"{\small\ttfamily\raggedright")
+                for row in block.literal.expandtabs(4).splitlines():
+                    glyphs = (r"\ " if c == " " else LatexEscaper.escape(c) for c in row)
+                    lines.append(r"\noindent\strut " + r"\allowbreak{}".join(glyphs) + r"\par")
+                lines.append("}")
+            elif block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
                 validate_text(literal, prose=True)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
