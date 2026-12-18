@@ -19,7 +19,7 @@ _ROLES: Mapping[str, BlockRole] = {
     "image_caption": "caption", "chart_caption": "caption", "table_caption": "caption",
     "image_footnote": "footnote", "chart_footnote": "footnote", "table_footnote": "footnote",
     "image_body": "visual_body", "chart_body": "visual_body", "table_body": "visual_body",
-    "equation": "equation",
+    "equation": "equation", "code": "code",
 }
 _GROUPS = {
     "image": ("image_body", "image_caption", "image_footnote"),
@@ -224,6 +224,8 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         if role is None:
             raise EvidenceError(f"[R5-EXTRACT-001] unsupported block type {kind} at {loc}")
         allowed = {"type", "index", "bbox", "content"}
+        if kind == "code":
+            allowed.update(("sub_type", "guess_lang"))
         if kind in ("text", "ref_text"):
             allowed.add("continues_prev")
         if kind in ("text", "doc_title", "paragraph_title"):
@@ -253,7 +255,17 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         children: list[ObservedBlock] = []
         spans: tuple[ObservedSpan, ...] = ()
         literal = None
-        if kind in _GROUPS:
+        if kind == "code":
+            # Keep a single literal listing. Never flatten captions or infer indentation.
+            parts = _array(raw, loc)
+            _require(parent is None and row.get("sub_type") == "code" and len(parts) == 1
+                     and isinstance(row.get("guess_lang", ""), str), f"unsupported code group {loc}")
+            body = _object(parts[0], loc)
+            _require(body.keys() == {"type", "index", "bbox", "content"}
+                     and body["type"] == "code_body" and _integer(body["index"], loc) == index
+                     and _bbox(body["bbox"], loc) == box, f"unsupported code body {loc}")
+            literal = _string(body["content"], loc)
+        elif kind in _GROUPS:
             children = _blocks(raw, f"{loc}/content", page, refs, loc)
             direct = [c for c in children if c.parent == loc]
             body_kind, *annotations = _GROUPS[kind]

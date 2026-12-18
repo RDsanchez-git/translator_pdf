@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from typing import Any, NoReturn
@@ -70,6 +71,21 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "dossier exists without retained confirmation pin": "MISSING_CONFIRMATION",
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
+        if report["reason"] == "MISSING_CONFIRMATION":
+            report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
+        # Expose only controlled categories and numeric coordinates, never native text.
+        match = re.fullmatch(
+            r"\[R5-EXTRACT-001\] (unsupported block type [a-z_]+ at|unsupported code (?:body|group)) "
+            r"/pages/([0-9]{1,9})/blocks/([0-9]{1,9})(?:/content/[0-9]+)*", result.reason)
+        if match:
+            code_block = match[1] == "unsupported block type code at" or match[1].startswith("unsupported code")
+            report["reason"] = "UNSUPPORTED_CODE_BLOCK" if code_block else "UNSUPPORTED_BLOCK"
+            label = "Bloque de código" if code_block else "Bloque"
+            report["message"] = (f"{label} no admitido en página {int(match[2])+1}, "
+                                 f"bloque {int(match[3])+1}. Conservá el expediente.")
+        elif result.reason == "[R5-UNIT-001] unsupported code characters":
+            report["reason"] = "UNSUPPORTED_CODE_CHARACTERS"
+            report["message"] = "El código contiene caracteres no admitidos. Conservá el expediente."
     if result.compiled is not None:
         pdf = result.compiled.artifact
         report["artifact"] = {"sha256": pdf.sha256, "bytes": pdf.size, "pages": pdf.pages_reported}
