@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
-    GREEK_VARIABLES, MATH_PATTERN, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
+    GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -209,12 +209,62 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 """
 
 
+_SCRIPT_RUN = re.compile(rf"[{SUBSCRIPTS}]+|[{SUPERSCRIPTS}]+")
+_ARGUMENTS = {
+    **dict.fromkeys(r"\frac \dfrac \tfrac \binom \overset \underset".split(), 2),
+    **dict.fromkeys(r"\sqrt \hat \widehat \bar \vec \dot \ddot \tilde \widetilde \overline \underline \mathbf \mathcal \mathit \mathsf \mathfrak".split(), 1),
+}
+_COMMANDS.update(_ARGUMENTS)
+_COMMANDS.update(r"\sin \cos \tan \log \ln \exp \lim \max \min \sup \inf \det \gcd".split())
+
+
+def _script_group(match: re.Match[str]) -> str:
+    # Decompose only the explicit script alphabet, never normalize the source.
+    marker = "_" if match[0][0] in SUBSCRIPTS else "^"
+    return marker + "{" + "".join(chr(int(unicodedata.decomposition(c).split()[1], 16))
+                                   for c in match[0]) + "}"
+
+
+def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
+    # Associate scripts with the end of the preceding atom. Visit nested
+    # arguments too, including commands inside a grouped exponent.
+    after_script: dict[int, str] = {}
+    for i, token in enumerate(tokens):
+        if token in ("_", "^"):
+            previous = after_script.get(i, "")
+            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", r"\begin{bmatrix}")
+                    and token not in previous and i + 1 < len(tokens), "invalid math script")
+            arg = tokens[i + 1]
+            require(arg not in _ARGUMENTS and (arg in _COMMANDS or len(arg) == 1
+                    and arg not in "_^}&"), "invalid math script argument")
+            end = groups.get(i + 1, i + 1)
+            require(arg != "{" or end > i + 2, "empty math script")
+            after_script[end + 1] = previous + token
+        j = i + 1
+        if token == r"\sqrt" and tokens[j:j + 1] == ["["]:
+            j += 1
+            start = j
+            while j < len(tokens) and tokens[j].isascii() and tokens[j].isalnum():
+                j += 1
+            require(j > start and tokens[j:j + 1] == ["]"], "invalid root index")
+            j += 1
+        for _ in range(_ARGUMENTS.get(token, 0)):
+            require(j in groups and groups[j] > j + 1, "missing or empty math argument")
+            if token == r"\mathcal":
+                require(all("A" <= c <= "Z" for c in tokens[j + 1:groups[j]]),
+                        "unsupported calligraphic alphabet")
+            j = groups[j] + 1
+
+
 def _math(value: str) -> str:
     validate_text(value, prose=False)
     require("^^" not in value and bool(value.strip()), "unsupported active math")
+    value = _SCRIPT_RUN.sub(_script_group, value)
     tokens = _TOKEN.findall(value)
     require("".join(tokens) == value, "unsupported active math token")
     tokens = [token for token in tokens if token != " "]
+    groups: dict[int, int] = {}
+    openings: list[int] = []
     stack: list[str] = []
     # Track matrix cells; only one non-nested matrix may be active at a time.
     columns = 0
@@ -224,9 +274,11 @@ def _math(value: str) -> str:
     while i < len(tokens):
         token = tokens[i]
         if token == "{":
+            openings.append(i)
             stack.append("}")
         elif token == "}":
             require(bool(stack) and stack[-1] == "}", "unbalanced math group")
+            groups[openings.pop()] = i
             stack.pop()
         elif token == r"\left":
             require(i + 1 < len(tokens) and tokens[i + 1] in _DELIMITERS,
@@ -260,6 +312,7 @@ def _math(value: str) -> str:
                 cell = True
         i += 1
     require(not stack and columns == 0, "unbalanced active math")
+    _check_arguments(tokens, groups)
     # Tokenize before substitution so a stray backslash cannot introduce a command.
     def symbol(match: re.Match[str]) -> str:
         name = _SYMBOLS.get(match[0])
@@ -314,6 +367,8 @@ def _fragment(kind: str, text: str) -> str:
     validate_text(text, prose=True)
     if kind == "subscript":
         return r"\textsubscript{" + LatexEscaper.escape(text) + "}"
+    if kind == "literal":
+        return LatexEscaper.escape(text).replace("²", r"\({}^{2}\)").replace("³", r"\({}^{3}\)")
     require(kind == "text", "unsupported restored kind")
     return LatexEscaper.escape(text)
 

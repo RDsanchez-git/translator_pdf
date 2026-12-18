@@ -738,11 +738,11 @@ def test_math_symbols_across_prose_and_typed_formula(subject):
     validate_render_inputs(doc, 400)
     unit, = doc.require_complete_units()
     obj = prepare_objective(unit)
-    assert "If {v0}{v1}{v2}, use {v3}" in obj.user_message
-    reply = "Si {v0}{v1}{v2}, usar {v3}"
+    assert "If {v0}, use {v1}" in obj.user_message
+    reply = "Si {v0}, usar {v1}"
     restored = restore_objective(obj, reply, obj.digest)
     tex = render_document(doc, (restored,), (obj.digest,))
-    assert r"Si \tradSymbol{03b1}{\(\alpha\)}\tradSymbol{2264}{\(\leq\)}\tradSymbol{03b2}{\(\beta\)}, usar \(\gamma x_1\neq\delta-2\)" in tex
+    assert r"Si \(\alpha\leq\beta\), usar \(\gamma x_1\neq\delta-2\)" in tex
     for replacement in ("", "≥", "{v1}≤", "{v2}", "{v1}{v1}"):
         with pytest.raises(ValueError):
             restore_objective(obj, reply.replace("{v1}", replacement), obj.digest)
@@ -821,3 +821,72 @@ def test_isolated_math_catalog_preserves_source_unicode():
     assert admitted == 1042
     with pytest.raises(ValueError):
         _math(r"\pdfliteral{EMC}")
+
+
+def test_composite_prose_round_trip(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    terms = ["x≤y", "α + β = γ", "x₁₂² + y²", "3.5 × 10⁻⁶", "βᵢ", "learning_rate",
+             "25 kg/m²", "U_perp", "x≤y"]
+    raw = "Compare " + ", ".join(terms) + "."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    from core.chunking.document_preparation import prepare_observed_document
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(paragraph,), assets=()))
+    assert decode_document(*encode_document(doc)) == doc
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind != "text"]
+    assert [p.raw for p in pieces] == terms
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces)
+    obj = prepare_objective(unit)
+    markers = ", ".join("{v%d}" % i for i in range(len(terms)))
+    assert "Compare " + markers + "." in obj.user_message
+    reply = "Comparar " + markers + "."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(r"\(x\leq y\)") == 2
+    assert r"\(x_{12}^{2} + y^{2}\)" in tex and r"\(3.5 \times 10^{-6}\)" in tex
+    assert r"\(\beta_{i}\)" in tex and r"learning\_rate" in tex and r"U\_perp" in tex
+    assert r"25 kg/m\({}^{2}\)" in tex
+    for bad in ("z≤w", "{v1}", "{v0}{v0}", "{v0} z≤w", "{v0} rate_new"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("{v0}", bad), obj.digest)
+
+
+def test_prose_does_not_infer_words_or_rewrite_identifiers(subject):
+    raw = "A model for a state-of-the-art method, a variable x and 12 samples."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces] == [("text", raw)]
+
+
+@pytest.mark.parametrize("formula", [r"\frac{x}{\sqrt[3]{y}}", r"\dfrac{\hat{x}}{\vec{y}}",
+    r"\overset{a}{\underset{b}{x}}", r"\sin^{2}(x)", r"x_{i}^{\frac{1}{2}}"])
+def test_structured_commands(formula):
+    assert _math(formula) == r"\(" + formula + r"\)"
+
+
+@pytest.mark.parametrize("formula", [r"\frac{x}", r"\frac{}{x}", r"\sqrt[]{}", r"\sqrt[3{x}",
+    r"\sqrt{\input{x}}", r"\vec", r"x^{\frac{1}}", "²", "x₁²₃", "x^2²", "x_", "x_{}",
+    r"\frac{\write18{x}}{y}", r"\sqrt[\input{x}]{y}", r"\mathcal{a}"])
+def test_reject_bad_arguments_and_scripts(formula):
+    with pytest.raises(ValueError):
+        _math(formula)
+
+
+def test_expression_crossing_native_locators_is_not_partially_translated(subject):
+    paragraph = block(0, "text", spans=(span("/a", "text", "Given x"), span("/b", "text", "≤y.")))
+    with pytest.raises(ValueError, match="across spans"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_untyped_script_and_negative_operand():
+    from core.chunking.protected_unit import PROTECTED_PROSE
+
+    for value in ("x^2 + y^2", "x - y = z", "x≤-3", "x₁²", "α + β = γ"):
+        assert PROTECTED_PROSE.fullmatch(value)
+    for value in ("x^12", "x^word", "a+book", "αβ", "προ", "a-model"):
+        assert not PROTECTED_PROSE.search(value)

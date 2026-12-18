@@ -45,7 +45,7 @@ class SelectedPiece:
 @dataclass(frozen=True, slots=True)
 class UnitPiece:
     selection: SelectedPiece
-    kind: Literal["text", "math", "link", "subscript"]
+    kind: Literal["text", "math", "link", "subscript", "literal"]
     raw: str
     occurrence: int | None
 
@@ -108,7 +108,7 @@ def combine_continued_units(units: tuple[ProtectedUnit, ...]) -> ContinuedUnit:
 
 @dataclass(frozen=True, slots=True)
 class RestoredSpan:
-    kind: Literal["text", "math", "link", "subscript"]
+    kind: Literal["text", "math", "link", "subscript", "literal"]
     text: str
     locator: str | None = None
     occurrence: int | None = None
@@ -218,12 +218,36 @@ ISOLATED_VARIABLE = re.compile(
     rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])|[{MATH_PATTERN}]")
 
 
+# Keep the script level separate from its compatibility decomposition.
+SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ"
+SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥᵦᵧᵨᵩᵪ"
+_SCRIPT = rf"[{SUPERSCRIPTS}{SUBSCRIPTS}]"
+_BASE = rf"(?:[A-Za-z{GREEK_VARIABLES}ℝℕℚℂℤ∞]|[0-9]++(?:\.[0-9]++)?)"
+_SUFFIX = rf"(?:{_SCRIPT}++|\^(?:[0-9]|[A-Za-z]))"
+_ATOM = rf"{_BASE}(?:{_SUFFIX})?(?![\w\u0300-\u036f])"
+# A bounded lexical contract, never treat untyped prose as executable TeX.
+# Possessive runs prevent backtracking over long malformed chains.
+_EXPRESSION = (
+    rf"{_ATOM}(?:(?: *[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒] *| +- +)[−-]?{_ATOM})++|{_BASE}{_SUFFIX}"
+)
+_UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
+_QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
+PROTECTED_PROSE = re.compile(
+    rf"(?<![\w\\\u0300-\u036f])(?:(?P<literal>{_QUANTITY}|[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++)"
+    rf"|{_EXPRESSION})(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
+
+
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     """Split only exact prose after continuation checks. Retain source offsets."""
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
     boundaries: list[int] = []
     pieces: list[UnitPiece] = []
     occurrence = 0
+    # Scan contiguous prose together so a split inside a word cannot create
+    # a match. A single occurrence must have exactly one source locator.
+    stop = offset = 0
+    matches = PROTECTED_PROSE.finditer("")
+    match = None
     for i, piece in enumerate(unit.pieces):
         if i in joins:
             boundaries.append(len(pieces))
@@ -231,20 +255,27 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             pieces.append(replace(piece, occurrence=occurrence))
             occurrence += 1
             continue
+        if i >= stop:
+            stop = i + 1
+            while stop < len(unit.pieces) and stop not in joins and unit.pieces[stop].kind == "text":
+                stop += 1
+            text = "".join(p.raw for p in unit.pieces[i:stop])
+            matches = PROTECTED_PROSE.finditer(text)
+            match = next(matches, None)
+            offset = 0
         raw = piece.raw
-        # A span boundary alone does not establish a word boundary.
-        left = unit.pieces[i - 1].raw[-1:] if i and i not in joins else ""
-        right = unit.pieces[i + 1].raw[:1] if i + 1 < len(unit.pieces) and i + 1 not in joins else ""
         start = 0
-        for match in ISOLATED_VARIABLE.finditer(left + raw + right):
-            pos = match.start() - len(left)
-            if not 0 <= pos < len(raw):
-                continue
+        while match is not None and match.start() < offset + len(raw):
+            pos, end = match.start() - offset, match.end() - offset
+            require(end <= len(raw), "ambiguous expression across spans")
             if start < pos:
                 pieces.append(_slice(piece, start, pos, None))
-            pieces.append(_slice(piece, pos, pos + 1, occurrence))
+            protected = _slice(piece, pos, end, occurrence)
+            pieces.append(replace(protected, kind="literal") if match.lastgroup else protected)
             occurrence += 1
-            start = pos + 1
+            start = end
+            match = next(matches, None)
+        offset += len(raw)
         if start < len(raw):
             pieces.append(_slice(piece, start, len(raw), None) if start else piece)
     require(any(p.kind == "text" and p.raw.strip() for p in pieces), "translated prose required")

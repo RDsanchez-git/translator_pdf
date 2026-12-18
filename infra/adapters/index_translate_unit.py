@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 
 from core.chunking.protected_unit import (
-    ISOLATED_VARIABLE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
+    PROTECTED_PROSE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
     identity, require, validate_text,
 )
 
@@ -30,7 +30,7 @@ class PreparedObjective:
 
 def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     """Use the simple native instruction or explicit protected occurrences."""
-    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript"))
+    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript", "literal"))
     require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(protected)),
             "invalid protected occurrences")
     require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
@@ -43,7 +43,7 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
                 "invalid continuation boundaries")
     for index, piece in enumerate(unit.pieces):
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
-        if piece.kind in ("math", "link", "subscript"):
+        if piece.kind in ("math", "link", "subscript", "literal"):
             occurrence = piece.occurrence
             if occurrence is None:
                 raise ValueError("missing protected occurrence")
@@ -76,12 +76,12 @@ def restore_objective(objective: PreparedObjective, response: str,
     require(objective == prepare_objective(objective.unit)
             and objective.digest == expected_objective_digest, "objective identity mismatch")
     require(isinstance(response, str), "invalid response text")
-    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript"))
+    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript", "literal"))
     matches = tuple(_MARKER.finditer(response))
     require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")
-    if any(p.kind == "math" and ISOLATED_VARIABLE.search(p.raw) for p in protected):
-        require(not ISOLATED_VARIABLE.search(_MARKER.sub(" ", response)),
+    if any(p.kind in ("math", "literal") and PROTECTED_PROSE.search(p.raw) for p in protected):
+        require(not PROTECTED_PROSE.search(_MARKER.sub(" ", response)),
                 "unexpected unprotected variable")
     spans: list[RestoredSpan] = []
     offset = 0
