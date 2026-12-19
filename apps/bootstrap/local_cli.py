@@ -76,6 +76,8 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "compiler missing glyph": "MISSING_GLYPH",
             "unsupported active math token": "UNSUPPORTED_MATH",
             "unsupported active math command": "UNSUPPORTED_MATH",
+            "matrix column limit exceeded": "MATRIX_COLUMN_LIMIT",
+            "missing or empty math argument": "INVALID_MATH_ARGUMENT",
             "unsupported active math": "UNSUPPORTED_MATH",
             "unsupported literal URL": "UNSUPPORTED_LINK",
             "visual reference mismatch": "VISUAL_REFERENCE_MISMATCH",
@@ -104,6 +106,9 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if result.compiled is not None:
         pdf = result.compiled.artifact
         report["artifact"] = {"sha256": pdf.sha256, "bytes": pdf.size, "pages": pdf.pages_reported}
+        if pdf.layout_warnings:
+            report["layout_warnings"] = list(pdf.layout_warnings)
+            report["message"] = message + " Revisá la composición del PDF antes de usarlo."
         report["scientific_warnings"] = len(result.compiled.scientific_problems)
         if result.state == "DELIVERED":
             report["destination"] = "config.destination" if args.json else str(pdf.pdf)

@@ -168,7 +168,8 @@ class LocalApiTest(TestCase):
                                   ("status", "UNKNOWN", 6)):
             result = api.pipeline.DocumentOperationResult("delivery", state, reason="private snippet")
             if state == "DELIVERED":
-                pdf = SimpleNamespace(pdf=self.home / "secret.pdf", size=51, sha256="a"*64, pages_reported=1)
+                pdf = SimpleNamespace(pdf=self.home / "secret.pdf", size=51, sha256="a"*64, pages_reported=1,
+                                      layout_warnings=("OVERFULL_HBOX",))
                 compiled = SimpleNamespace(artifact=pdf, scientific_problems=("private snippet",))
                 result = api.pipeline.DocumentOperationResult("delivery", state, compiled=compiled)
             with patch.object(api.pipeline, "run_configured_pdf", return_value=result) as operation:
@@ -183,6 +184,7 @@ class LocalApiTest(TestCase):
                 self.assertNotIn("private snippet", str(report))
                 self.assertNotIn("secret.pdf", str(report))
                 if state == "DELIVERED":
+                    self.assertEqual(report["layout_warnings"], ["OVERFULL_HBOX"])
                     self.assertEqual(report["artifact"]["sha256"], "a"*64)
 
     def test_cli_composition_reasons_are_closed(self):

@@ -748,7 +748,8 @@ def test_math_symbols_across_prose_and_typed_formula(subject):
             restore_objective(obj, reply.replace("{v1}", replacement), obj.digest)
 
 
-@pytest.mark.parametrize("formula", [r"\α", r"β\input{a}", "x≤☃", r"\left(α\right]"])
+@pytest.mark.parametrize("formula", [r"\α", r"β\input{a}", "x≤☃", r"\left(α\right]",
+                                     r"\mathbb", r"\begin{bmatrix}1&2&3&4&5&6&7&8&9&0&1\end{bmatrix}"])
 def test_unsupported_fragment_fails_without_translation(subject, formula):
     from core.compiler.rendering.document_latex import validate_render_inputs
 
@@ -1063,3 +1064,21 @@ def test_column_transition_keeps_numeric_source_order_across_empty_page(subject)
     assert tex.index("Izquierda.") < tex.index("Derecha.") < tex.index("Final.")
     with pytest.raises(ValueError, match="identity"):
         render_document(doc, restored[::-1], pins[::-1])
+
+
+@pytest.mark.parametrize("command", [r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"])
+def test_math_argument_must_exist_within_its_group_or_cell(command):
+    for value in (command, "{" + command + "}", command + "{}",
+                  r"\begin{bmatrix}" + command + r"&1\end{bmatrix}"):
+        with pytest.raises(ValueError, match="math argument"):
+            _math(value)
+    for arg in (" R", "{R}"):
+        assert _math(command + arg) == r"\(" + command + arg + r"\)"
+
+
+def test_matrix_matches_amsmath_column_limit():
+    row = "&".join("1234567890")
+    formula = r"\begin{bmatrix}" + row + r"\\" + row + r"\end{bmatrix}"
+    assert _math(formula) == r"\(" + formula + r"\)"
+    with pytest.raises(ValueError, match="matrix column"):
+        _math(formula.replace(row, row + "&0"))

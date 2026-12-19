@@ -242,6 +242,11 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
             require(arg != "{" or end > i + 2, "empty math script")
             after_script[end + 1] = previous + token
         j = i + 1
+        if token in (r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"):
+            # Existing formulas also use an unbraced single token (e.g. \pmb x).
+            require(j < len(tokens) and tokens[j] not in
+                    ("}", "&", "_", "^", r"\\", r"\end{bmatrix}", r"\right")
+                    and groups.get(j) != j + 1, "missing or empty math argument")
         if token == r"\sqrt" and tokens[j:j + 1] == ["["]:
             j += 1
             start = j
@@ -299,6 +304,8 @@ def _math(value: str) -> str:
             require(bool(stack) and stack[-1] == "matrix" and cell, "invalid matrix cell")
             if token == "&":
                 columns += 1
+                # amsmath MaxMatrixCols in the current preamble.
+                require(columns <= 10, "matrix column limit exceeded")
             else:
                 require(width in (0, columns), "inconsistent matrix width")
                 width = columns
