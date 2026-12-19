@@ -887,9 +887,9 @@ def test_expression_crossing_native_locators_is_not_partially_translated(subject
 def test_untyped_script_and_negative_operand():
     from core.chunking.protected_unit import PROTECTED_PROSE
 
-    for value in ("x^2 + y^2", "x - y = z", "x≤-3", "x₁²", "α + β = γ"):
+    for value in ("x^12", "x^2 + y^2", "x - y = z", "x≤-3", "x₁²", "α + β = γ"):
         assert PROTECTED_PROSE.fullmatch(value)
-    for value in ("x^12", "x^word", "a+book", "αβ", "προ", "a-model"):
+    for value in ("x^word", "a+book", "αβ", "προ", "a-model"):
         assert not PROTECTED_PROSE.search(value)
 
 
@@ -1082,3 +1082,45 @@ def test_matrix_matches_amsmath_column_limit():
     assert _math(formula) == r"\(" + formula + r"\)"
     with pytest.raises(ValueError, match="matrix column"):
         _math(formula.replace(row, row + "&0"))
+
+
+def test_compound_boundaries_from_prose_to_rendering(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Compare x≤y^10 and x≤y/z in Figure 3.2 with 10 kg and sample_id. Repeat x≤y^10."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw), span("/m", "math", "x^10")))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(paragraph,), assets=()))
+    assert decode_document(*encode_document(doc)) == doc
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind != "text"]
+    assert [p.raw for p in pieces] == ["x≤y^10", "x≤y/z", "3.2", "10 kg", "sample_id", "x≤y^10", "x^10"]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces[:-1])
+    obj = prepare_objective(unit)
+    assert "Compare {v0} and {v1} in Figure {v2} with {v3} and {v4}. Repeat {v5}.{v6}" in obj.user_message
+    reply = "Comparar {v0} y {v1} en la Figura {v2} con {v3} y {v4}. Repetir {v5}.{v6}"
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(r"\(x\leq y^{10}\)") == 2
+    assert r"\(x\leq y/z\)" in tex and r"\(x^10\)" in tex
+
+
+@pytest.mark.parametrize("value", [
+    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1)", "x≤y^2^3", "x≤y_1", "x≤y∗z",
+    "(a+b)^n", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β x", "x≤y(z)", "x≤y * z", "x ≤ y_1",
+])
+def test_reject_partial_mathematics_before_inference(subject, value):
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value} today."),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_bare_slashes_stay_in_prose(subject):
+    raw = "In A/B testing, use a 2/3 majority for the X/Y protocol."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces] == [("text", raw)]

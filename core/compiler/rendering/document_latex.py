@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
-    validate_visual_references,
+    PROSE_EXPONENT, validate_visual_references,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -34,7 +34,7 @@ _SYMBOLS = {
     "⊥": "perp", "∂": "partial", "∇": "nabla",
 }
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
-                    r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+\-=.,;<>\[\]|&]")
+                    r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
 _COMMANDS = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\top", r"\cdot", r"\;",
              *("\\" + name for name in _SYMBOLS.values() if name != "-")}
 # Renderer-owned expansions only. Keep the raw TeX vocabulary above closed.
@@ -344,7 +344,7 @@ def _url(value: str) -> str:
     return r"\url{" + value + "}"
 
 
-def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
+def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: set[str]) -> str:
     require(re.fullmatch(r"[0-9a-f]{64}", objective) is not None
             and restored.unit_digest == unit.digest and restored.objective_digest == objective
             and restored.scientific_admission == "NOT_EVALUATED", "render identity/admission mismatch")
@@ -361,12 +361,13 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
         if span.kind == "text":
             require(span.locator is None and span.occurrence is None, "unexpected prose provenance")
     validate_visual_references(unit, restored.spans)
-    return "".join(_fragment(span.kind, span.text) for span in restored.spans)
+    return "".join(_fragment(span.kind, span.text, prose_math=span.locator in prose) for span in restored.spans)
 
 
-def _fragment(kind: str, text: str) -> str:
+def _fragment(kind: str, text: str, *, prose_math: bool = False) -> str:
     if kind == "math":
-        rendered = _math(text)
+        # Leave extractor-supplied TeX and the original occurrence untouched.
+        rendered = _math(PROSE_EXPONENT.sub(r"^{\1}", text) if prose_math else text)
         # Preserve the original code point for copying isolated math, never raw TeX.
         if len(text) == 1 and not text.isascii():
             return r"\tradSymbol{" + text.encode("utf-16-be").hex() + "}{" + rendered + "}"
@@ -519,13 +520,18 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
     return visuals
 
 
+def _prose_locators(document: PreparedDocument) -> set[str]:
+    return {s.locator for b in document.evidence.blocks for s in b.spans if s.kind == "text"}
+
+
 def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> None:
     """Check only immutable inputs. Never fabricate translations or authorize a compiler."""
     _layout(document, body_width_bp)
+    prose = _prose_locators(document)
     for unit in document.require_complete_units():
         for piece in unit.pieces:
             if piece.kind != "text":
-                _fragment(piece.kind, piece.raw)
+                _fragment(piece.kind, piece.raw, prose_math=piece.selection.locator in prose)
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
@@ -548,7 +554,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     units = document.require_complete_units()
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
-    rendered = {u.block_locator: _unit(u, r, o)
+    prose = _prose_locators(document)
+    rendered = {u.block_locator: _unit(u, r, o, prose)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(

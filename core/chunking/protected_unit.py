@@ -223,18 +223,54 @@ SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ"
 SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥᵦᵧᵨᵩᵪ"
 _SCRIPT = rf"[{SUPERSCRIPTS}{SUBSCRIPTS}]"
 _BASE = rf"(?:[A-Za-z{GREEK_VARIABLES}ℝℕℚℂℤ∞]|[0-9]++(?:\.[0-9]++)?)"
-_SUFFIX = rf"(?:{_SCRIPT}++|\^(?:[0-9]|[A-Za-z]))"
-_ATOM = rf"{_BASE}(?:{_SUFFIX})?(?![\w\u0300-\u036f])"
-# A bounded lexical contract, never treat untyped prose as executable TeX.
-# Possessive runs prevent backtracking over long malformed chains.
+# Only prose has decimal exponents. Native TeX keeps its single-token semantics.
+_GROUP_EXP = r"\([−-]?(?:[A-Za-z]|[0-9]++)(?:[+−-][0-9]++)?\)"
+PROSE_EXPONENT = re.compile(rf"\^([0-9]{{2,}}+|{_GROUP_EXP})")
+_POWER = rf"\^(?:[0-9]++|[A-Za-z]|{_GROUP_EXP})"
+_SUFFIX = rf"(?:{_SCRIPT}++|(?:_[A-Za-z0-9])?{_POWER})"
+_ATOM = rf"{_BASE}(?:{_SUFFIX})?+(?![\w\u0300-\u036f])"
+# A bare slash is ambiguous (A/B). Admit division after a mathematical anchor.
+_DIVISION = rf"(?: *+/ *+[−-]?{_ATOM})*+"
+_OPERATOR = r"(?: *+[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒] *+| ++- ++)"
 _EXPRESSION = (
-    rf"{_ATOM}(?:(?: *[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒] *| +- +)[−-]?{_ATOM})++|{_BASE}{_SUFFIX}"
+    rf"{_ATOM}(?:{_OPERATOR}[−-]?{_ATOM}{_DIVISION})++|{_BASE}{_SUFFIX}{_DIVISION}"
 )
+# Never expose a mathematical continuation to translation after a shorter match.
+_EDGE = rf"[\\^_/*=<>+{MATH_PATTERN}]"
+_LEFT_EDGE = re.compile(rf"(?:{_EDGE}|[\w)/*^+-]\(|\w-|\d\.)\Z")
+_RIGHT_EDGE = re.compile(rf"(?:{_EDGE}|\(|-(?=[A-Za-z0-9])|\.[0-9]|\) *+(?:{_EDGE}|\())")
+
+
+def _check_boundary(text: str, match: re.Match[str]) -> None:
+    if match.lastgroup:
+        return
+    start, end = match.span()
+    left, right = start, end
+    while left and text[left - 1] == " ":
+        left -= 1
+    while right < len(text) and text[right] == " ":
+        right += 1
+    adjacent_operand = (re.search(r"(?<!\w)[A-Za-z0-9]\Z", text[max(0, left - 2):left])
+                        or re.match(r"[A-Za-z0-9](?!\w)", text[right:right + 2]))
+    if len(match[0]) == 1 and match[0] not in GREEK_VARIABLES:
+        # Adjacent catalog symbols already have their own protected occurrences.
+        require(not re.search(r"[A-Za-z0-9_/*^]", text[start - 1:start] + text[end:end + 1]),
+                "ambiguous mathematical symbol")
+        if match[0] in "≤≥≠≈∈∉⊂⊆±×÷−→⇒":
+            require(not adjacent_operand, "ambiguous mathematical relation")
+        return
+    require(not _LEFT_EDGE.search(text, max(0, left - 2), left)
+            and not _RIGHT_EDGE.match(text, right), "ambiguous mathematical boundary")
+    if len(match[0]) > 1:
+        # An adjacent standalone operand may be an implicit product.
+        require(not adjacent_operand, "ambiguous implicit product")
+
+
 _UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
 _QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
 PROTECTED_PROSE = re.compile(
-    rf"(?<![\w\\\u0300-\u036f])(?:(?P<literal>{_QUANTITY}|[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++)"
-    rf"|{_EXPRESSION})(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
+    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++)"
+    rf")(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
 
 
 # Keep label words translatable. Only explicit, bounded identifiers are literals.
@@ -277,7 +313,8 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     # Scan contiguous prose together so a split inside a word cannot create
     # a match. A single occurrence must have exactly one source locator.
     stop = offset = 0
-    matches = _PROSE.finditer("")
+    text = ""
+    matches = _PROSE.finditer(text)
     match = None
     for i, piece in enumerate(unit.pieces):
         if i in joins:
@@ -302,7 +339,9 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
                 break
             end = match.end() - offset
             require(end <= len(raw), "ambiguous expression across spans")
+            _check_boundary(text, match)
             if start < pos:
+                require("^" not in raw[start:pos], "ambiguous mathematical exponent")
                 pieces.append(_slice(piece, start, pos, None))
             protected = _slice(piece, pos, end, occurrence)
             pieces.append(replace(protected, kind="literal") if match.lastgroup else protected)
@@ -311,6 +350,7 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             match = next(matches, None)
         offset += len(raw)
         if start < len(raw):
+            require("^" not in raw[start:], "ambiguous mathematical exponent")
             pieces.append(_slice(piece, start, len(raw), None) if start else piece)
     require(any(p.kind == "text" and p.raw.strip() for p in pieces), "translated prose required")
     if isinstance(unit, ContinuedUnit):
