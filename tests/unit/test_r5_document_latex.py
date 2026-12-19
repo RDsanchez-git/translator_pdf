@@ -1109,8 +1109,8 @@ def test_compound_boundaries_from_prose_to_rendering(subject):
 
 
 @pytest.mark.parametrize("value", [
-    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1", "x≤y^2^3", "x≤y_1_2", "x≤y∗z",
-    "(a+b)^", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β x", "x≤y(z", "x≤y * z", "x ≤ y_1_",
+    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1", "x≤y^2^3", "x≤y_1__2", "x≤y∗z",
+    "(a+b)^", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β /", "x≤y(z", "x≤y * z", "x ≤ y_1_",
 ])
 def test_reject_partial_mathematics_before_inference(subject, value):
     paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value} today."),))
@@ -1127,6 +1127,13 @@ def test_bare_slashes_stay_in_prose(subject):
 
 
 @pytest.mark.parametrize(("formula", "expected"), [
+    ("βY", r"\beta Y"), ("βy + α", r"\beta y + \alpha"), ("γX + δZ", r"\gamma X + \delta Z"),
+    ("2αβx", r"2\alpha\beta x"), ("α+β x", r"\alpha+\beta x"), ("σ²X", r"\sigma^{2}X"),
+    ("β₁X₁ + β₂X₂", r"\beta_{1}X_{1} + \beta_{2}X_{2}"),
+    ("T_i^k", "T_i^k"), ("T_ij^k", "T_{ij}^k"), ("T_i_j", "T_i{}_j"),
+    ("T_i_j^k", "T_i{}_j{}^k"), ("T_i_j^k+n", "T_i{}_j{}^k+n"),
+    ("T_i_j^k + αβ", r"T_i{}_j{}^k + \alpha\beta"),
+    ("x≤y_1_2", r"x\leq y_1{}_2"), ("T_12_34^10", "T_{12}{}_{34}{}^{10}"),
     ("x≤y/(z+1)", r"x\leq y/(z+1)"), ("x≤y_1", r"x\leq y_1"), ("x ≤ y_1", r"x \leq y_1"),
     ("(a+b)^n", "(a+b)^n"), ("x≤y(z)", r"x\leq y(z)"),
     ("f(g(x))", "f(g(x))"), ("log(p/(1-p))", r"\log(p/(1-p))"),
@@ -1157,9 +1164,34 @@ def test_structured_prose_round_trip(subject, formula, expected):
         restore_objective(obj, reply + " f(g(x))", obj.digest)
 
 
-@pytest.mark.parametrize("formula", ["T_i_j^k", "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
+@pytest.mark.parametrize("formula", ["T_i__j^k", "T" + "_i" * 33, "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
                                      "(" * 70 + "x+1" + ")" * 70])
 def test_invalid_structured_candidate_never_falls_back_to_prefix(subject, formula):
     paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {formula} today."),))
     with pytest.raises(ValueError, match="ambiguous"):
         prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_product_boundaries_and_offsets_in_prose(subject):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Given βY , where β is a coefficient, compare α + β x, f(x, y) and T_i_j^k+n."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind == "math"]
+    assert [p.raw for p in pieces] == ["βY", "β", "α + β x", "f(x, y)", "T_i_j^k+n"]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces)
+    obj = prepare_objective(unit)
+    assert "Given {v0} , where {v1} is a coefficient, compare {v2}, {v3} and {v4}." in obj.user_message
+    with pytest.raises(ValueError, match="unexpected unprotected"):
+        restore_objective(obj, "Dados {v0} {v1} {v2} {v3} {v4} y βZ.", obj.digest)
+
+
+def test_products_do_not_consume_prose_or_identifiers(subject):
+    raw = "Call β a coefficient. Compare β-blockers, Straße, sample_id and U_perp."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("math", "β"), ("literal", "sample_id"), ("literal", "U_perp")]

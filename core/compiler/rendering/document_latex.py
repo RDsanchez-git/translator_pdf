@@ -373,7 +373,13 @@ def _inline_math(text: str) -> str:
     edits: list[tuple[int, int, str]] = []
     for node in tree.iter_subtrees():
         lo, hi = node.meta.start_pos, node.meta.end_pos
-        if node.data in ("sub", "sup") and hi - lo > 2:
+        if node.data == "scripts" and sum(getattr(child, "data", None) == "sub"
+                                          for child in node.children) > 1:
+            # Separate script slots preserve order without inferring a nested index.
+            for child in node.children[1:]:
+                pos = child.meta.start_pos
+                edits.append((pos, pos + 1, "{}" + text[pos]))
+        elif node.data in ("sub", "sup") and hi - lo > 2:
             edits.extend(((lo + 1, lo + 1, "{"), (hi, hi, "}")))
         elif node.data == "call":
             name = str(node.children[0])

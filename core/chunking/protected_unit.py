@@ -207,7 +207,7 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
 
 
 # Closed alphabet for isolated variables, not a parser for words or formulae.
-GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩςϑϕϖϝϱϵϰ"
+GREEK_VARIABLES = prose_math.GREEK_VARIABLES
 # Recognize the mathematical blocks independently of the renderer's repertoire.
 # Unmapped symbols reach the existing pre-translation admission check.
 MATH_PATTERN = (
