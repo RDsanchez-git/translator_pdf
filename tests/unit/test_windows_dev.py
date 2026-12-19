@@ -46,6 +46,11 @@ class TestWindowsDev(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 dev.install(z, self.site, self.root)
         self.assertFalse((app / "other.pth").exists())
+        self.assertTrue((app / "lark-1.3.1.dist-info/licenses/LICENSE").is_file())
+        subprocess.run([sys.executable, "-I", "-S", "-B", "-c",
+                        "import sys; sys.path.insert(0, sys.argv[1]); "
+                        "from core.chunking.prose_math import parse; parse('f(g(x))')",
+                        str(app)], cwd=self.root, check=True)
         for path in supervisor.CODE:
             self.assertEqual((app / path).read_bytes(), (ROOT / path).read_bytes())
         output = subprocess.check_output([sys.executable, "-I", "-S", "-B", app / "launch.py",

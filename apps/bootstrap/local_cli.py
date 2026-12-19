@@ -69,10 +69,30 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "generation RAM guard not remediated": "LOW_RAM",
             "unresolved translation attempt": "UNRESOLVED_TRANSLATION",
             "dossier exists without retained confirmation pin": "MISSING_CONFIRMATION",
+            "[R5-EXTRACT-001] invalid or oversized visual": "VISUAL_DIMENSIONS",
+            "[R5-EXTRACT-001] unreadable visual asset": "UNREADABLE_VISUAL",
+            "[R5-EXTRACT-001] invalid visual bitmap": "UNREADABLE_VISUAL",
+            "[R5-EXTRACT-001] uniform visual asset": "UNIFORM_VISUAL",
+            "compiler missing glyph": "MISSING_GLYPH",
+            "unsupported active math token": "UNSUPPORTED_MATH",
+            "unsupported active math command": "UNSUPPORTED_MATH",
+            "matrix column limit exceeded": "MATRIX_COLUMN_LIMIT",
+            "missing or empty math argument": "INVALID_MATH_ARGUMENT",
+            "unsupported active math": "UNSUPPORTED_MATH",
+            "unsupported literal URL": "UNSUPPORTED_LINK",
+            "visual reference mismatch": "VISUAL_REFERENCE_MISMATCH",
+            "visual parent mismatch": "VISUAL_PARENT_MISMATCH",
+            "document page order differs": "PAGE_ORDER",
+            "document block order differs": "BLOCK_ORDER",
+            "noncontiguous document group": "NONCONTIGUOUS_GROUP",
+            "unsupported heading level": "UNSUPPORTED_HEADING",
+            "unsupported locator/anchor/continuation": "UNSUPPORTED_STRUCTURE",
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
         if report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
+        elif report["reason"] == "MISSING_GLYPH":
+            report["message"] = "El compilador informó caracteres ausentes. Conservá el expediente."
         # Expose only controlled categories and numeric coordinates, never native text.
         match = re.fullmatch(
             r"\[R5-EXTRACT-001\] (unsupported block type [a-z_]+ at|unsupported code (?:body|group|crop)) "
@@ -86,6 +106,9 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if result.compiled is not None:
         pdf = result.compiled.artifact
         report["artifact"] = {"sha256": pdf.sha256, "bytes": pdf.size, "pages": pdf.pages_reported}
+        if pdf.layout_warnings:
+            report["layout_warnings"] = list(pdf.layout_warnings)
+            report["message"] = message + " Revisá la composición del PDF antes de usarlo."
         report["scientific_warnings"] = len(result.compiled.scientific_problems)
         if result.state == "DELIVERED":
             report["destination"] = "config.destination" if args.json else str(pdf.pdf)

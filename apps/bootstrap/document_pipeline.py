@@ -26,11 +26,12 @@ from apps.lab.r5_t2_preparation import prepare_capture_document
 from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, require
 from infra.adapters.mineru_execution import MinerUInvocation, preflight_mineru
+from infra.adapters.mineru_middle import validate_mineru_visuals
 from infra.adapters import mineru_host as host
 from apps.lab import r5_t2_effect as effect, r5_t2_preparation as prep
 from core.compiler.rendering.document_latex import (
     CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
-    PageStyle, Paper, resolve_presentation,
+    PageStyle, Paper, resolve_presentation, validate_render_inputs,
 )
 
 
@@ -52,19 +53,25 @@ class DocumentPipelineConfiguration:
     compiler: Path | None = None
 
 
-def _admit_configuration(config: DocumentPipelineConfiguration) -> None:
+def _admit_configuration(config: DocumentPipelineConfiguration) -> float:
     admit_document_extraction(config.extraction)
     translation_factory._admit_configuration(config.translation)
-    resolve_presentation(
+    return resolve_presentation(
         config.paper, config.orientation, config.font_size, config.margin_mm, config.navigation,
         config.binding_mm, config.two_sided, config.page_style, config.page_numbering,
-        config.caption_alignment, config.caption_size)
+        config.caption_alignment, config.caption_size)[2]
 
 
-def _admit_document(config: DocumentPipelineConfiguration, document: PreparedDocument) -> None:
-    _admit_configuration(config)
+def _admit_document(config: DocumentPipelineConfiguration, document: PreparedDocument) -> float:
+    width = _admit_configuration(config)
     require(document.evidence.profile == config.extraction.profile,
             "document extraction profile differs")
+    return width
+
+
+def _validate_inputs(config: DocumentPipelineConfiguration, document: PreparedDocument) -> None:
+    validate_render_inputs(document, _admit_document(config, document))
+    validate_mineru_visuals(document.evidence)
 
 
 def prepare_configured_pdf(config: DocumentPipelineConfiguration, source: bytes, *,
@@ -80,7 +87,7 @@ def measure_configured_pdf(config: DocumentPipelineConfiguration, document: Prep
                            vocabulary_json: bytes, measurement_folder: Path,
                            mandate: bytes, mandate_pin: str) -> tuple[tuple[bytes, bytes, str], ...]:
     """Measure only; generation requires its own subsequent call and mandates."""
-    _admit_document(config, document)
+    _validate_inputs(config, document)
     return translation_factory.measure_native_document(
         config.translation, document, vocabulary_json, measurement_folder, mandate, mandate_pin)
 
@@ -90,7 +97,7 @@ def translate_configured_pdf(config: DocumentPipelineConfiguration, document: Pr
                              mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
                              *, selection: tuple[str, ...] | None = None) -> tuple[RestoredUnit, ...]:
     """Generate under explicit mandates; never compose, compile or retry here."""
-    _admit_document(config, document)
+    _validate_inputs(config, document)
     return translation_factory.translate_native_document(
         config.translation, document, vocabulary_json, measurement_folder, measurement_pin,
         mandates, generation_folder, selection=selection)
@@ -351,7 +358,7 @@ def run_configured_pdf(
             document = prepare_capture_document(
                 case, source, aggregate, expected_receipt_sha256=receipt_pin,
                 expected_aggregate_sha256=aggregate_pin, scientific_problems=scientific_problems)
-        _admit_document(config, document)
+        _validate_inputs(config, document)
 
         stage = "measurement"
         measurement = work / stage
@@ -366,8 +373,9 @@ def run_configured_pdf(
                 "request": prep.sha(translation_factory.supervision._canonical(request)),
                 "offline_confirmed": True, "personal_use_license_confirmed": True,
                 "vocabulary_only_authorized": True, "generation_authorized": False})
-            measured = measure_configured_pdf(config, document, vocabulary_json, measurement,
-                                               mandate, prep.sha(mandate))
+            # This invocation already validated the immutable capture above, before the mandate.
+            measured = translation_factory.measure_native_document(
+                config.translation, document, vocabulary_json, measurement, mandate, prep.sha(mandate))
             measurement_pin = host.sha(measurement / "supervision.json")
             require(translation_factory._admit_native_measurements(
                 config.translation, document, vocabulary_json, measurement, measurement_pin

@@ -44,6 +44,7 @@ def render_restored_paragraph(restored: RestoredUnit, unit: ProtectedUnit,
             "render identity mismatch")
     require(not any(piece.kind == "link" for piece in unit.pieces), "unsupported focal link")
     require(not any(piece.kind == "subscript" for piece in unit.pieces), "unsupported focal subscript")
+    require(not any(piece.kind == "literal" for piece in unit.pieces), "unsupported focal literal")
     math = tuple(piece for piece in unit.pieces if piece.kind == "math")
     require(len(math) == 1 and math[0].occurrence == 0, "render requires one protected occurrence")
     protected = math[0]

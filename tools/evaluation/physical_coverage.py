@@ -16,6 +16,56 @@ def _require(condition: bool, reason: str) -> None:
         raise EvidenceError(f"[R5-COVERAGE-001] {reason}")
 
 
+def _intersects(a, b):
+    return (max(a[0], b[0]) < min(a[2], b[2])
+            and max(a[1], b[1]) < min(a[3], b[3]))
+
+
+def _visual_report(page, leaves, left, top, width, height):
+    """Top-level bounds only. A Form is one envelope in page coordinates."""
+    visuals = [b for b in leaves if b.asset_path is not None]
+    overlaps = []
+    foreign_annotations = []
+    seen = set()
+    for visual in visuals:
+        seen.add(visual.locator)
+        for other in leaves:
+            if other.locator not in seen and _intersects(visual.bbox, other.bbox):
+                overlaps.append([visual.locator, other.locator])
+                if (other.role in ("caption", "footnote") and other.parent is not None
+                        and visual.parent is not None and visual.parent != other.parent):
+                    foreign_annotations.append({"annotation": other.locator, "parent": other.parent,
+                                                "visual": visual.locator, "other_parent": visual.parent})
+    kinds = {raw.FPDF_PAGEOBJ_IMAGE: "image", raw.FPDF_PAGEOBJ_PATH: "path",
+             raw.FPDF_PAGEOBJ_FORM: "form", raw.FPDF_PAGEOBJ_SHADING: "shading"}
+    counts = {"outside": 0, "contained": 0, "crossing": 0, "multiple": 0, "unknown": 0}
+    findings = []
+    for index, obj in enumerate(page.get_objects(max_depth=1)):
+        if obj.type not in kinds:
+            continue
+        record = {"index": index, "kind": kinds[obj.type]}
+        try:
+            x0, y0, x1, y1 = obj.get_bounds()
+            box = ((x0 - left) / width, (top - y1) / height,
+                   (x1 - left) / width, (top - y0) / height)
+        except pdfium.PdfiumError:
+            box = None
+        state = "unknown"
+        if (box and all(map(math.isfinite, box)) and box[0] < box[2] and box[1] < box[3]):
+            hits = [b for b in visuals if _intersects(b.bbox, box)]
+            state = "outside" if not hits else "multiple"
+            if len(hits) == 1:
+                x, y, r, t = hits[0].bbox
+                state = ("contained" if x <= box[0] and y <= box[1]
+                         and box[2] <= r and box[3] <= t else "crossing")
+            record.update(bbox_normalized=box, locators=[b.locator for b in hits])
+        counts[state] += 1
+        if state != "contained":
+            findings.append({**record, "state": state})
+    return {"leaf_overlaps": overlaps, "foreign_annotation_overlaps": foreign_annotations,
+            "object_counts": counts, "objects": findings}
+
+
 def _page_report(page, number, leaves):
     left, bottom, right, top = page.get_bbox()
     width, height = right - left, top - bottom
@@ -30,9 +80,11 @@ def _page_report(page, number, leaves):
         report["total_indices"] = total
         if missing:
             return {**report, "status": "NOT_EVALUATED_MISSING_BOXES"}
+        report["visual_bounds"] = _visual_report(page, leaves, left, top, width, height)
         excluded = Counter()
         counts = {"zero": 0, "one": 0, "multiple": 0}
         anomalies = []
+        partial = []
         for index in range(total):
             generated = raw.FPDFText_IsGenerated(textpage.raw, index)
             if generated != 0:
@@ -68,12 +120,18 @@ def _page_report(page, number, leaves):
                 excluded["center_outside_page"] += 1
                 continue
             owners = []
+            contained = False
             for block in leaves:
                 box = block.bbox
                 if box is not None and box[0] <= x <= box[2] and box[1] <= y <= box[3]:
                     owners.append(block.locator)
+                    contained = (box[0] <= (x0 - left) / width and (x1 - left) / width <= box[2]
+                                 and box[1] <= (top - y1) / height and (top - y0) / height <= box[3])
             kind = "zero" if not owners else "one" if len(owners) == 1 else "multiple"
             counts[kind] += 1
+            # A tight box crossing a boundary is a signal, not proof of clipping.
+            if kind == "one" and not contained:
+                partial.append({"index": index, "locator": owners[0]})
             if kind != "one":
                 anomalies.append({"index": index, "unicode": code, "character": char,
                                   "bbox_pt": (x0, y0, x1, y1), "center_normalized": (x, y),
@@ -82,7 +140,7 @@ def _page_report(page, number, leaves):
         _require(eligible + sum(excluded.values()) == total, "character accounting mismatch")
         return {**report, "status": "OBSERVED" if eligible else "NO_ELIGIBLE_CHARACTERS",
                 "eligible": eligible, "counts": counts, "excluded": dict(excluded),
-                "anomalies": anomalies}
+                "anomalies": anomalies, "partial_single_owner": partial}
 
 
 def observe_coverage(evidence: ExtractionEvidence) -> dict:

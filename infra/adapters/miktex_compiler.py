@@ -56,6 +56,7 @@ class CompiledArtifact:
     pages_reported: int
     passes: int
     rerun_requested_after_final: bool
+    layout_warnings: tuple[str, ...] = ()
 
 
 def _sha(data: bytes) -> str:
@@ -432,7 +433,9 @@ def _result(root: Path, request: dict[str, Any], request_pin: str, *,
             host.require(_rerun(_read(folder / "document.log")), "unjustified second pass")
     final = root / f"pass_{passes}"
     receipt = _pdf_record(work)
-    rerun = _rerun(_read(work / "document.log"))
+    log = _read(work / "document.log")
+    host.require(not re.search(rb"(?m)^Missing character:", log), "compiler missing glyph")
+    rerun = _rerun(log)
     host.require(receipt == _pdf_record(final)
                  and all(_record(work / name) == _record(final / name) for name in OUTPUTS)
                  and (closed or _fls_inventory(work, work, request["files"]) ==
@@ -444,8 +447,14 @@ def _result(root: Path, request: dict[str, Any], request_pin: str, *,
     # pass inventories; do not re-observe external TeX resources after closure.
     if not closed:
         _verify_resources(root)
+    # Derive categories only from the verified final log, including on readmission.
+    warnings = tuple(code for prefix, code in (
+        (rb"Overfull \hbox (", "OVERFULL_HBOX"),
+        (rb"Overfull \vbox (", "OVERFULL_VBOX"),
+        (b"Package sourcegroup Warning: Group ", "OVERSIZED_GROUP"),
+    ) if log.startswith(prefix) or b"\n" + prefix in log)
     return CompiledArtifact(work / "document.pdf", receipt["sha256"], receipt["bytes"],
-                            receipt["pages_reported"], passes, rerun)
+                            receipt["pages_reported"], passes, rerun, warnings)
 
 
 def materialize(confirmed: str, composition: str, tex: bytes,

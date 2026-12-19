@@ -36,6 +36,7 @@ CODE = (
     "apps/lab/r5_t2_preparation.py", "apps/lab/r5_t2_effect.py", "apps/lab/r5_t2_session.py",
     "apps/document_extraction.py", "core/chunking/__init__.py",
     "core/chunking/document_preparation.py", "core/chunking/protected_unit.py",
+    "core/chunking/prose_math.py",
     "core/extraction/document_evidence.py", "infra/adapters/__init__.py",
     "infra/adapters/mineru_host.py", "infra/adapters/mineru_middle.py",
     "infra/adapters/mineru_capture.py", "infra/adapters/index_translate_unit.py",
@@ -67,7 +68,8 @@ def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
     host.require(expected.get("contract") != "r5.t2.generation.v2", "closed producer code differs")
     saved = prep._read_object(raw, prep.sha(raw))
     code = saved.get("code")
-    host.require(isinstance(code, dict) and set(code) == set(CODE)
+    # The PR117 inventory predates the prose grammar. Its exact digest is still mandatory.
+    host.require(isinstance(code, dict) and set(code) == set(CODE) - {"core/chunking/prose_math.py"}
                  and prep.sha(_canonical(code)) == _PR117_CODE_SHA256,
                  "closed producer code differs")
     admitted = {**expected, "code": code}

@@ -2,6 +2,7 @@
 
 This is not a document planner or a scientific admission mechanism.
 """
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
@@ -10,6 +11,7 @@ from typing import Literal
 import unicodedata
 from urllib.parse import urlsplit
 
+from core.chunking import prose_math
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 
@@ -45,7 +47,7 @@ class SelectedPiece:
 @dataclass(frozen=True, slots=True)
 class UnitPiece:
     selection: SelectedPiece
-    kind: Literal["text", "math", "link", "subscript"]
+    kind: Literal["text", "math", "link", "subscript", "literal"]
     raw: str
     occurrence: int | None
 
@@ -108,7 +110,7 @@ def combine_continued_units(units: tuple[ProtectedUnit, ...]) -> ContinuedUnit:
 
 @dataclass(frozen=True, slots=True)
 class RestoredSpan:
-    kind: Literal["text", "math", "link", "subscript"]
+    kind: Literal["text", "math", "link", "subscript", "literal"]
     text: str
     locator: str | None = None
     occurrence: int | None = None
@@ -205,9 +207,122 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
 
 
 # Closed alphabet for isolated variables, not a parser for words or formulae.
-GREEK_VARIABLES = "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"
-_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>≤≥±×−"""
-ISOLATED_VARIABLE = re.compile(rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])")
+GREEK_VARIABLES = prose_math.GREEK_VARIABLES
+# Recognize the mathematical blocks independently of the renderer's repertoire.
+# Unmapped symbols reach the existing pre-translation admission check.
+MATH_PATTERN = (
+    "¬±×÷϶′‵ℂℊℋℌℍℎℏℐℑℒℓℕ℘ℙℚℛℜℝℤ℧ℨℬℭℯℰℱℲℳℴℵℶℷℸℼℽℾℿ⅀"
+    "⌈⌉⌊⌋⌜⌝⌞⌟⌢⌣△▷▸▽▾◁◂◇◊◻◼♭♮♯"
+    "\u2190-\u22ff\u27c0-\u27ff\u2900-\u2aff\U0001d400-\U0001d7ff"
+)
+_BOUNDARY = r"""\s.,;:!?()\[\]“”‘’"=+<>""" + MATH_PATTERN
+ISOLATED_VARIABLE = re.compile(
+    rf"(?<![^{_BOUNDARY}])[{GREEK_VARIABLES}](?![^{_BOUNDARY}])|[{MATH_PATTERN}]")
+
+
+# Keep the script level separate from its compatibility decomposition.
+SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ"
+SUBSCRIPTS = "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜᵢⱼᵣᵤᵥᵦᵧᵨᵩᵪ"
+_SCRIPT = rf"[{SUPERSCRIPTS}{SUBSCRIPTS}]"
+_BASE = rf"(?:[A-Za-z{GREEK_VARIABLES}ℝℕℚℂℤ∞]|[0-9]++(?:\.[0-9]++)?)"
+# Only prose has decimal exponents. Native TeX keeps its single-token semantics.
+_GROUP_EXP = r"\([−-]?(?:[A-Za-z]|[0-9]++)(?:[+−-][0-9]++)?\)"
+PROSE_EXPONENT = re.compile(rf"\^([0-9]{{2,}}+|{_GROUP_EXP})")
+_POWER = rf"\^(?:[0-9]++|[A-Za-z]|{_GROUP_EXP})"
+_SUFFIX = rf"(?:{_SCRIPT}++|(?:_[A-Za-z0-9])?{_POWER})"
+_ATOM = rf"{_BASE}(?:{_SUFFIX})?+(?![\w\u0300-\u036f])"
+# A bare slash is ambiguous (A/B). Admit division after a mathematical anchor.
+_DIVISION = rf"(?: *+/ *+[−-]?{_ATOM})*+"
+_OPERATOR = r"(?: *+[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒] *+| ++- ++)"
+_EXPRESSION = (
+    rf"{_ATOM}(?:{_OPERATOR}[−-]?{_ATOM}{_DIVISION})++|{_BASE}{_SUFFIX}{_DIVISION}"
+)
+# Never expose a mathematical continuation to translation after a shorter match.
+_EDGE = rf"[\\^_/*=<>+{MATH_PATTERN}]"
+_LEFT_EDGE = re.compile(rf"(?:{_EDGE}|[\w)/*^+-]\(|\w-|\d\.)\Z")
+_RIGHT_EDGE = re.compile(rf"(?:{_EDGE}|\(|-(?=[A-Za-z0-9])|\.[0-9]|\) *+(?:{_EDGE}|\())")
+
+
+def _check_boundary(text: str, match: re.Match[str]) -> None:
+    if match.lastgroup:
+        return
+    start, end = match.span()
+    left, right = start, end
+    while left and text[left - 1] == " ":
+        left -= 1
+    while right < len(text) and text[right] == " ":
+        right += 1
+    adjacent_operand = (re.search(r"(?<!\w)[A-Za-z0-9]\Z", text[max(0, left - 2):left])
+                        or re.match(r"[A-Za-z0-9](?!\w)", text[right:right + 2]))
+    if len(match[0]) == 1 and match[0] not in GREEK_VARIABLES:
+        # Adjacent catalog symbols already have their own protected occurrences.
+        require(not re.search(r"[A-Za-z0-9_/*^]", text[start - 1:start] + text[end:end + 1]),
+                "ambiguous mathematical symbol")
+        if match[0] in "≤≥≠≈∈∉⊂⊆±×÷−→⇒":
+            require(not adjacent_operand, "ambiguous mathematical relation")
+        return
+    require(not _LEFT_EDGE.search(text, max(0, left - 2), left)
+            and not _RIGHT_EDGE.match(text, right), "ambiguous mathematical boundary")
+    if len(match[0]) > 1:
+        # An adjacent standalone operand may be an implicit product.
+        require(not adjacent_operand, "ambiguous implicit product")
+
+
+_UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
+_QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
+PROTECTED_PROSE = re.compile(
+    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++)"
+    rf")(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
+
+
+# Keep label words translatable. Only explicit, bounded identifiers are literals.
+_VISUAL_ID = r"[A-Z]?[0-9]++(?:\.[0-9]++)*+(?:[a-zA-Z]|\([a-zA-Z]\))?+"
+_VISUAL_LABEL = (
+    r"(?i:\b(?:(?P<figure>fig(?:ure|ura)?s?\.?)|(?P<table>tables?|tablas?|cuadros?|tabs?\.)"
+    r"|(?P<chart>charts?|gráfic[oa]s?))\s+)"
+)
+_VISUAL_NUMBER = (
+    rf"(?P<identifier>{_VISUAL_ID}(?:[-–]{_VISUAL_ID})?+)"
+    r"(?![\w\u0300-\u036f]|\.[0-9]| *[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒^])")
+VISUAL_REFERENCE = re.compile(_VISUAL_LABEL + _VISUAL_NUMBER)
+# Existing quantity and expression matches take precedence over label numbers.
+_PROSE = re.compile(_VISUAL_LABEL + rf"(?!(?:{_QUANTITY}|{_EXPRESSION})(?!\w))"
+                    + _VISUAL_NUMBER + "|" + PROTECTED_PROSE.pattern)
+
+
+def visual_key(match: re.Match[str]) -> tuple[str, str]:
+    family = "figure" if match["figure"] else "table" if match["table"] else "chart"
+    return family, match["identifier"]
+
+
+def validate_visual_references(unit: ProtectedUnit, spans: tuple[RestoredSpan, ...]) -> None:
+    """Compare explicit references in prose, never infer a target from its number."""
+    joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
+    source = "".join((" " if i in joins else "") + (p.raw if p.kind in ("text", "literal") else "|")
+                     for i, p in enumerate(unit.pieces))
+    target = "".join(s.text if s.kind in ("text", "literal") else "|" for s in spans)
+    require([visual_key(m) for m in VISUAL_REFERENCE.finditer(source)]
+            == [visual_key(m) for m in VISUAL_REFERENCE.finditer(target)],
+            "visual reference mismatch")
+
+
+def _intervals(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Merge structural candidates with existing literal and symbol recognition."""
+    def simple(start: int, end: int) -> Iterator[tuple[int, int, bool]]:
+        for match in _PROSE.finditer(text, start, end):
+            _check_boundary(text, match)
+            yield match.start("identifier") if match["identifier"] else match.start(), match.end(), bool(match.lastgroup)
+
+    cursor = 0
+    for left, right in prose_math.candidates(text):
+        yield from simple(cursor, left)
+        try:
+            prose_math.parse(text[left:right])
+        except ValueError as exc:
+            raise ProtectedUnitError("[R5-UNIT-001] ambiguous mathematical expression") from exc
+        yield left, right, False
+        cursor = right
+    yield from simple(cursor, len(text))
 
 
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
@@ -216,6 +331,12 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     boundaries: list[int] = []
     pieces: list[UnitPiece] = []
     occurrence = 0
+    # Scan contiguous prose together so a split inside a word cannot create
+    # a match. A single occurrence must have exactly one source locator.
+    stop = offset = 0
+    text = ""
+    matches = _intervals(text)
+    match = None
     for i, piece in enumerate(unit.pieces):
         if i in joins:
             boundaries.append(len(pieces))
@@ -223,21 +344,33 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             pieces.append(replace(piece, occurrence=occurrence))
             occurrence += 1
             continue
+        if i >= stop:
+            stop = i + 1
+            while stop < len(unit.pieces) and stop not in joins and unit.pieces[stop].kind == "text":
+                stop += 1
+            text = "".join(p.raw for p in unit.pieces[i:stop])
+            matches = _intervals(text)
+            match = next(matches, None)
+            offset = 0
         raw = piece.raw
-        # A span boundary alone does not establish a word boundary.
-        left = unit.pieces[i - 1].raw[-1:] if i and i not in joins else ""
-        right = unit.pieces[i + 1].raw[:1] if i + 1 < len(unit.pieces) and i + 1 not in joins else ""
         start = 0
-        for match in ISOLATED_VARIABLE.finditer(left + raw + right):
-            pos = match.start() - len(left)
-            if not 0 <= pos < len(raw):
-                continue
+        while match is not None:
+            pos = match[0] - offset
+            if pos >= len(raw):
+                break
+            end = match[1] - offset
+            require(end <= len(raw), "ambiguous expression across spans")
             if start < pos:
+                require("^" not in raw[start:pos], "ambiguous mathematical exponent")
                 pieces.append(_slice(piece, start, pos, None))
-            pieces.append(_slice(piece, pos, pos + 1, occurrence))
+            protected = _slice(piece, pos, end, occurrence)
+            pieces.append(replace(protected, kind="literal") if match[2] else protected)
             occurrence += 1
-            start = pos + 1
+            start = end
+            match = next(matches, None)
+        offset += len(raw)
         if start < len(raw):
+            require("^" not in raw[start:], "ambiguous mathematical exponent")
             pieces.append(_slice(piece, start, len(raw), None) if start else piece)
     require(any(p.kind == "text" and p.raw.strip() for p in pieces), "translated prose required")
     if isinstance(unit, ContinuedUnit):

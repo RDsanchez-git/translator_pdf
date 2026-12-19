@@ -168,7 +168,8 @@ class LocalApiTest(TestCase):
                                   ("status", "UNKNOWN", 6)):
             result = api.pipeline.DocumentOperationResult("delivery", state, reason="private snippet")
             if state == "DELIVERED":
-                pdf = SimpleNamespace(pdf=self.home / "secret.pdf", size=51, sha256="a"*64, pages_reported=1)
+                pdf = SimpleNamespace(pdf=self.home / "secret.pdf", size=51, sha256="a"*64, pages_reported=1,
+                                      layout_warnings=("OVERFULL_HBOX",))
                 compiled = SimpleNamespace(artifact=pdf, scientific_problems=("private snippet",))
                 result = api.pipeline.DocumentOperationResult("delivery", state, compiled=compiled)
             with patch.object(api.pipeline, "run_configured_pdf", return_value=result) as operation:
@@ -183,7 +184,24 @@ class LocalApiTest(TestCase):
                 self.assertNotIn("private snippet", str(report))
                 self.assertNotIn("secret.pdf", str(report))
                 if state == "DELIVERED":
+                    self.assertEqual(report["layout_warnings"], ["OVERFULL_HBOX"])
                     self.assertEqual(report["artifact"]["sha256"], "a"*64)
+
+    def test_cli_composition_reasons_are_closed(self):
+        for detail, reason in (("compiler missing glyph", "MISSING_GLYPH"),
+                               ("[R5-UNIT-001] unsupported active math token", "UNSUPPORTED_MATH"),
+                               ("[R5-EXTRACT-001] invalid or oversized visual", "VISUAL_DIMENSIONS"),
+                               ("[R5-EXTRACT-001] uniform visual asset", "UNIFORM_VISUAL"),
+                               ("[R5-EXTRACT-001] unreadable visual asset", "UNREADABLE_VISUAL"),
+                               ("[R5-EXTRACT-001] uniform visual asset private", "SEE_LOCAL_EVIDENCE"),
+                               ("[R5-UNIT-001] visual reference mismatch", "VISUAL_REFERENCE_MISMATCH"),
+                               ("[R5-UNIT-001] visual parent mismatch", "VISUAL_PARENT_MISMATCH"),
+                               ("compiler missing glyph private", "SEE_LOCAL_EVIDENCE")):
+            result = api.pipeline.DocumentOperationResult("compilation", "BLOCKED", reason=detail)
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual((row["exit_code"], row["reason"]), (5, reason))
+            self.assertNotIn("private", str(row))
 
     def test_cli_block_location_without_native_payload(self):
         for kind, reason in (("code", "UNSUPPORTED_CODE_BLOCK"), ("private", "UNSUPPORTED_BLOCK")):
