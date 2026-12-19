@@ -78,6 +78,8 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "unsupported active math command": "UNSUPPORTED_MATH",
             "unsupported active math": "UNSUPPORTED_MATH",
             "unsupported literal URL": "UNSUPPORTED_LINK",
+            "visual reference mismatch": "VISUAL_REFERENCE_MISMATCH",
+            "visual parent mismatch": "VISUAL_PARENT_MISMATCH",
             "document page order differs": "PAGE_ORDER",
             "noncontiguous document group": "NONCONTIGUOUS_GROUP",
             "unsupported heading level": "UNSUPPORTED_HEADING",

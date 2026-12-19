@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
+    validate_visual_references,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -352,6 +353,7 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str) -> str:
     for span in restored.spans:
         if span.kind == "text":
             require(span.locator is None and span.occurrence is None, "unexpected prose provenance")
+    validate_visual_references(unit, restored.spans)
     return "".join(_fragment(span.kind, span.text) for span in restored.spans)
 
 
@@ -480,6 +482,9 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
                 "unsupported locator/anchor/continuation")
+        prefix, _, _ = block.locator.partition("/content/")
+        require(prefix.startswith(f"/pages/{page - 1}/"), "document page order differs")
+        require(block.parent == (prefix if prefix != block.locator else None), "visual parent mismatch")
         if block.parent is None:
             group = block.locator if prepared.decision.action == "group" else None
         else:

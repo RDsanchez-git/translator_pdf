@@ -927,3 +927,103 @@ def test_distinct_occurrences_can_share_visual_bytes(subject):
     assert tex.count(evidence.assets[0].evidence.sha256 + ".jpg") == 2
     assert [line for line in tex.splitlines() if line.startswith("% source ")] == [
         "% source " + block.locator for block in evidence.blocks]
+
+
+@pytest.mark.parametrize("role", ["caption", "visual_body"])
+def test_visual_member_requires_real_owner_and_matching_locator(subject, role):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    actions = tuple(b.decision.action for b in doc.blocks)
+    for parent, locator in [(None, "/pages/0/blocks/8"),
+                            ("/pages/0/blocks/1", "/pages/0/blocks/8/content/0")]:
+        blocks = tuple(replace(b, parent=parent, locator=locator) if b.role == role else b
+                       for b in doc.evidence.blocks)
+        with pytest.raises(ValueError, match="visual parent|unsupported group children"):
+            validate_render_inputs(prepare(replace(doc.evidence, blocks=blocks), actions), 400)
+
+
+def test_visual_references_survive_translation_and_replay(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", "Figure "),
+        span("/b", "text", "4.2(a). Compare Table S7 and Figs. 2–4 with x≤y.")))
+    evidence = replace(subject[0].evidence, blocks=(group, caption, body))
+    doc = prepare_observed_document(evidence)
+    assert not doc.scientific_problems and decode_document(*encode_document(doc)) == doc
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", "4.2(a)"), ("literal", "S7"), ("literal", "2–4"), ("math", "x≤y")]
+    assert unit.pieces[1].selection.locator == "/b" and unit.pieces[1].selection.start == 0
+    obj = prepare_objective(unit)
+    reply = "Figura {v0}. Comparar la tabla {v1} y las figuras {v2} con {v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.index(r"\begin{sourcegroup}") < tex.index("Figura 4.2(a)") < tex.index(r"\end{sourcegroup}")
+    for bad in ("Tabla {v0}", "Figura 9 {v0}", "Figura {v0}2", "Figura {v1}", "{v0}"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("Figura {v0}", bad), obj.digest)
+    forged = replace(restored, spans=(RestoredSpan("text", "Tabla "), *restored.spans[1:]))
+    with pytest.raises(ValueError, match="visual reference mismatch"):
+        render_document(doc, (forged,), (obj.digest,))
+
+
+def test_competing_claims_warn_without_reparenting_or_duplicating(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", "Fig. 7. Shared caption"),))
+    other = block(2, "figure")
+    second = block(0, "caption", parent=other.locator, spans=(span("/b", "text", "Figure 7. Next"),))
+    visual = block(1, "visual_body", parent=other.locator, literal="", asset=body.asset_path)
+    for labels, expected in [((second,), 2), ((), 0)]:
+        blocks = (group, caption, body, other, *labels, visual)
+        doc = prepare_observed_document(replace(subject[0].evidence, blocks=blocks))
+        assert doc.evidence.blocks == blocks and len(doc.scientific_problems) == expected
+        assert decode_document(*encode_document(doc)) == doc
+        assert all("compartido" in w and "Shared" not in w for w in doc.scientific_problems)
+
+
+@pytest.mark.parametrize("text,warning", [
+    ("Table 3. Measurements", "conflicto"), ("2.4.1 Sample", "título"),
+    ("(a) Setting", None), ("Panels A and B", None), ("See Table 7.", None)])
+def test_caption_signals_are_not_assignment_rules(subject, text, warning):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", text),))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(group, caption, body)))
+    assert doc.evidence.blocks[1] == caption
+    if warning:
+        assert warning in doc.scientific_problems[0] and caption.locator in doc.scientific_problems[0]
+    else:
+        assert not doc.scientific_problems
+
+
+def test_joint_labels_and_detached_prose_are_advisory(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    first = replace(caption, spans=(span("/a", "text", "Fig. 2. Detail"),))
+    second = block(2, "caption", parent=group.locator, spans=(span("/b", "text", "Figure 3. Other"),))
+    detached = block(2, "text", spans=(span("/c", "text", "Table 4: Results"),))
+    evidence = replace(subject[0].evidence, blocks=(group, first, body, second, detached))
+    doc = prepare_observed_document(evidence)
+    assert len(doc.scientific_problems) == 2 and doc.evidence == evidence
+    assert any(group.locator in w for w in doc.scientific_problems)
+    assert any(detached.locator in w for w in doc.scientific_problems)
+
+
+def test_reference_boundaries_preserve_math_and_ambiguous_spans(subject):
+    p = block(0, "text", spans=(span("/a", "text", "Figure 2 + 3 and Table 25 kg."),))
+    evidence = replace(subject[0].evidence, blocks=(p,), assets=())
+    unit, = prepare(evidence, ("translate",)).require_complete_units()
+    assert [(x.kind, x.raw) for x in unit.pieces if x.kind != "text"] == [
+        ("math", "2 + 3"), ("literal", "25 kg")]
+    split = replace(p, spans=(span("/a", "text", "Figure 2."), span("/b", "text", "4. Caption")))
+    with pytest.raises(ValueError, match="across spans"):
+        prepare(replace(evidence, blocks=(split,)), ("translate",))

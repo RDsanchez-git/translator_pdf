@@ -25,12 +25,17 @@ def _visual_report(page, leaves, left, top, width, height):
     """Top-level bounds only. A Form is one envelope in page coordinates."""
     visuals = [b for b in leaves if b.asset_path is not None]
     overlaps = []
+    foreign_annotations = []
     seen = set()
     for visual in visuals:
         seen.add(visual.locator)
         for other in leaves:
             if other.locator not in seen and _intersects(visual.bbox, other.bbox):
                 overlaps.append([visual.locator, other.locator])
+                if (other.role in ("caption", "footnote") and other.parent is not None
+                        and visual.parent is not None and visual.parent != other.parent):
+                    foreign_annotations.append({"annotation": other.locator, "parent": other.parent,
+                                                "visual": visual.locator, "other_parent": visual.parent})
     kinds = {raw.FPDF_PAGEOBJ_IMAGE: "image", raw.FPDF_PAGEOBJ_PATH: "path",
              raw.FPDF_PAGEOBJ_FORM: "form", raw.FPDF_PAGEOBJ_SHADING: "shading"}
     counts = {"outside": 0, "contained": 0, "crossing": 0, "multiple": 0, "unknown": 0}
@@ -57,7 +62,8 @@ def _visual_report(page, leaves, left, top, width, height):
         counts[state] += 1
         if state != "contained":
             findings.append({**record, "state": state})
-    return {"leaf_overlaps": overlaps, "object_counts": counts, "objects": findings}
+    return {"leaf_overlaps": overlaps, "foreign_annotation_overlaps": foreign_annotations,
+            "object_counts": counts, "objects": findings}
 
 
 def _page_report(page, number, leaves):

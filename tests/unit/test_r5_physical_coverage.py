@@ -257,3 +257,16 @@ def test_raster_crossing_and_form_envelope_are_distinct():
     report = _page(replace(evidence, source=source, blocks=(body,)))["visual_bounds"]
     assert [(o["kind"], o["state"]) for o in report["objects"]] == [
         ("image", "crossing"), ("form", "outside")]
+
+
+@pytest.mark.parametrize("role", ["caption", "footnote"])
+def test_annotation_overlap_never_changes_ownership(role):
+    evidence = _evidence(blank=True)
+    first = replace(_block("first", (0, 0, .4, .5), "A"), role="visual_body", asset_path="a.jpg")
+    second = replace(first, locator="second", parent="B", bbox=(.6, 0, 1, .5))
+    note = replace(_block("note", (.3, .4, .7, .6), "A"), role=role)
+    for blocks in ((first, note, second), (second, first, note)):
+        report = _page(replace(evidence, blocks=blocks))["visual_bounds"]
+        assert report["foreign_annotation_overlaps"] == [
+            {"annotation": "note", "parent": "A", "visual": "second", "other_parent": "B"}]
+        assert note.parent == "A"

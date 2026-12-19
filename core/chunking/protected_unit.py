@@ -237,6 +237,37 @@ PROTECTED_PROSE = re.compile(
     rf"|{_EXPRESSION})(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
 
 
+# Keep label words translatable. Only explicit, bounded identifiers are literals.
+_VISUAL_ID = r"[A-Z]?[0-9]++(?:\.[0-9]++)*+(?:[a-zA-Z]|\([a-zA-Z]\))?+"
+_VISUAL_LABEL = (
+    r"(?i:\b(?:(?P<figure>fig(?:ure|ura)?s?\.?)|(?P<table>tables?|tablas?|cuadros?|tabs?\.)"
+    r"|(?P<chart>charts?|gráfic[oa]s?))\s+)"
+)
+_VISUAL_NUMBER = (
+    rf"(?P<identifier>{_VISUAL_ID}(?:[-–]{_VISUAL_ID})?+)"
+    r"(?![\w\u0300-\u036f]|\.[0-9]| *[=<>≤≥≠≈∈∉⊂⊆±×÷−+→⇒^])")
+VISUAL_REFERENCE = re.compile(_VISUAL_LABEL + _VISUAL_NUMBER)
+# Existing quantity and expression matches take precedence over label numbers.
+_PROSE = re.compile(_VISUAL_LABEL + rf"(?!(?:{_QUANTITY}|{_EXPRESSION})(?!\w))"
+                    + _VISUAL_NUMBER + "|" + PROTECTED_PROSE.pattern)
+
+
+def visual_key(match: re.Match[str]) -> tuple[str, str]:
+    family = "figure" if match["figure"] else "table" if match["table"] else "chart"
+    return family, match["identifier"]
+
+
+def validate_visual_references(unit: ProtectedUnit, spans: tuple[RestoredSpan, ...]) -> None:
+    """Compare explicit references in prose, never infer a target from its number."""
+    joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
+    source = "".join((" " if i in joins else "") + (p.raw if p.kind in ("text", "literal") else "|")
+                     for i, p in enumerate(unit.pieces))
+    target = "".join(s.text if s.kind in ("text", "literal") else "|" for s in spans)
+    require([visual_key(m) for m in VISUAL_REFERENCE.finditer(source)]
+            == [visual_key(m) for m in VISUAL_REFERENCE.finditer(target)],
+            "visual reference mismatch")
+
+
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     """Split only exact prose after continuation checks. Retain source offsets."""
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
@@ -246,7 +277,7 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     # Scan contiguous prose together so a split inside a word cannot create
     # a match. A single occurrence must have exactly one source locator.
     stop = offset = 0
-    matches = PROTECTED_PROSE.finditer("")
+    matches = _PROSE.finditer("")
     match = None
     for i, piece in enumerate(unit.pieces):
         if i in joins:
@@ -260,13 +291,16 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             while stop < len(unit.pieces) and stop not in joins and unit.pieces[stop].kind == "text":
                 stop += 1
             text = "".join(p.raw for p in unit.pieces[i:stop])
-            matches = PROTECTED_PROSE.finditer(text)
+            matches = _PROSE.finditer(text)
             match = next(matches, None)
             offset = 0
         raw = piece.raw
         start = 0
-        while match is not None and match.start() < offset + len(raw):
-            pos, end = match.start() - offset, match.end() - offset
+        while match is not None:
+            pos = (match.start("identifier") if match["identifier"] else match.start()) - offset
+            if pos >= len(raw):
+                break
+            end = match.end() - offset
             require(end <= len(raw), "ambiguous expression across spans")
             if start < pos:
                 pieces.append(_slice(piece, start, pos, None))

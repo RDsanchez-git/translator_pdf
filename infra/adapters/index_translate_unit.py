@@ -7,7 +7,7 @@ import re
 
 from core.chunking.protected_unit import (
     PROTECTED_PROSE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
-    identity, require, validate_text,
+    identity, require, validate_text, validate_visual_references,
 )
 
 _MARKER = re.compile(r"\{v[0-9]+\}")
@@ -97,4 +97,5 @@ def restore_objective(objective: PreparedObjective, response: str,
         validate_text(after, prose=True)
         spans.append(RestoredSpan("text", after))
     require(any(s.kind == "text" and s.text.strip() for s in spans), "no translated prose")
+    validate_visual_references(objective.unit, tuple(spans))
     return RestoredUnit(objective.unit.digest, objective.digest, tuple(spans))
