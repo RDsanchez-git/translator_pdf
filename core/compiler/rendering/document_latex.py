@@ -9,6 +9,7 @@ from math import isfinite
 from typing import Literal
 from urllib.parse import urlsplit
 
+from core.chunking import prose_math
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
@@ -364,10 +365,40 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: se
     return "".join(_fragment(span.kind, span.text, prose_math=span.locator in prose) for span in restored.spans)
 
 
+def _inline_math(text: str) -> str:
+    if not prose_math.structured(text):
+        return PROSE_EXPONENT.sub(r"^{\1}", text)
+    tree = prose_math.parse(text)
+    # Rewrite only grammar-owned tokens. Keep spacing and original operand order.
+    edits: list[tuple[int, int, str]] = []
+    for node in tree.iter_subtrees():
+        lo, hi = node.meta.start_pos, node.meta.end_pos
+        if node.data in ("sub", "sup") and hi - lo > 2:
+            edits.extend(((lo + 1, lo + 1, "{"), (hi, hi, "}")))
+        elif node.data == "call":
+            name = str(node.children[0])
+            if name == "sqrt":
+                require(len(node.children) == 2, "invalid root arity")
+                edits.extend(((lo, lo + 5, r"\sqrt{"), (hi - 1, hi, "}")))
+            elif len(name) > 1:
+                edits.append((lo, lo, "\\"))
+        elif node.data == "matrix":
+            edits.extend(((lo, lo + 1, r"\begin{bmatrix}"), (hi - 1, hi, r"\end{bmatrix}")))
+            depth = 0
+            for i in range(lo + 1, hi - 1):
+                ch = text[i]
+                depth += int(ch == "(") - int(ch == ")")
+                if not depth and ch in ",;":
+                    edits.append((i, i + 1, "&" if ch == "," else r"\\"))
+    for start, end, value in sorted(edits, reverse=True):
+        text = text[:start] + value + text[end:]
+    return text
+
+
 def _fragment(kind: str, text: str, *, prose_math: bool = False) -> str:
     if kind == "math":
         # Leave extractor-supplied TeX and the original occurrence untouched.
-        rendered = _math(PROSE_EXPONENT.sub(r"^{\1}", text) if prose_math else text)
+        rendered = _math(_inline_math(text) if prose_math else text)
         # Preserve the original code point for copying isolated math, never raw TeX.
         if len(text) == 1 and not text.isascii():
             return r"\tradSymbol{" + text.encode("utf-16-be").hex() + "}{" + rendered + "}"

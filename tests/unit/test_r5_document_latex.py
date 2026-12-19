@@ -1109,8 +1109,8 @@ def test_compound_boundaries_from_prose_to_rendering(subject):
 
 
 @pytest.mark.parametrize("value", [
-    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1)", "x≤y^2^3", "x≤y_1", "x≤y∗z",
-    "(a+b)^n", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β x", "x≤y(z)", "x≤y * z", "x ≤ y_1",
+    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1", "x≤y^2^3", "x≤y_1_2", "x≤y∗z",
+    "(a+b)^", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β x", "x≤y(z", "x≤y * z", "x ≤ y_1_",
 ])
 def test_reject_partial_mathematics_before_inference(subject, value):
     paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value} today."),))
@@ -1119,8 +1119,47 @@ def test_reject_partial_mathematics_before_inference(subject, value):
 
 
 def test_bare_slashes_stay_in_prose(subject):
-    raw = "In A/B testing, use a 2/3 majority for the X/Y protocol."
+    raw = "In A/B testing (A/B), use a 2/3 majority for the X/Y protocol."
     paragraph = block(0, "text", spans=(span("/p", "text", raw),))
     doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
     unit, = doc.require_complete_units()
     assert [(p.kind, p.raw) for p in unit.pieces] == [("text", raw)]
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("x≤y/(z+1)", r"x\leq y/(z+1)"), ("x≤y_1", r"x\leq y_1"), ("x ≤ y_1", r"x \leq y_1"),
+    ("(a+b)^n", "(a+b)^n"), ("x≤y(z)", r"x\leq y(z)"),
+    ("f(g(x))", "f(g(x))"), ("log(p/(1-p))", r"\log(p/(1-p))"),
+    ("[a,b;c,d]", r"\begin{bmatrix}a&b\\c&d\end{bmatrix}"),
+    ("det([a,b;c,d])", r"\det(\begin{bmatrix}a&b\\c&d\end{bmatrix})"),
+    ("sqrt(x^2+y^2)", r"\sqrt{x^2+y^2}"),
+    ("∑_(i=1)^n x_i", r"\sum_{(i=1)}^n x_i"),
+    ("(X^T X)^(-1)X^T y", "(X^T X)^{(-1)}X^T y"),
+    ("∫_0^1 f(x) dx", r"\int_0^1 f(x) dx"),
+    ("h(x)=sin(f(x))+cos(x)", r"h(x)=\sin(f(x))+\cos(x)"),
+])
+def test_structured_prose_round_trip(subject, formula, expected):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"We compare {formula} (see Figure 2) with the estimate."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    assert [p.raw for p in unit.pieces if p.kind != "text"] == [formula, "2"]
+    obj = prepare_objective(unit)
+    assert "We compare {v0} (see Figure {v1}) with the estimate." in obj.user_message
+    reply = "Comparamos {v0} (ver Figura {v1}) con la estimación."
+    restored = restore_objective(obj, reply, obj.digest)
+    assert r"\(" + expected + r"\)" in render_document(doc, (restored,), (obj.digest,))
+    with pytest.raises(ValueError, match="unexpected unprotected"):
+        restore_objective(obj, reply + " f(g(x))", obj.digest)
+
+
+@pytest.mark.parametrize("formula", ["T_i_j^k", "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
+                                     "(" * 70 + "x+1" + ")" * 70])
+def test_invalid_structured_candidate_never_falls_back_to_prefix(subject, formula):
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {formula} today."),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))

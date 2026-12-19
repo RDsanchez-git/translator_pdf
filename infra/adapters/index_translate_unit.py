@@ -5,6 +5,7 @@ No tokenizer, network call, receipt authority, or scientific approval.
 from dataclasses import dataclass
 import re
 
+from core.chunking import prose_math
 from core.chunking.protected_unit import (
     PROTECTED_PROSE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
     identity, require, validate_text, validate_visual_references,
@@ -80,8 +81,10 @@ def restore_objective(objective: PreparedObjective, response: str,
     matches = tuple(_MARKER.finditer(response))
     require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")
-    if any(p.kind in ("math", "literal") and PROTECTED_PROSE.search(p.raw) for p in protected):
-        require(not PROTECTED_PROSE.search(_MARKER.sub(" ", response)),
+    if any(p.kind in ("math", "literal") and (PROTECTED_PROSE.search(p.raw) or prose_math.structured(p.raw))
+           for p in protected):
+        prose = _MARKER.sub(" ", response)
+        require(not PROTECTED_PROSE.search(prose) and not any(prose_math.candidates(prose)),
                 "unexpected unprotected variable")
     spans: list[RestoredSpan] = []
     offset = 0

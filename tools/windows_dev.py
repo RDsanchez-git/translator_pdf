@@ -35,6 +35,7 @@ apps/lab/r5_t2_supervision.py
 core/chunking/__init__.py
 core/chunking/document_preparation.py
 core/chunking/protected_unit.py
+core/chunking/prose_math.py
 core/compiler/rendering/document_latex.py
 core/compiler/rendering/latex_text.py
 core/extraction/document_evidence.py
@@ -71,9 +72,23 @@ def build(output: Path) -> None:
     package(output, revision, blob)
 
 
+# Lark 1.3.1 wheel, Python sources, grammar resources and license only.
+_LARK = "710924864983162cea470bd3a49ff04b3832387fd9bf3137634bbb0625e7bb69"
+
+
+def _check_lark(pins):
+    if hashlib.sha256(json.dumps(pins, sort_keys=True).encode()).hexdigest() != _LARK:
+        raise ValueError("incompatible Lark inventory")
+
+
 def package(output, revision, blob):
     version = tomllib.loads(blob("pyproject.toml").decode())["project"]["version"]
     files = {p: blob(p) for p in SOURCES}
+    dist = metadata.distribution("lark")
+    dependency = {item.as_posix(): dist.locate_file(item).read_bytes() for item in dist.files or ()
+                  if (item.parts[0] == "lark" and item.suffix in (".py", ".lark")) or item.name == "LICENSE"}
+    _check_lark({p: hashlib.sha256(b).hexdigest() for p, b in dependency.items()})
+    files.update(dependency)
     files.update({"translator.cmd": LAUNCHER, "launch.py": ENTRY})
     info = {"release": version + "-" + revision[:12],
             "files": {p: hashlib.sha256(b).hexdigest() for p, b in files.items()}}
@@ -119,6 +134,9 @@ def payload(archive: ZipFile, site: Path) -> tuple[str, dict[str, bytes]]:
     launcher(name)  # Validate before using the release as a directory name.
     files = {"release.json": raw}
     expected = [*SOURCES, "translator.cmd", "launch.py"]
+    dependency = {p: pin for p, pin in info["files"].items() if p.startswith(("lark/", "lark-"))}
+    _check_lark(dependency)
+    expected.extend(dependency)
     if set(info["files"]) != set(expected):
         raise ValueError("incompatible inventory: use the target release's activator")
     for path in expected:
@@ -151,11 +169,14 @@ def activate(archive: ZipFile, site: Path, root: Path, previous: str | None) -> 
             raise ValueError("installed bytes differ: " + path)
 
     # One isolated CLI process per change. Reuse the operation gate of the verified app.
+    previous_flag = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     sys.path.insert(0, str(app))
     try:
         from apps.bootstrap.local_api import _process_gate
     finally:
         sys.path.pop(0)
+        sys.dont_write_bytecode = previous_flag
     with _process_gate():
         if target.is_symlink() or (target.read_bytes() if target.exists() else None) != expected:
             raise ValueError("active release changed or unknown launcher")

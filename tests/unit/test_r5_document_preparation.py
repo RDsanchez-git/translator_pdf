@@ -1422,6 +1422,11 @@ def test_native_translation_integral_supervision(captured, document_measurements
     from infra.adapters import index_translate_runtime as runtime
     from types import SimpleNamespace
 
+    if failure == "reconcile_historical":
+        previous_pins = sup._pins()
+        previous_pins.pop("core/chunking/prose_math.py")
+        monkeypatch.setattr(sup, "_pins", lambda: previous_pins)
+
     document = _prepare_observed(captured)
     vocabulary = document_measurements[-1]
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -2024,7 +2029,7 @@ def test_partial_recovery_admits_all_mandates_before_authority(configured_transl
 def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
     from apps.lab import r5_t2_supervision as sup
 
-    old = {path: "a" * 64 for path in sup.CODE}
+    old = {path: "a" * 64 for path in sup.CODE if path != "core/chunking/prose_math.py"}
     current = {path: "b" * 64 for path in sup.CODE}
     monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(old)))
     expected = {"contract": "synthetic", "code": current, "plan": "original"}
@@ -2043,7 +2048,7 @@ def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
 def test_partial_closed_request_rejects_historical_producer(monkeypatch):
     from apps.lab import r5_t2_supervision as sup
 
-    historical = {path: "a" * 64 for path in sup.CODE}
+    historical = {path: "a" * 64 for path in sup.CODE if path != "core/chunking/prose_math.py"}
     current = {path: "b" * 64 for path in sup.CODE}
     monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(historical)))
     expected = {"contract": "r5.t2.generation.v2", "code": current, "selection": ["effect"]}

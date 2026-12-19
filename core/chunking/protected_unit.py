@@ -2,6 +2,7 @@
 
 This is not a document planner or a scientific admission mechanism.
 """
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
@@ -10,6 +11,7 @@ from typing import Literal
 import unicodedata
 from urllib.parse import urlsplit
 
+from core.chunking import prose_math
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 
@@ -304,6 +306,25 @@ def validate_visual_references(unit: ProtectedUnit, spans: tuple[RestoredSpan, .
             "visual reference mismatch")
 
 
+def _intervals(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Merge structural candidates with existing literal and symbol recognition."""
+    def simple(start: int, end: int) -> Iterator[tuple[int, int, bool]]:
+        for match in _PROSE.finditer(text, start, end):
+            _check_boundary(text, match)
+            yield match.start("identifier") if match["identifier"] else match.start(), match.end(), bool(match.lastgroup)
+
+    cursor = 0
+    for left, right in prose_math.candidates(text):
+        yield from simple(cursor, left)
+        try:
+            prose_math.parse(text[left:right])
+        except ValueError as exc:
+            raise ProtectedUnitError("[R5-UNIT-001] ambiguous mathematical expression") from exc
+        yield left, right, False
+        cursor = right
+    yield from simple(cursor, len(text))
+
+
 def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     """Split only exact prose after continuation checks. Retain source offsets."""
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
@@ -314,7 +335,7 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
     # a match. A single occurrence must have exactly one source locator.
     stop = offset = 0
     text = ""
-    matches = _PROSE.finditer(text)
+    matches = _intervals(text)
     match = None
     for i, piece in enumerate(unit.pieces):
         if i in joins:
@@ -328,23 +349,22 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             while stop < len(unit.pieces) and stop not in joins and unit.pieces[stop].kind == "text":
                 stop += 1
             text = "".join(p.raw for p in unit.pieces[i:stop])
-            matches = _PROSE.finditer(text)
+            matches = _intervals(text)
             match = next(matches, None)
             offset = 0
         raw = piece.raw
         start = 0
         while match is not None:
-            pos = (match.start("identifier") if match["identifier"] else match.start()) - offset
+            pos = match[0] - offset
             if pos >= len(raw):
                 break
-            end = match.end() - offset
+            end = match[1] - offset
             require(end <= len(raw), "ambiguous expression across spans")
-            _check_boundary(text, match)
             if start < pos:
                 require("^" not in raw[start:pos], "ambiguous mathematical exponent")
                 pieces.append(_slice(piece, start, pos, None))
             protected = _slice(piece, pos, end, occurrence)
-            pieces.append(replace(protected, kind="literal") if match.lastgroup else protected)
+            pieces.append(replace(protected, kind="literal") if match[2] else protected)
             occurrence += 1
             start = end
             match = next(matches, None)
