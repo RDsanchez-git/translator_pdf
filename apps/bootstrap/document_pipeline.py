@@ -26,6 +26,7 @@ from apps.lab.r5_t2_preparation import prepare_capture_document
 from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, require
 from infra.adapters.mineru_execution import MinerUInvocation, preflight_mineru
+from infra.adapters.mineru_middle import validate_mineru_visuals
 from infra.adapters import mineru_host as host
 from apps.lab import r5_t2_effect as effect, r5_t2_preparation as prep
 from core.compiler.rendering.document_latex import (
@@ -68,6 +69,11 @@ def _admit_document(config: DocumentPipelineConfiguration, document: PreparedDoc
     return width
 
 
+def _validate_inputs(config: DocumentPipelineConfiguration, document: PreparedDocument) -> None:
+    validate_render_inputs(document, _admit_document(config, document))
+    validate_mineru_visuals(document.evidence)
+
+
 def prepare_configured_pdf(config: DocumentPipelineConfiguration, source: bytes, *,
                            invocation: MinerUInvocation,
                            scientific_problems: tuple[str, ...] = ()) -> PreparedDocument:
@@ -81,7 +87,7 @@ def measure_configured_pdf(config: DocumentPipelineConfiguration, document: Prep
                            vocabulary_json: bytes, measurement_folder: Path,
                            mandate: bytes, mandate_pin: str) -> tuple[tuple[bytes, bytes, str], ...]:
     """Measure only; generation requires its own subsequent call and mandates."""
-    validate_render_inputs(document, _admit_document(config, document))
+    _validate_inputs(config, document)
     return translation_factory.measure_native_document(
         config.translation, document, vocabulary_json, measurement_folder, mandate, mandate_pin)
 
@@ -91,7 +97,7 @@ def translate_configured_pdf(config: DocumentPipelineConfiguration, document: Pr
                              mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
                              *, selection: tuple[str, ...] | None = None) -> tuple[RestoredUnit, ...]:
     """Generate under explicit mandates; never compose, compile or retry here."""
-    validate_render_inputs(document, _admit_document(config, document))
+    _validate_inputs(config, document)
     return translation_factory.translate_native_document(
         config.translation, document, vocabulary_json, measurement_folder, measurement_pin,
         mandates, generation_folder, selection=selection)
@@ -352,7 +358,7 @@ def run_configured_pdf(
             document = prepare_capture_document(
                 case, source, aggregate, expected_receipt_sha256=receipt_pin,
                 expected_aggregate_sha256=aggregate_pin, scientific_problems=scientific_problems)
-        validate_render_inputs(document, _admit_document(config, document))
+        _validate_inputs(config, document)
 
         stage = "measurement"
         measurement = work / stage

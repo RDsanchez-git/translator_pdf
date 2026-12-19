@@ -214,3 +214,46 @@ def test_center_alone_can_hide_clipped_character(shifted):
     assert page["counts"] == {"zero": 0, "one": 9, "multiple": 0}
     assert page["partial_single_owner"] == [{"index": first["index"], "locator": "alpha"}]
     assert _page(evidence)["partial_single_owner"] == []
+
+
+@pytest.mark.parametrize("shifted", [False, True])
+def test_visual_boundaries_without_text_or_parent_double_count(shifted):
+    evidence = _evidence(blank=True, shifted=shifted)
+    with fitz.open(stream=evidence.source.data, filetype="pdf") as doc:
+        page = doc[0]
+        page.draw_rect((40, 40, 60, 60), color=None, fill=(0, 0, 0))
+        page.draw_rect((90, 40, 110, 60), color=None, fill=(0, 0, 0))
+        page.draw_rect((150, 40, 160, 60), color=None, fill=(0, 0, 0))
+        source = _blob(doc.tobytes())
+        w, h = page.rect.width, page.rect.height
+    parent = _block("group", (0, 0, 100/w, 100/h))
+    body = replace(_block("body", parent.bbox, "group"), role="visual_body", asset_path="a.jpg")
+    caption = _block("caption", (0, 90/h, 100/w, 120/h), "group")
+    adjacent = _block("touching", (100/w, 0, 130/w, 80/h))
+    evidence = replace(evidence, source=source, blocks=(parent, body, caption, adjacent))
+    page = _page(evidence)
+    assert page["status"] == "NO_ELIGIBLE_CHARACTERS"
+    report = page["visual_bounds"]
+    assert report["leaf_overlaps"] == [["body", "caption"]]
+    assert report["object_counts"] == dict(contained=1, crossing=1, outside=1, multiple=0, unknown=0)
+    assert [(o["kind"], o["state"], o["locators"]) for o in report["objects"]] == [
+        ("path", "crossing", ["body"]), ("path", "outside", [])]
+    duplicate = replace(body, locator="second")
+    report = _page(replace(evidence, blocks=(body, duplicate)))["visual_bounds"]
+    assert report["object_counts"]["multiple"] == 2
+
+
+def test_raster_crossing_and_form_envelope_are_distinct():
+    evidence = _evidence(blank=True)
+    with fitz.open(stream=evidence.source.data, filetype="pdf") as doc, fitz.open() as nested:
+        page = doc[0]
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 8, 8), 0)
+        pix.clear_with(0)
+        page.insert_image((90, 40, 110, 60), pixmap=pix)
+        nested.new_page(width=50, height=50).draw_rect((5, 5, 20, 20))
+        page.show_pdf_page(fitz.Rect(160, 40, 210, 90), nested, 0)
+        source = _blob(doc.tobytes())
+    body = replace(_block("body", (0, 0, 1/3, 1)), role="equation", asset_path="eq.jpg")
+    report = _page(replace(evidence, source=source, blocks=(body,)))["visual_bounds"]
+    assert [(o["kind"], o["state"]) for o in report["objects"]] == [
+        ("image", "crossing"), ("form", "outside")]

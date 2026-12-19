@@ -188,6 +188,10 @@ class LocalApiTest(TestCase):
     def test_cli_composition_reasons_are_closed(self):
         for detail, reason in (("compiler missing glyph", "MISSING_GLYPH"),
                                ("[R5-UNIT-001] unsupported active math token", "UNSUPPORTED_MATH"),
+                               ("[R5-EXTRACT-001] invalid or oversized visual", "VISUAL_DIMENSIONS"),
+                               ("[R5-EXTRACT-001] uniform visual asset", "UNIFORM_VISUAL"),
+                               ("[R5-EXTRACT-001] unreadable visual asset", "UNREADABLE_VISUAL"),
+                               ("[R5-EXTRACT-001] uniform visual asset private", "SEE_LOCAL_EVIDENCE"),
                                ("compiler missing glyph private", "SEE_LOCAL_EVIDENCE")):
             result = api.pipeline.DocumentOperationResult("compilation", "BLOCKED", reason=detail)
             with patch.object(api, "run_pdf", return_value=result):

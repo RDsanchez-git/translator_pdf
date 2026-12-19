@@ -2135,6 +2135,38 @@ def test_native_composition_uses_admitted_measurements_and_existing_authority(
     assert _authority_snapshot() == before and len(sends) == 1 and not folder.exists()
 
 
+def _jpeg_witness(*, gray=False, blank=False):
+    import fitz
+
+    pix = fitz.Pixmap(fitz.csGRAY if gray else fitz.csRGB, fitz.IRect(0, 0, 17, 16), 0)
+    pix.clear_with(255)
+    if not blank:
+        pix.set_rect(fitz.IRect(0, 0, 8, 8), (0,) * pix.n)
+    return pix.tobytes("jpg")
+
+
+@pytest.mark.parametrize("gray", [False, True])
+def test_visual_admission_checks_pixels_and_bounds(monkeypatch, gray):
+    from core.extraction.document_evidence import DerivedAsset, EvidenceBlob, image_suffix
+    from infra.adapters import mineru_middle as middle
+    from types import SimpleNamespace
+
+    def validate(data):
+        assert image_suffix(data) == ".jpg"
+        blob = EvidenceBlob(prep.sha(data), data)
+        middle.validate_mineru_visuals(SimpleNamespace(
+            assets=(DerivedAsset("a.jpg", blob), DerivedAsset("b.jpg", blob))))
+
+    validate(_jpeg_witness(gray=gray))
+    with pytest.raises(EvidenceError, match="uniform visual"):
+        validate(_jpeg_witness(gray=gray, blank=True))
+    with pytest.raises(EvidenceError, match="visual"):
+        validate(b"\xff\xd8\xfftest\xff\xd9")
+    monkeypatch.setattr(middle, "_MAX_VISUAL_PIXELS", 271)
+    with pytest.raises(EvidenceError, match="oversized visual"):
+        validate(_jpeg_witness(gray=gray))
+
+
 @pytest.fixture
 def configured_recovery_subject(tmp_path, monkeypatch, request):
     from apps.bootstrap.document_pipeline import DocumentPipelineConfiguration
@@ -2162,13 +2194,13 @@ def configured_recovery_subject(tmp_path, monkeypatch, request):
         return pdf, native
 
     monkeypatch.setattr(capture_fixture, "_fixture", complete_fixture)
-    # New synthetic capture with a JPEG-shaped asset. Do not change the
+    # New synthetic capture with a decodable JPEG. Do not change the
     # historical fixture that deliberately preserves arbitrary asset bytes.
     original = capture_fixture._kwargs
 
     def jpeg_kwargs(*args, **kwargs):
         out = original(*args, **kwargs)
-        asset = b"\xff\xd8\xfftest\xff\xd9"
+        asset = _jpeg_witness()
         out["assets"]["images/figure.jpg"] = asset
         receipt = json.loads(out["receipt_json"])
         for row in receipt["artifacts"]:
@@ -2389,6 +2421,13 @@ def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, mo
     prepared = pipeline.prepare_configured_pdf(
         config, source, invocation=invocation, scientific_problems=document.scientific_problems)
     assert prepared == document and events == ["extract"]
+    with monkeypatch.context() as guard:
+        guard.setattr("infra.adapters.mineru_middle._MAX_VISUAL_PIXELS", 271)
+        with pytest.raises(EvidenceError, match="oversized visual"):
+            pipeline.measure_configured_pdf(config, prepared, vocab, folder, measure_mandate, measure_pin)
+        with pytest.raises(EvidenceError, match="oversized visual"):
+            pipeline.translate_configured_pdf(config, prepared, vocab, folder, pin, mandates, generation)
+        assert events == ["extract"]
     assert pipeline.measure_configured_pdf(config, prepared, vocab, folder,
                                            measure_mandate, measure_pin) == measured
     assert events == ["extract", "measure"]

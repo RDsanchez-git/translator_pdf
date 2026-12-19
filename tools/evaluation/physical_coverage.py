@@ -16,6 +16,50 @@ def _require(condition: bool, reason: str) -> None:
         raise EvidenceError(f"[R5-COVERAGE-001] {reason}")
 
 
+def _intersects(a, b):
+    return (max(a[0], b[0]) < min(a[2], b[2])
+            and max(a[1], b[1]) < min(a[3], b[3]))
+
+
+def _visual_report(page, leaves, left, top, width, height):
+    """Top-level bounds only. A Form is one envelope in page coordinates."""
+    visuals = [b for b in leaves if b.asset_path is not None]
+    overlaps = []
+    seen = set()
+    for visual in visuals:
+        seen.add(visual.locator)
+        for other in leaves:
+            if other.locator not in seen and _intersects(visual.bbox, other.bbox):
+                overlaps.append([visual.locator, other.locator])
+    kinds = {raw.FPDF_PAGEOBJ_IMAGE: "image", raw.FPDF_PAGEOBJ_PATH: "path",
+             raw.FPDF_PAGEOBJ_FORM: "form", raw.FPDF_PAGEOBJ_SHADING: "shading"}
+    counts = {"outside": 0, "contained": 0, "crossing": 0, "multiple": 0, "unknown": 0}
+    findings = []
+    for index, obj in enumerate(page.get_objects(max_depth=1)):
+        if obj.type not in kinds:
+            continue
+        record = {"index": index, "kind": kinds[obj.type]}
+        try:
+            x0, y0, x1, y1 = obj.get_bounds()
+            box = ((x0 - left) / width, (top - y1) / height,
+                   (x1 - left) / width, (top - y0) / height)
+        except pdfium.PdfiumError:
+            box = None
+        state = "unknown"
+        if (box and all(map(math.isfinite, box)) and box[0] < box[2] and box[1] < box[3]):
+            hits = [b for b in visuals if _intersects(b.bbox, box)]
+            state = "outside" if not hits else "multiple"
+            if len(hits) == 1:
+                x, y, r, t = hits[0].bbox
+                state = ("contained" if x <= box[0] and y <= box[1]
+                         and box[2] <= r and box[3] <= t else "crossing")
+            record.update(bbox_normalized=box, locators=[b.locator for b in hits])
+        counts[state] += 1
+        if state != "contained":
+            findings.append({**record, "state": state})
+    return {"leaf_overlaps": overlaps, "object_counts": counts, "objects": findings}
+
+
 def _page_report(page, number, leaves):
     left, bottom, right, top = page.get_bbox()
     width, height = right - left, top - bottom
@@ -30,6 +74,7 @@ def _page_report(page, number, leaves):
         report["total_indices"] = total
         if missing:
             return {**report, "status": "NOT_EVALUATED_MISSING_BOXES"}
+        report["visual_bounds"] = _visual_report(page, leaves, left, top, width, height)
         excluded = Counter()
         counts = {"zero": 0, "one": 0, "multiple": 0}
         anomalies = []
