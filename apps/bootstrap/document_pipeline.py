@@ -373,8 +373,9 @@ def run_configured_pdf(
                 "request": prep.sha(translation_factory.supervision._canonical(request)),
                 "offline_confirmed": True, "personal_use_license_confirmed": True,
                 "vocabulary_only_authorized": True, "generation_authorized": False})
-            measured = measure_configured_pdf(config, document, vocabulary_json, measurement,
-                                               mandate, prep.sha(mandate))
+            # This invocation already validated the immutable capture above, before the mandate.
+            measured = translation_factory.measure_native_document(
+                config.translation, document, vocabulary_json, measurement, mandate, prep.sha(mandate))
             measurement_pin = host.sha(measurement / "supervision.json")
             require(translation_factory._admit_native_measurements(
                 config.translation, document, vocabulary_json, measurement, measurement_pin

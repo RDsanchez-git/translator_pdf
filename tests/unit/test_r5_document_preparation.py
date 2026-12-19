@@ -2878,8 +2878,14 @@ def test_common_operation_start_reentry_and_uncertainty(
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
     def run(mode, authorized=False):
-        return pipeline.run_configured_pdf(
-            config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+        from unittest.mock import patch
+
+        with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
+            result = pipeline.run_configured_pdf(
+                config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+        if result.stage in ("measurement", "generation", "compilation", "delivery"):
+            check.assert_called_once_with(document.evidence)
+        return result
 
     with pytest.raises(ValueError, match="authorization"):
         run("start")
