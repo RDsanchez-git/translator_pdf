@@ -33,6 +33,7 @@ def _page_report(page, number, leaves):
         excluded = Counter()
         counts = {"zero": 0, "one": 0, "multiple": 0}
         anomalies = []
+        partial = []
         for index in range(total):
             generated = raw.FPDFText_IsGenerated(textpage.raw, index)
             if generated != 0:
@@ -68,12 +69,18 @@ def _page_report(page, number, leaves):
                 excluded["center_outside_page"] += 1
                 continue
             owners = []
+            contained = False
             for block in leaves:
                 box = block.bbox
                 if box is not None and box[0] <= x <= box[2] and box[1] <= y <= box[3]:
                     owners.append(block.locator)
+                    contained = (box[0] <= (x0 - left) / width and (x1 - left) / width <= box[2]
+                                 and box[1] <= (top - y1) / height and (top - y0) / height <= box[3])
             kind = "zero" if not owners else "one" if len(owners) == 1 else "multiple"
             counts[kind] += 1
+            # A tight box crossing a boundary is a signal, not proof of clipping.
+            if kind == "one" and not contained:
+                partial.append({"index": index, "locator": owners[0]})
             if kind != "one":
                 anomalies.append({"index": index, "unicode": code, "character": char,
                                   "bbox_pt": (x0, y0, x1, y1), "center_normalized": (x, y),
@@ -82,7 +89,7 @@ def _page_report(page, number, leaves):
         _require(eligible + sum(excluded.values()) == total, "character accounting mismatch")
         return {**report, "status": "OBSERVED" if eligible else "NO_ELIGIBLE_CHARACTERS",
                 "eligible": eligible, "counts": counts, "excluded": dict(excluded),
-                "anomalies": anomalies}
+                "anomalies": anomalies, "partial_single_owner": partial}
 
 
 def observe_coverage(evidence: ExtractionEvidence) -> dict:

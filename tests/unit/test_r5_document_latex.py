@@ -890,3 +890,40 @@ def test_untyped_script_and_negative_operand():
         assert PROTECTED_PROSE.fullmatch(value)
     for value in ("x^12", "x^word", "a+book", "αβ", "προ", "a-model"):
         assert not PROTECTED_PROSE.search(value)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "range", "asset"])
+def test_pretranslation_requires_exact_preparation(subject, mutation):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    validate_render_inputs(doc, 400)
+    first, group, caption, visual, folio = doc.blocks
+    unit = caption.unit
+    if mutation == "missing":
+        caption = replace(caption, unit=None)
+    elif mutation == "duplicate":
+        caption = replace(caption, unit=first.unit)
+    elif mutation == "range":
+        caption = replace(caption, unit=replace(unit, pieces=unit.pieces[1:]))
+    else:
+        extra = replace(doc.evidence.assets[0], path="unused.jpg")
+        doc = replace(doc, evidence=replace(doc.evidence, assets=(*doc.evidence.assets, extra)))
+    with pytest.raises(ValueError, match="prepared document differs|asset coverage"):
+        validate_render_inputs(replace(doc, blocks=(first, group, caption, visual, folio)), 400)
+
+
+def test_distinct_occurrences_can_share_visual_bytes(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc, restored, objectives = subject
+    original = doc.evidence.blocks[3]
+    equation = replace(original, locator="/pages/0/blocks/3", role="equation",
+                       parent=None, native_kind="equation", native_index=3)
+    evidence = replace(doc.evidence, blocks=(*doc.evidence.blocks, equation))
+    doc = prepare(evidence, ("translate", "group", "translate", "preserve", "preserve", "preserve"))
+    validate_render_inputs(doc, 400)
+    tex = render_document(doc, restored, objectives)
+    assert tex.count(evidence.assets[0].evidence.sha256 + ".jpg") == 2
+    assert [line for line in tex.splitlines() if line.startswith("% source ")] == [
+        "% source " + block.locator for block in evidence.blocks]

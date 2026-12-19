@@ -457,6 +457,12 @@ _HEADINGS = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*",
 
 def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
     evidence = document.evidence
+    # Replay the same decisions before measurement, generation and composition.
+    require(document == prepare_document(
+        evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
+        reference_sha256=document.reference_sha256, decisions=tuple(b.decision for b in document.blocks),
+        problems=document.problems, scientific_problems=document.scientific_problems),
+        "prepared document differs")
     assets: dict[str, str] = {}
     for asset in evidence.assets:
         blob = asset.evidence
@@ -518,18 +524,13 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         paper, orientation, font_size, margin_mm, navigation, binding_mm, two_sided,
         page_style, page_numbering, caption_alignment, caption_size)
     evidence = document.evidence
-    require(document == prepare_document(
-        evidence, source_sha256=evidence.source.sha256, native_sha256=evidence.native.sha256,
-        reference_sha256=document.reference_sha256, decisions=tuple(b.decision for b in document.blocks),
-        problems=document.problems, scientific_problems=document.scientific_problems),
-        "prepared document differs")
+    assets = _layout(document, body_width_bp)
     units = document.require_complete_units()
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
     rendered = {u.block_locator: _unit(u, r, o)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
-    assets = _layout(document, body_width_bp)
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)
     preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")

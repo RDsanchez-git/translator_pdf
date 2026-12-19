@@ -198,3 +198,19 @@ def test_cli_coverage_and_exclusive_output(tmp_path):
     second = subprocess.run(command, check=False, capture_output=True)
     assert second.returncode != 0
     assert output.read_bytes() == data
+
+
+@pytest.mark.parametrize("shifted", [False, True])
+def test_center_alone_can_hide_clipped_character(shifted):
+    evidence = _evidence(shifted=shifted)
+    alpha, beta = evidence.blocks
+    uncovered = _page(replace(evidence, blocks=(beta,)))
+    first = uncovered["anomalies"][0]
+    left, _, right, _ = uncovered["page_bbox_pt"]
+    x0, _, x1, _ = first["bbox_pt"]
+    cut = (x0 + (x1 - x0) / 4 - left) / (right - left)
+    clipped = replace(alpha, bbox=(cut, *alpha.bbox[1:]))
+    page = _page(replace(evidence, blocks=(clipped, beta)))
+    assert page["counts"] == {"zero": 0, "one": 9, "multiple": 0}
+    assert page["partial_single_owner"] == [{"index": first["index"], "locator": "alpha"}]
+    assert _page(evidence)["partial_single_owner"] == []
