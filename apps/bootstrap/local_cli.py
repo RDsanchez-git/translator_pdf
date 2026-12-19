@@ -81,6 +81,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "visual reference mismatch": "VISUAL_REFERENCE_MISMATCH",
             "visual parent mismatch": "VISUAL_PARENT_MISMATCH",
             "document page order differs": "PAGE_ORDER",
+            "document block order differs": "BLOCK_ORDER",
             "noncontiguous document group": "NONCONTIGUOUS_GROUP",
             "unsupported heading level": "UNSUPPORTED_HEADING",
             "unsupported locator/anchor/continuation": "UNSUPPORTED_STRUCTURE",

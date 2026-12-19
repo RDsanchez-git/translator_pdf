@@ -1027,3 +1027,39 @@ def test_reference_boundaries_preserve_math_and_ambiguous_spans(subject):
     split = replace(p, spans=(span("/a", "text", "Figure 2."), span("/b", "text", "4. Caption")))
     with pytest.raises(ValueError, match="across spans"):
         prepare(replace(evidence, blocks=(split,)), ("translate",))
+
+
+@pytest.mark.parametrize("order", [(0, 4, 1, 2, 3), (0, 1, 3, 2, 4)])
+def test_layout_rejects_joint_reordering_of_blocks_and_decisions(subject, order):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc, restored, objectives = subject
+    ev = replace(doc.evidence, blocks=tuple(doc.evidence.blocks[i] for i in order))
+    changed = prepare(ev, tuple(doc.blocks[i].decision.action for i in order))
+    with pytest.raises(ValueError, match="block order"):
+        validate_render_inputs(changed, 400)
+    with pytest.raises(ValueError, match="block order"):
+        render_document(changed, restored, objectives)
+
+
+def test_column_transition_keeps_numeric_source_order_across_empty_page(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    blocks = tuple(replace(block(i, "text", spans=(span(f"/s{i}", "text", f"Part {i}."),)),
+                           bbox=box, page_number=page, locator=f"/pages/{page - 1}/blocks/{i}")
+                   for i, page, box in [(9, 1, (0.1, 0.8, 0.4, 0.9)),
+                                        (10, 1, (0.6, 0.1, 0.9, 0.2)),
+                                        (0, 3, (0.1, 0.1, 0.4, 0.2))])
+    ev = replace(subject[0].evidence, blocks=blocks, assets=(),
+                 pages=tuple(ObservedPage(n, 600, 800) for n in range(1, 4)))
+    doc = prepare_observed_document(ev)
+    objectives = tuple(prepare_objective(u) for u in doc.require_complete_units())
+    assert all(o.user_message.endswith(f"Part {i}.") for o, i in zip(objectives, (9, 10, 0), strict=True))
+    restored = tuple(restore_objective(o, reply, o.digest) for o, reply in zip(
+        objectives, ("Izquierda.", "Derecha.", "Final."), strict=True))
+    pins = tuple(o.digest for o in objectives)
+    tex = render_document(doc, restored, pins)
+    assert tex.index("Izquierda.") < tex.index("Derecha.") < tex.index("Final.")
+    with pytest.raises(ValueError, match="identity"):
+        render_document(doc, restored[::-1], pins[::-1])

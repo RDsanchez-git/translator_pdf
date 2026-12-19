@@ -138,7 +138,7 @@ def _alphabet(char: str) -> str:
 
 
 _DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
-_LOCATOR = re.compile(r"/pages/[0-9]+/blocks/[0-9]+(?:/content/[0-9]+)?")
+_LOCATOR = re.compile(r"/pages/[0-9]+/blocks/([0-9]+)(?:/content/([0-9]+))?")
 # Native article/geometry sizes, in mm before orientation is applied.
 _PAPER_DIMENSIONS_MM = {
     "a4": (210, 297), "a5": (148, 210), "b5": (176, 250),
@@ -476,10 +476,14 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
     visuals: dict[str, tuple[str, str]] = {}
     group: str | None = None
     page = 0
+    previous = (0, -1, -1)
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(block.page_number >= page, "document page order differs")
         page = block.page_number
-        require(_LOCATOR.fullmatch(block.locator) is not None and block.reported_anchor is None
+        match = _LOCATOR.fullmatch(block.locator)
+        if match is None:
+            raise ValueError("[R5-UNIT-001] unsupported locator/anchor/continuation")
+        require(block.reported_anchor is None
                 and (block.reported_continuation is not True or prepared.decision.action == "continue"),
                 "unsupported locator/anchor/continuation")
         prefix, _, _ = block.locator.partition("/content/")
@@ -489,6 +493,10 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
             group = block.locator if prepared.decision.action == "group" else None
         else:
             require(block.parent == group, "noncontiguous document group")
+        # Native array positions, independent of geometry and reported layout indices.
+        position = (page, int(match[1]), int(match[2] or "-1"))
+        require(position > previous, "document block order differs")
+        previous = position
         if block.role in ("heading", "document_title"):
             level = block.reported_level
             require(type(level) is int and level in _HEADINGS
