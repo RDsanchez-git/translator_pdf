@@ -2145,6 +2145,59 @@ def _jpeg_witness(*, gray=False, blank=False):
     return pix.tobytes("jpg")
 
 
+def _table_capture(asset):
+    pdf, native = capture_fixture._fixture()
+    paragraph, group = native["pages"][0]["blocks"]
+    paragraph.pop("continues_prev")
+    paragraph["content"] = [{"type": "text", "content": "Introduction."}]
+    group.update(type="table", bbox=[0.1, 0.3, 0.8, 0.6])
+    caption, body = group["content"]
+    caption.update(type="table_caption", content=[{"type": "text", "content": "Table 2. Results"}])
+    body.update(type="table_body", bbox=group["bbox"], content="<table><tr><td>CellXYZ</td></tr></table>")
+    group["content"].append({"type": "table_footnote", "index": 3, "bbox": [0.1, 0.6, 0.8, 0.7],
+                             "content": [{"type": "text", "content": "External note."}]})
+    return capture_fixture._kwargs(pdf, native, asset=asset)
+
+
+def test_table_preserves_visual_and_translates_external_text_only():
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.compiler.rendering.document_latex import render_document, validate_render_inputs
+    from infra.adapters.mineru_middle import adapt_mineru_middle, validate_mineru_visuals
+
+    asset = _jpeg_witness()
+    evidence = adapt_mineru_middle(**_table_capture(asset))
+    validate_mineru_visuals(evidence)
+    document = decode_document(*encode_document(prepare_observed_document(evidence)))
+    validate_render_inputs(document, 400)
+    assert document.evidence.assets[0].evidence.data == asset
+    objectives = prep.prepare_document_objectives(document)
+    intro, caption, note = objectives
+    assert "Introduction." in intro.user_message
+    assert "Table {v0}. Results" in caption.user_message
+    assert "External note." in note.user_message
+    assert all("CellXYZ" not in o.user_message for o in objectives)
+    replies = ("Introducción.", "Tabla {v0}. Resultados", "Nota externa.")
+    restored = tuple(restore_objective(o, reply, o.digest)
+                     for o, reply in zip(objectives, replies, strict=True))
+    tex = render_document(document, restored, tuple(o.digest for o in objectives))
+    assert "CellXYZ" not in tex and "<table>" not in tex
+    assert tex.count(r"\includegraphics") == 1
+    assert (tex.index(r"\begin{sourcegroup}") < tex.index("Tabla 2. Resultados")
+            < tex.index("keepaspectratio") < tex.index("assets/" + prep.sha(asset) + ".jpg")
+            < tex.index("Nota externa.") < tex.index(r"\end{sourcegroup}"))
+
+
+def test_table_never_falls_back_to_transcription():
+    from infra.adapters.mineru_middle import adapt_mineru_middle, validate_mineru_visuals
+
+    kwargs = _table_capture(_jpeg_witness(blank=True))
+    with pytest.raises(EvidenceError, match="uniform visual"):
+        validate_mineru_visuals(adapt_mineru_middle(**kwargs))
+    kwargs["assets"].clear()
+    with pytest.raises(EvidenceError, match="asset set"):
+        adapt_mineru_middle(**kwargs)
+
+
 @pytest.mark.parametrize("gray", [False, True])
 def test_visual_admission_checks_pixels_and_bounds(monkeypatch, gray):
     from core.extraction.document_evidence import DerivedAsset, EvidenceBlob, image_suffix
@@ -2199,16 +2252,7 @@ def configured_recovery_subject(tmp_path, monkeypatch, request):
     original = capture_fixture._kwargs
 
     def jpeg_kwargs(*args, **kwargs):
-        out = original(*args, **kwargs)
-        asset = _jpeg_witness()
-        out["assets"]["images/figure.jpg"] = asset
-        receipt = json.loads(out["receipt_json"])
-        for row in receipt["artifacts"]:
-            if row["path"] == "official/images/figure.jpg":
-                row.update(sha256=prep.sha(asset), bytes=len(asset))
-        out["receipt_json"] = json.dumps(receipt).encode()
-        out["expected_receipt_sha256"] = prep.sha(out["receipt_json"])
-        return out
+        return original(*args, **kwargs, asset=_jpeg_witness())
 
     monkeypatch.setattr(capture_fixture, "_kwargs", jpeg_kwargs)
     case, source, receipt_pin, aggregate, aggregate_pin = capture_fixture._supervised_capture(
