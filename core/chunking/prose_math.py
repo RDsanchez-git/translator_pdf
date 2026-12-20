@@ -74,6 +74,7 @@ _COMPLEX = re.compile(r"[∑∏∫∬∭∂∇∀∃(^\[]|_[A-Za-z0-9]+ *[=≤�
 # A Greek factor followed by a single Latin variable, optionally scripted.
 # Keep ordinary words and Greek-language runs out of the implicit product.
 _PRODUCT = re.compile(rf"[{GREEK_VARIABLES}][⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉ᵢⱼ]*+ *+[A-Za-z](?![A-Za-z])")
+IDENTIFIER = r"[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++"
 _INDICES = re.compile(rf"(?<!\w)[A-Za-z{GREEK_VARIABLES}]_[A-Za-z0-9]+_[A-Za-z0-9]")
 
 
@@ -108,6 +109,10 @@ def candidates(text: str) -> Iterator[tuple[int, int]]:
         if len(word) > 1 and word.isalpha() and raw.endswith(" ") and value.endswith(" a"):
             value = value[:-2].rstrip()
         if unicodedata.combining(word[0]):
+            continue
+        # Underscores alone do not distinguish tensor indices from field names.
+        # Leave bare identifiers to the literal matcher, including in parentheses.
+        if re.fullmatch(rf"{IDENTIFIER}(?: *, *{IDENTIFIER})*+", value.strip("() ")):
             continue
         if not structured(value):
             continue

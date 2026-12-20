@@ -271,7 +271,7 @@ def _check_boundary(text: str, match: re.Match[str]) -> None:
 _UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
 _QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
 PROTECTED_PROSE = re.compile(
-    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|[A-Za-z][A-Za-z0-9]*+(?:_[A-Za-z0-9]++)++)"
+    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|{prose_math.IDENTIFIER})"
     rf")(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
 
 

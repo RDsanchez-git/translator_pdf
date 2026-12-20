@@ -1130,7 +1130,7 @@ def test_bare_slashes_stay_in_prose(subject):
     ("βY", r"\beta Y"), ("βy + α", r"\beta y + \alpha"), ("γX + δZ", r"\gamma X + \delta Z"),
     ("2αβx", r"2\alpha\beta x"), ("α+β x", r"\alpha+\beta x"), ("σ²X", r"\sigma^{2}X"),
     ("β₁X₁ + β₂X₂", r"\beta_{1}X_{1} + \beta_{2}X_{2}"),
-    ("T_i^k", "T_i^k"), ("T_ij^k", "T_{ij}^k"), ("T_i_j", "T_i{}_j"),
+    ("T_i^k", "T_i^k"), ("T_ij^k", "T_{ij}^k"), ("T_i_j = 0", "T_i{}_j = 0"),
     ("T_i_j^k", "T_i{}_j{}^k"), ("T_i_j^k+n", "T_i{}_j{}^k+n"),
     ("T_i_j^k + αβ", r"T_i{}_j{}^k + \alpha\beta"),
     ("x≤y_1_2", r"x\leq y_1{}_2"), ("T_12_34^10", "T_{12}{}_{34}{}^{10}"),
@@ -1164,7 +1164,7 @@ def test_structured_prose_round_trip(subject, formula, expected):
         restore_objective(obj, reply + " f(g(x))", obj.digest)
 
 
-@pytest.mark.parametrize("formula", ["T_i__j^k", "T" + "_i" * 33, "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
+@pytest.mark.parametrize("formula", ["T_i__j^k", "T" + "_i" * 33 + "^k", "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
                                      "(" * 70 + "x+1" + ")" * 70])
 def test_invalid_structured_candidate_never_falls_back_to_prefix(subject, formula):
     paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {formula} today."),))
@@ -1195,3 +1195,40 @@ def test_products_do_not_consume_prose_or_identifiers(subject):
     unit, = doc.require_complete_units()
     assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
         ("math", "β"), ("literal", "sample_id"), ("literal", "U_perp")]
+
+
+@pytest.mark.parametrize("name", ["a_b_c", "T_i_j", "field_a_b", "x_1_2"])
+def test_bare_identifier_stays_literal(subject, name):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"Use {name} as a field name ({name}, x_y_z)."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [("literal", name)] * 2 + [("literal", "x_y_z")]
+    obj = prepare_objective(unit)
+    restored = restore_objective(obj, "Usá {v0} como nombre de campo ({v1}, {v2}).", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(name.replace("_", r"\_")) == 2
+
+
+@pytest.mark.parametrize("formula", ["T_{ij}^k", "T_{i_j}^k", "T_i{}_j{}^k", "T _ { i _ { j } } ^ { k }"])
+def test_explicit_math_indices_preserve_grouping(subject, formula):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Compare "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Compare {v0}" in obj.user_message
+    restored = restore_objective(obj, "Compará {v0}", obj.digest)
+    assert r"\(" + formula + r"\)" in render_document(doc, (restored,), (obj.digest,))
+
+
+def test_native_double_subscript_never_uses_prose_convention(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Compare "), span("/m", "math", "T_i_j^k")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    with pytest.raises(ValueError, match="invalid math script"):
+        validate_render_inputs(doc, 400)
