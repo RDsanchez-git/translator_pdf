@@ -1422,6 +1422,11 @@ def test_native_translation_integral_supervision(captured, document_measurements
     from infra.adapters import index_translate_runtime as runtime
     from types import SimpleNamespace
 
+    if failure == "reconcile_historical":
+        previous_pins = sup._pins()
+        previous_pins.pop("core/chunking/prose_math.py")
+        monkeypatch.setattr(sup, "_pins", lambda: previous_pins)
+
     document = _prepare_observed(captured)
     vocabulary = document_measurements[-1]
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -2024,7 +2029,7 @@ def test_partial_recovery_admits_all_mandates_before_authority(configured_transl
 def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
     from apps.lab import r5_t2_supervision as sup
 
-    old = {path: "a" * 64 for path in sup.CODE}
+    old = {path: "a" * 64 for path in sup.CODE if path != "core/chunking/prose_math.py"}
     current = {path: "b" * 64 for path in sup.CODE}
     monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(old)))
     expected = {"contract": "synthetic", "code": current, "plan": "original"}
@@ -2043,7 +2048,7 @@ def test_closed_request_preserves_exact_producer_binding(monkeypatch, case):
 def test_partial_closed_request_rejects_historical_producer(monkeypatch):
     from apps.lab import r5_t2_supervision as sup
 
-    historical = {path: "a" * 64 for path in sup.CODE}
+    historical = {path: "a" * 64 for path in sup.CODE if path != "core/chunking/prose_math.py"}
     current = {path: "b" * 64 for path in sup.CODE}
     monkeypatch.setattr(sup, "_PR117_CODE_SHA256", prep.sha(sup._canonical(historical)))
     expected = {"contract": "r5.t2.generation.v2", "code": current, "selection": ["effect"]}
@@ -2135,6 +2140,91 @@ def test_native_composition_uses_admitted_measurements_and_existing_authority(
     assert _authority_snapshot() == before and len(sends) == 1 and not folder.exists()
 
 
+def _jpeg_witness(*, gray=False, blank=False):
+    import fitz
+
+    pix = fitz.Pixmap(fitz.csGRAY if gray else fitz.csRGB, fitz.IRect(0, 0, 17, 16), 0)
+    pix.clear_with(255)
+    if not blank:
+        pix.set_rect(fitz.IRect(0, 0, 8, 8), (0,) * pix.n)
+    return pix.tobytes("jpg")
+
+
+def _table_capture(asset):
+    pdf, native = capture_fixture._fixture()
+    paragraph, group = native["pages"][0]["blocks"]
+    paragraph.pop("continues_prev")
+    paragraph["content"] = [{"type": "text", "content": "Introduction."}]
+    group.update(type="table", bbox=[0.1, 0.3, 0.8, 0.6])
+    caption, body = group["content"]
+    caption.update(type="table_caption", content=[{"type": "text", "content": "Table 2. Results"}])
+    body.update(type="table_body", bbox=group["bbox"], content="<table><tr><td>CellXYZ</td></tr></table>")
+    group["content"].append({"type": "table_footnote", "index": 3, "bbox": [0.1, 0.6, 0.8, 0.7],
+                             "content": [{"type": "text", "content": "External note."}]})
+    return capture_fixture._kwargs(pdf, native, asset=asset)
+
+
+def test_table_preserves_visual_and_translates_external_text_only():
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.compiler.rendering.document_latex import render_document, validate_render_inputs
+    from infra.adapters.mineru_middle import adapt_mineru_middle, validate_mineru_visuals
+
+    asset = _jpeg_witness()
+    evidence = adapt_mineru_middle(**_table_capture(asset))
+    validate_mineru_visuals(evidence)
+    document = decode_document(*encode_document(prepare_observed_document(evidence)))
+    validate_render_inputs(document, 400)
+    assert document.evidence.assets[0].evidence.data == asset
+    objectives = prep.prepare_document_objectives(document)
+    intro, caption, note = objectives
+    assert "Introduction." in intro.user_message
+    assert "Table {v0}. Results" in caption.user_message
+    assert "External note." in note.user_message
+    assert all("CellXYZ" not in o.user_message for o in objectives)
+    replies = ("Introducción.", "Tabla {v0}. Resultados", "Nota externa.")
+    restored = tuple(restore_objective(o, reply, o.digest)
+                     for o, reply in zip(objectives, replies, strict=True))
+    tex = render_document(document, restored, tuple(o.digest for o in objectives))
+    assert "CellXYZ" not in tex and "<table>" not in tex
+    assert tex.count(r"\includegraphics") == 1
+    assert (tex.index(r"\begin{sourcegroup}") < tex.index("Tabla 2. Resultados")
+            < tex.index("keepaspectratio") < tex.index("assets/" + prep.sha(asset) + ".jpg")
+            < tex.index("Nota externa.") < tex.index(r"\end{sourcegroup}"))
+
+
+def test_table_never_falls_back_to_transcription():
+    from infra.adapters.mineru_middle import adapt_mineru_middle, validate_mineru_visuals
+
+    kwargs = _table_capture(_jpeg_witness(blank=True))
+    with pytest.raises(EvidenceError, match="uniform visual"):
+        validate_mineru_visuals(adapt_mineru_middle(**kwargs))
+    kwargs["assets"].clear()
+    with pytest.raises(EvidenceError, match="asset set"):
+        adapt_mineru_middle(**kwargs)
+
+
+@pytest.mark.parametrize("gray", [False, True])
+def test_visual_admission_checks_pixels_and_bounds(monkeypatch, gray):
+    from core.extraction.document_evidence import DerivedAsset, EvidenceBlob, image_suffix
+    from infra.adapters import mineru_middle as middle
+    from types import SimpleNamespace
+
+    def validate(data):
+        assert image_suffix(data) == ".jpg"
+        blob = EvidenceBlob(prep.sha(data), data)
+        middle.validate_mineru_visuals(SimpleNamespace(
+            assets=(DerivedAsset("a.jpg", blob), DerivedAsset("b.jpg", blob))))
+
+    validate(_jpeg_witness(gray=gray))
+    with pytest.raises(EvidenceError, match="uniform visual"):
+        validate(_jpeg_witness(gray=gray, blank=True))
+    with pytest.raises(EvidenceError, match="visual"):
+        validate(b"\xff\xd8\xfftest\xff\xd9")
+    monkeypatch.setattr(middle, "_MAX_VISUAL_PIXELS", 271)
+    with pytest.raises(EvidenceError, match="oversized visual"):
+        validate(_jpeg_witness(gray=gray))
+
+
 @pytest.fixture
 def configured_recovery_subject(tmp_path, monkeypatch, request):
     from apps.bootstrap.document_pipeline import DocumentPipelineConfiguration
@@ -2162,21 +2252,12 @@ def configured_recovery_subject(tmp_path, monkeypatch, request):
         return pdf, native
 
     monkeypatch.setattr(capture_fixture, "_fixture", complete_fixture)
-    # New synthetic capture with a JPEG-shaped asset. Do not change the
+    # New synthetic capture with a decodable JPEG. Do not change the
     # historical fixture that deliberately preserves arbitrary asset bytes.
     original = capture_fixture._kwargs
 
     def jpeg_kwargs(*args, **kwargs):
-        out = original(*args, **kwargs)
-        asset = b"\xff\xd8\xfftest\xff\xd9"
-        out["assets"]["images/figure.jpg"] = asset
-        receipt = json.loads(out["receipt_json"])
-        for row in receipt["artifacts"]:
-            if row["path"] == "official/images/figure.jpg":
-                row.update(sha256=prep.sha(asset), bytes=len(asset))
-        out["receipt_json"] = json.dumps(receipt).encode()
-        out["expected_receipt_sha256"] = prep.sha(out["receipt_json"])
-        return out
+        return original(*args, **kwargs, asset=_jpeg_witness())
 
     monkeypatch.setattr(capture_fixture, "_kwargs", jpeg_kwargs)
     case, source, receipt_pin, aggregate, aggregate_pin = capture_fixture._supervised_capture(
@@ -2389,6 +2470,13 @@ def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, mo
     prepared = pipeline.prepare_configured_pdf(
         config, source, invocation=invocation, scientific_problems=document.scientific_problems)
     assert prepared == document and events == ["extract"]
+    with monkeypatch.context() as guard:
+        guard.setattr("infra.adapters.mineru_middle._MAX_VISUAL_PIXELS", 271)
+        with pytest.raises(EvidenceError, match="oversized visual"):
+            pipeline.measure_configured_pdf(config, prepared, vocab, folder, measure_mandate, measure_pin)
+        with pytest.raises(EvidenceError, match="oversized visual"):
+            pipeline.translate_configured_pdf(config, prepared, vocab, folder, pin, mandates, generation)
+        assert events == ["extract"]
     assert pipeline.measure_configured_pdf(config, prepared, vocab, folder,
                                            measure_mandate, measure_pin) == measured
     assert events == ["extract", "measure"]
@@ -2407,7 +2495,7 @@ def test_configured_pdf_stage_sequence(configured_recovery_subject, tmp_path, mo
     assert not any(p.exists() for p in (invocation.output, generation, workspace))
 
 
-@pytest.mark.parametrize("fault", ["prepare_config", "measure_profile", "translate_profile",
+@pytest.mark.parametrize("fault", ["prepare_config", "layout", "measure_profile", "translate_profile",
                                   "compose_profile", "compile_config", "compiler_missing",
                                   "compile_unauthorized", "composition_pin"])
 def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, tmp_path, monkeypatch, fault):
@@ -2429,7 +2517,15 @@ def test_configured_pdf_stages_fail_before_effect(configured_recovery_subject, t
 
     monkeypatch.setattr(translation_factory, "translate_native_document", forbidden)
     before = _authority_snapshot()
-    if fault == "prepare_config":
+    if fault == "layout":
+        monkeypatch.setattr(translation_factory, "measure_native_document", forbidden)
+        bad = replace(document.evidence.blocks[0], reported_anchor="unsupported")
+        invalid = replace(document, evidence=replace(document.evidence, blocks=(bad, *document.evidence.blocks[1:])))
+        with pytest.raises(ValueError, match="unsupported locator"):
+            pipeline.measure_configured_pdf(config, invalid, vocab, folder, b"", pin)
+        with pytest.raises(ValueError, match="unsupported locator"):
+            pipeline.translate_configured_pdf(config, invalid, vocab, folder, pin, mandates, tmp_path)
+    elif fault == "prepare_config":
         bad = replace(config, translation=replace(config.translation, profile="unadmitted"))
         invocation = MinerUInvocation(tmp_path / "capture-new", tmp_path / "preflight",
                                       "c" * 64, True, True, True, True)
@@ -2787,8 +2883,14 @@ def test_common_operation_start_reentry_and_uncertainty(
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
     def run(mode, authorized=False):
-        return pipeline.run_configured_pdf(
-            config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+        from unittest.mock import patch
+
+        with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
+            result = pipeline.run_configured_pdf(
+                config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+        if result.stage in ("measurement", "generation", "compilation", "delivery"):
+            check.assert_called_once_with(document.evidence)
+        return result
 
     with pytest.raises(ValueError, match="authorization"):
         run("start")

@@ -263,9 +263,10 @@ def test_common_typography_and_language(subject):
         assert "\\" + penalty + "=10000" in tex
 
 
-def test_heading_requires_observed_level(subject):
+@pytest.mark.parametrize("level", [None, 0, 7, True])
+def test_heading_requires_observed_level(subject, level):
     doc, restored, objectives = subject
-    blocks = (replace(doc.evidence.blocks[0], reported_level=None), *doc.evidence.blocks[1:])
+    blocks = (replace(doc.evidence.blocks[0], reported_level=level), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     with pytest.raises(ValueError, match="unsupported heading level"):
         render_document(doc, restored, objectives)
@@ -469,6 +470,7 @@ def test_invalid_page_configuration(paper, orientation, font_size, margin, reaso
 
 @pytest.mark.parametrize("levels,expected", [
     ((1, 2, 3, 2, 3, 1, 2), (0, 1, 2, 1, 2, 0, 1)),
+    ((2, 3, 4, 5, 6, 4), (0, 1, 2, 3, 4, 2)),
     ((2, 3, 2, 3), (0, 1, 0, 1)),
     ((1, 3, 2, 3), (0, 0, 0, 1)),
     ((3, 3, 1), (0, 0, 0)),
@@ -498,6 +500,9 @@ def test_hierarchical_navigation_observed_levels(subject, levels, expected):
         f"r5.heading.pages.0.blocks.{i}" for i, level in enumerate(levels) if level >= 0)
     assert hierarchical.count("% source ") == len(blocks)
     assert hierarchical.count(FORMULA) == sum(level < 0 for level in levels)
+    if max(levels) > 3:
+        assert "bookmarksdepth=5" in hierarchical
+        hierarchical = hierarchical.replace(",bookmarksdepth=5", "")
     assert re.sub(r"\\pdfbookmark\[\d+\]", lambda _: r"\pdfbookmark[0]", hierarchical) == flat
 
 
@@ -684,7 +689,7 @@ def test_isolated_variables_from_snapshot_to_tex(subject):
     reply = "Para {v0} y {v1}, comparar {v2} con {v3}"
     restored = restore_objective(obj, reply, obj.digest)
     tex = render_document(doc, (restored,), (obj.digest,))
-    assert r"Para \(\alpha\) y \(\alpha\), comparar \(\Delta\) con \(\theta\)" in tex
+    assert r"Para \tradSymbol{03b1}{\(\alpha\)} y \tradSymbol{03b1}{\(\alpha\)}, comparar \tradSymbol{0394}{\(\Delta\)} con \(\theta\)" in tex
     for bad in ("β", "", "{v1}", "{v0}{v0}", "{v0} β"):
         with pytest.raises(ValueError):
             restore_objective(obj, reply.replace("{v0}", bad), obj.digest)
@@ -717,3 +722,513 @@ def test_variable_continuation_offsets(subject):
                        pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)))
     unit, = prepare(evidence, ("translate", "continue")).require_complete_units()
     assert "Use {v0} and {v1}." in prepare_objective(unit).user_message
+
+
+def test_math_symbols_across_prose_and_typed_formula(subject):
+    from core.chunking.protected_unit import ISOLATED_VARIABLE
+    from core.compiler.rendering.document_latex import _SYMBOLS, validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    assert all(ISOLATED_VARIABLE.fullmatch(c) for c in _SYMBOLS)
+    for char, name in _SYMBOLS.items():
+        assert _math(char) == r"\(" + ("-" if char == "−" else "\\" + name) + r"\)"
+    paragraph = block(0, "text", spans=(span("/p", "text", "If α≤β, use "),
+                                        span("/m", "math", "γx_1≠δ−2")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "If {v0}, use {v1}" in obj.user_message
+    reply = "Si {v0}, usar {v1}"
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert r"Si \(\alpha\leq\beta\), usar \(\gamma x_1\neq\delta-2\)" in tex
+    for replacement in ("", "≥", "{v1}≤", "{v2}", "{v1}{v1}"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("{v1}", replacement), obj.digest)
+
+
+@pytest.mark.parametrize("formula", [r"\α", r"β\input{a}", "x≤☃", r"\left(α\right]",
+                                     r"\mathbb", r"\begin{bmatrix}1&2&3&4&5&6&7&8&9&0&1\end{bmatrix}"])
+def test_unsupported_fragment_fails_without_translation(subject, formula):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Given "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    with pytest.raises(ValueError):
+        validate_render_inputs(doc, 400)
+
+def test_page_regression_blocks_layout_before_translation(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    blocks = (replace(doc.evidence.blocks[0], page_number=2), *doc.evidence.blocks[1:])
+    evidence = replace(doc.evidence, blocks=blocks, pages=(*doc.evidence.pages, ObservedPage(2, 600, 800)))
+    with pytest.raises(ValueError, match="page order"):
+        validate_render_inputs(replace(doc, evidence=evidence), 400)
+
+
+def test_extended_math_preservation_and_admission(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Given ∀ℝ⊗𝑥 and ∀."
+    paragraph = block(0, "text", spans=(span("/s", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    assert [(p.raw, p.selection.start) for p in unit.pieces if p.kind == "math"] == [
+        ("∀", 6), ("ℝ", 7), ("⊗", 8), ("𝑥", 9), ("∀", 15)]
+    obj = prepare_objective(unit)
+    assert "Given {v0}{v1}{v2}{v3} and {v4}." in obj.user_message
+    reply = "Dados {v0}{v1}{v2}{v3} y {v4}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert r"Dados \tradSymbol{2200}{\(\forall\)}\tradSymbol{211d}{\(\mathbb{R}\)}\tradSymbol{2297}{\(\otimes\)}\tradSymbol{d835dc65}{\(\mathit{x}\)} y \tradSymbol{2200}{\(\forall\)}." in tex
+    with pytest.raises(ValueError):
+        restore_objective(obj, reply + "ℝ", obj.digest)
+    for value in ("𝕒", "⨊", "𝒶"):
+        bad = block(0, "text", spans=(span("/s", "text", "Given " + value),))
+        doc = prepare(replace(subject[0].evidence, blocks=(bad,), assets=()), ("translate",))
+        with pytest.raises(ValueError, match="unsupported mathematical"):
+            validate_render_inputs(doc, 400)
+
+
+def test_extended_math_is_not_raw_tex():
+    assert _math("∀x∈ℝ") == r"\(\forall x\in\mathbb{R}\)"
+    assert _math("𝑨𝓐𝕬") == r"\(\tradBI{A}\tradBC{A}\tradBF{A}\)"
+    assert _math("𝛼𝜶") == r"\({\alpha}\boldsymbol{\alpha}\)"
+    for value in (r"\forall", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
+        with pytest.raises(ValueError):
+            _math(value)
+
+
+def test_isolated_math_catalog_preserves_source_unicode():
+    from core.chunking.protected_unit import ISOLATED_VARIABLE
+    from core.compiler.rendering.document_latex import _fragment
+
+    admitted = 0
+    for code in range(0x1D800):
+        char = chr(code)
+        if not ISOLATED_VARIABLE.fullmatch(char):
+            continue
+        try:
+            rendered = _fragment("math", char)
+        except ValueError as exc:
+            assert "unsupported mathematical" in str(exc)
+            continue
+        assert rendered.startswith(r"\tradSymbol{" + char.encode("utf-16-be").hex() + "}{")
+        admitted += 1
+    assert admitted == 1042
+    with pytest.raises(ValueError):
+        _math(r"\pdfliteral{EMC}")
+
+
+def test_composite_prose_round_trip(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    terms = ["x≤y", "α + β = γ", "x₁₂² + y²", "3.5 × 10⁻⁶", "βᵢ", "learning_rate",
+             "25 kg/m²", "U_perp", "x≤y"]
+    raw = "Compare " + ", ".join(terms) + "."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    from core.chunking.document_preparation import prepare_observed_document
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(paragraph,), assets=()))
+    assert decode_document(*encode_document(doc)) == doc
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind != "text"]
+    assert [p.raw for p in pieces] == terms
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces)
+    obj = prepare_objective(unit)
+    markers = ", ".join("{v%d}" % i for i in range(len(terms)))
+    assert "Compare " + markers + "." in obj.user_message
+    reply = "Comparar " + markers + "."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(r"\(x\leq y\)") == 2
+    assert r"\(x_{12}^{2} + y^{2}\)" in tex and r"\(3.5 \times 10^{-6}\)" in tex
+    assert r"\(\beta_{i}\)" in tex and r"learning\_rate" in tex and r"U\_perp" in tex
+    assert r"25 kg/m\({}^{2}\)" in tex
+    for bad in ("z≤w", "{v1}", "{v0}{v0}", "{v0} z≤w", "{v0} rate_new"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("{v0}", bad), obj.digest)
+
+
+def test_prose_does_not_infer_words_or_rewrite_identifiers(subject):
+    raw = "A model for a state-of-the-art method, a variable x and 12 samples."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces] == [("text", raw)]
+
+
+@pytest.mark.parametrize("formula", [r"\frac{x}{\sqrt[3]{y}}", r"\dfrac{\hat{x}}{\vec{y}}",
+    r"\overset{a}{\underset{b}{x}}", r"\sin^{2}(x)", r"x_{i}^{\frac{1}{2}}"])
+def test_structured_commands(formula):
+    assert _math(formula) == r"\(" + formula + r"\)"
+
+
+@pytest.mark.parametrize("formula", [r"\frac{x}", r"\frac{}{x}", r"\sqrt[]{}", r"\sqrt[3{x}",
+    r"\sqrt{\input{x}}", r"\vec", r"x^{\frac{1}}", "²", "x₁²₃", "x^2²", "x_", "x_{}",
+    r"\frac{\write18{x}}{y}", r"\sqrt[\input{x}]{y}", r"\mathcal{a}"])
+def test_reject_bad_arguments_and_scripts(formula):
+    with pytest.raises(ValueError):
+        _math(formula)
+
+
+def test_expression_crossing_native_locators_is_not_partially_translated(subject):
+    paragraph = block(0, "text", spans=(span("/a", "text", "Given x"), span("/b", "text", "≤y.")))
+    with pytest.raises(ValueError, match="across spans"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_untyped_script_and_negative_operand():
+    from core.chunking.protected_unit import PROTECTED_PROSE
+
+    for value in ("x^12", "x^2 + y^2", "x - y = z", "x≤-3", "x₁²", "α + β = γ"):
+        assert PROTECTED_PROSE.fullmatch(value)
+    for value in ("x^word", "a+book", "αβ", "προ", "a-model"):
+        assert not PROTECTED_PROSE.search(value)
+
+
+@pytest.mark.parametrize("mutation", ["missing", "duplicate", "range", "asset"])
+def test_pretranslation_requires_exact_preparation(subject, mutation):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    validate_render_inputs(doc, 400)
+    first, group, caption, visual, folio = doc.blocks
+    unit = caption.unit
+    if mutation == "missing":
+        caption = replace(caption, unit=None)
+    elif mutation == "duplicate":
+        caption = replace(caption, unit=first.unit)
+    elif mutation == "range":
+        caption = replace(caption, unit=replace(unit, pieces=unit.pieces[1:]))
+    else:
+        extra = replace(doc.evidence.assets[0], path="unused.jpg")
+        doc = replace(doc, evidence=replace(doc.evidence, assets=(*doc.evidence.assets, extra)))
+    with pytest.raises(ValueError, match="prepared document differs|asset coverage"):
+        validate_render_inputs(replace(doc, blocks=(first, group, caption, visual, folio)), 400)
+
+
+def test_distinct_occurrences_can_share_visual_bytes(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc, restored, objectives = subject
+    original = doc.evidence.blocks[3]
+    equation = replace(original, locator="/pages/0/blocks/3", role="equation",
+                       parent=None, native_kind="equation", native_index=3)
+    evidence = replace(doc.evidence, blocks=(*doc.evidence.blocks, equation))
+    doc = prepare(evidence, ("translate", "group", "translate", "preserve", "preserve", "preserve"))
+    validate_render_inputs(doc, 400)
+    tex = render_document(doc, restored, objectives)
+    assert tex.count(evidence.assets[0].evidence.sha256 + ".jpg") == 2
+    assert [line for line in tex.splitlines() if line.startswith("% source ")] == [
+        "% source " + block.locator for block in evidence.blocks]
+
+
+@pytest.mark.parametrize("role", ["caption", "visual_body"])
+def test_visual_member_requires_real_owner_and_matching_locator(subject, role):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc = subject[0]
+    actions = tuple(b.decision.action for b in doc.blocks)
+    for parent, locator in [(None, "/pages/0/blocks/8"),
+                            ("/pages/0/blocks/1", "/pages/0/blocks/8/content/0")]:
+        blocks = tuple(replace(b, parent=parent, locator=locator) if b.role == role else b
+                       for b in doc.evidence.blocks)
+        with pytest.raises(ValueError, match="visual parent|unsupported group children"):
+            validate_render_inputs(prepare(replace(doc.evidence, blocks=blocks), actions), 400)
+
+
+def test_visual_references_survive_translation_and_replay(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", "Figure "),
+        span("/b", "text", "4.2(a). Compare Table S7 and Figs. 2–4 with x≤y.")))
+    evidence = replace(subject[0].evidence, blocks=(group, caption, body))
+    doc = prepare_observed_document(evidence)
+    assert not doc.scientific_problems and decode_document(*encode_document(doc)) == doc
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", "4.2(a)"), ("literal", "S7"), ("literal", "2–4"), ("math", "x≤y")]
+    assert unit.pieces[1].selection.locator == "/b" and unit.pieces[1].selection.start == 0
+    obj = prepare_objective(unit)
+    reply = "Figura {v0}. Comparar la tabla {v1} y las figuras {v2} con {v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.index(r"\begin{sourcegroup}") < tex.index("Figura 4.2(a)") < tex.index(r"\end{sourcegroup}")
+    for bad in ("Tabla {v0}", "Figura 9 {v0}", "Figura {v0}2", "Figura {v1}", "{v0}"):
+        with pytest.raises(ValueError):
+            restore_objective(obj, reply.replace("Figura {v0}", bad), obj.digest)
+    forged = replace(restored, spans=(RestoredSpan("text", "Tabla "), *restored.spans[1:]))
+    with pytest.raises(ValueError, match="visual reference mismatch"):
+        render_document(doc, (forged,), (obj.digest,))
+
+
+def test_competing_claims_warn_without_reparenting_or_duplicating(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", "Fig. 7. Shared caption"),))
+    other = block(2, "figure")
+    second = block(0, "caption", parent=other.locator, spans=(span("/b", "text", "Figure 7. Next"),))
+    visual = block(1, "visual_body", parent=other.locator, literal="", asset=body.asset_path)
+    for labels, expected in [((second,), 2), ((), 0)]:
+        blocks = (group, caption, body, other, *labels, visual)
+        doc = prepare_observed_document(replace(subject[0].evidence, blocks=blocks))
+        assert doc.evidence.blocks == blocks and len(doc.scientific_problems) == expected
+        assert decode_document(*encode_document(doc)) == doc
+        assert all("compartido" in w and "Shared" not in w for w in doc.scientific_problems)
+
+
+@pytest.mark.parametrize("text,warning", [
+    ("Table 3. Measurements", "conflicto"), ("2.4.1 Sample", "título"),
+    ("(a) Setting", None), ("Panels A and B", None), ("See Table 7.", None)])
+def test_caption_signals_are_not_assignment_rules(subject, text, warning):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    caption = replace(caption, spans=(span("/a", "text", text),))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(group, caption, body)))
+    assert doc.evidence.blocks[1] == caption
+    if warning:
+        assert warning in doc.scientific_problems[0] and caption.locator in doc.scientific_problems[0]
+    else:
+        assert not doc.scientific_problems
+
+
+def test_joint_labels_and_detached_prose_are_advisory(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    _, group, caption, body, _ = subject[0].evidence.blocks
+    first = replace(caption, spans=(span("/a", "text", "Fig. 2. Detail"),))
+    second = block(2, "caption", parent=group.locator, spans=(span("/b", "text", "Figure 3. Other"),))
+    detached = block(2, "text", spans=(span("/c", "text", "Table 4: Results"),))
+    evidence = replace(subject[0].evidence, blocks=(group, first, body, second, detached))
+    doc = prepare_observed_document(evidence)
+    assert len(doc.scientific_problems) == 2 and doc.evidence == evidence
+    assert any(group.locator in w for w in doc.scientific_problems)
+    assert any(detached.locator in w for w in doc.scientific_problems)
+
+
+def test_reference_boundaries_preserve_math_and_ambiguous_spans(subject):
+    p = block(0, "text", spans=(span("/a", "text", "Figure 2 + 3 and Table 25 kg."),))
+    evidence = replace(subject[0].evidence, blocks=(p,), assets=())
+    unit, = prepare(evidence, ("translate",)).require_complete_units()
+    assert [(x.kind, x.raw) for x in unit.pieces if x.kind != "text"] == [
+        ("math", "2 + 3"), ("literal", "25 kg")]
+    split = replace(p, spans=(span("/a", "text", "Figure 2."), span("/b", "text", "4. Caption")))
+    with pytest.raises(ValueError, match="across spans"):
+        prepare(replace(evidence, blocks=(split,)), ("translate",))
+
+
+@pytest.mark.parametrize("order", [(0, 4, 1, 2, 3), (0, 1, 3, 2, 4)])
+def test_layout_rejects_joint_reordering_of_blocks_and_decisions(subject, order):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    doc, restored, objectives = subject
+    ev = replace(doc.evidence, blocks=tuple(doc.evidence.blocks[i] for i in order))
+    changed = prepare(ev, tuple(doc.blocks[i].decision.action for i in order))
+    with pytest.raises(ValueError, match="block order"):
+        validate_render_inputs(changed, 400)
+    with pytest.raises(ValueError, match="block order"):
+        render_document(changed, restored, objectives)
+
+
+def test_column_transition_keeps_numeric_source_order_across_empty_page(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    blocks = tuple(replace(block(i, "text", spans=(span(f"/s{i}", "text", f"Part {i}."),)),
+                           bbox=box, page_number=page, locator=f"/pages/{page - 1}/blocks/{i}")
+                   for i, page, box in [(9, 1, (0.1, 0.8, 0.4, 0.9)),
+                                        (10, 1, (0.6, 0.1, 0.9, 0.2)),
+                                        (0, 3, (0.1, 0.1, 0.4, 0.2))])
+    ev = replace(subject[0].evidence, blocks=blocks, assets=(),
+                 pages=tuple(ObservedPage(n, 600, 800) for n in range(1, 4)))
+    doc = prepare_observed_document(ev)
+    objectives = tuple(prepare_objective(u) for u in doc.require_complete_units())
+    assert all(o.user_message.endswith(f"Part {i}.") for o, i in zip(objectives, (9, 10, 0), strict=True))
+    restored = tuple(restore_objective(o, reply, o.digest) for o, reply in zip(
+        objectives, ("Izquierda.", "Derecha.", "Final."), strict=True))
+    pins = tuple(o.digest for o in objectives)
+    tex = render_document(doc, restored, pins)
+    assert tex.index("Izquierda.") < tex.index("Derecha.") < tex.index("Final.")
+    with pytest.raises(ValueError, match="identity"):
+        render_document(doc, restored[::-1], pins[::-1])
+
+
+@pytest.mark.parametrize("command", [r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"])
+def test_math_argument_must_exist_within_its_group_or_cell(command):
+    for value in (command, "{" + command + "}", command + "{}",
+                  r"\begin{bmatrix}" + command + r"&1\end{bmatrix}"):
+        with pytest.raises(ValueError, match="math argument"):
+            _math(value)
+    for arg in (" R", "{R}"):
+        assert _math(command + arg) == r"\(" + command + arg + r"\)"
+
+
+def test_matrix_matches_amsmath_column_limit():
+    row = "&".join("1234567890")
+    formula = r"\begin{bmatrix}" + row + r"\\" + row + r"\end{bmatrix}"
+    assert _math(formula) == r"\(" + formula + r"\)"
+    with pytest.raises(ValueError, match="matrix column"):
+        _math(formula.replace(row, row + "&0"))
+
+
+def test_compound_boundaries_from_prose_to_rendering(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Compare x≤y^10 and x≤y/z in Figure 3.2 with 10 kg and sample_id. Repeat x≤y^10."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw), span("/m", "math", "x^10")))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(paragraph,), assets=()))
+    assert decode_document(*encode_document(doc)) == doc
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind != "text"]
+    assert [p.raw for p in pieces] == ["x≤y^10", "x≤y/z", "3.2", "10 kg", "sample_id", "x≤y^10", "x^10"]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces[:-1])
+    obj = prepare_objective(unit)
+    assert "Compare {v0} and {v1} in Figure {v2} with {v3} and {v4}. Repeat {v5}.{v6}" in obj.user_message
+    reply = "Comparar {v0} y {v1} en la Figura {v2} con {v3} y {v4}. Repetir {v5}.{v6}"
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(r"\(x\leq y^{10}\)") == 2
+    assert r"\(x\leq y/z\)" in tex and r"\(x^10\)" in tex
+
+
+@pytest.mark.parametrize("value", [
+    "x≤y^word", "x≤y^10.5", "x≤y//z", "x≤y/(z+1", "x≤y^2^3", "x≤y_1__2", "x≤y∗z",
+    "(a+b)^", "x≤y^10z", "x≤y^", "x≤y/z +", "α+β /", "x≤y(z", "x≤y * z", "x ≤ y_1_",
+])
+def test_reject_partial_mathematics_before_inference(subject, value):
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value} today."),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_bare_slashes_stay_in_prose(subject):
+    raw = "In A/B testing (A/B), use a 2/3 majority for the X/Y protocol."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces] == [("text", raw)]
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("βY", r"\beta Y"), ("βy + α", r"\beta y + \alpha"), ("γX + δZ", r"\gamma X + \delta Z"),
+    ("2αβx", r"2\alpha\beta x"), ("α+β x", r"\alpha+\beta x"), ("σ²X", r"\sigma^{2}X"),
+    ("β₁X₁ + β₂X₂", r"\beta_{1}X_{1} + \beta_{2}X_{2}"),
+    ("T_i^k", "T_i^k"), ("T_ij^k", "T_{ij}^k"), ("T_i_j = 0", "T_i{}_j = 0"),
+    ("T_i_j^k", "T_i{}_j{}^k"), ("T_i_j^k+n", "T_i{}_j{}^k+n"),
+    ("T_i_j^k + αβ", r"T_i{}_j{}^k + \alpha\beta"),
+    ("x≤y_1_2", r"x\leq y_1{}_2"), ("T_12_34^10", "T_{12}{}_{34}{}^{10}"),
+    ("x≤y/(z+1)", r"x\leq y/(z+1)"), ("x≤y_1", r"x\leq y_1"), ("x ≤ y_1", r"x \leq y_1"),
+    ("(a+b)^n", "(a+b)^n"), ("x≤y(z)", r"x\leq y(z)"),
+    ("f(g(x))", "f(g(x))"), ("log(p/(1-p))", r"\log(p/(1-p))"),
+    ("[a,b;c,d]", r"\begin{bmatrix}a&b\\c&d\end{bmatrix}"),
+    ("det([a,b;c,d])", r"\det(\begin{bmatrix}a&b\\c&d\end{bmatrix})"),
+    ("sqrt(x^2+y^2)", r"\sqrt{x^2+y^2}"),
+    ("∑_(i=1)^n x_i", r"\sum_{(i=1)}^n x_i"),
+    ("(X^T X)^(-1)X^T y", "(X^T X)^{(-1)}X^T y"),
+    ("∫_0^1 f(x) dx", r"\int_0^1 f(x) dx"),
+    ("h(x)=sin(f(x))+cos(x)", r"h(x)=\sin(f(x))+\cos(x)"),
+])
+def test_structured_prose_round_trip(subject, formula, expected):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"We compare {formula} (see Figure 2) with the estimate."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    assert [p.raw for p in unit.pieces if p.kind != "text"] == [formula, "2"]
+    obj = prepare_objective(unit)
+    assert "We compare {v0} (see Figure {v1}) with the estimate." in obj.user_message
+    reply = "Comparamos {v0} (ver Figura {v1}) con la estimación."
+    restored = restore_objective(obj, reply, obj.digest)
+    assert r"\(" + expected + r"\)" in render_document(doc, (restored,), (obj.digest,))
+    with pytest.raises(ValueError, match="unexpected unprotected"):
+        restore_objective(obj, reply + " f(g(x))", obj.digest)
+
+
+@pytest.mark.parametrize("formula", ["T_i__j^k", "T" + "_i" * 33 + "^k", "[a,b;c]", "sqrt(x", "x" + "^2" * 1000,
+                                     "(" * 70 + "x+1" + ")" * 70])
+def test_invalid_structured_candidate_never_falls_back_to_prefix(subject, formula):
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {formula} today."),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_product_boundaries_and_offsets_in_prose(subject):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = "Given βY , where β is a coefficient, compare α + β x, f(x, y) and T_i_j^k+n."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    pieces = [p for p in unit.pieces if p.kind == "math"]
+    assert [p.raw for p in pieces] == ["βY", "β", "α + β x", "f(x, y)", "T_i_j^k+n"]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in pieces)
+    obj = prepare_objective(unit)
+    assert "Given {v0} , where {v1} is a coefficient, compare {v2}, {v3} and {v4}." in obj.user_message
+    with pytest.raises(ValueError, match="unexpected unprotected"):
+        restore_objective(obj, "Dados {v0} {v1} {v2} {v3} {v4} y βZ.", obj.digest)
+
+
+def test_products_do_not_consume_prose_or_identifiers(subject):
+    raw = "Call β a coefficient. Compare β-blockers, Straße, sample_id and U_perp."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("math", "β"), ("literal", "sample_id"), ("literal", "U_perp")]
+
+
+@pytest.mark.parametrize("name", ["a_b_c", "T_i_j", "field_a_b", "x_1_2"])
+def test_bare_identifier_stays_literal(subject, name):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"Use {name} as a field name ({name}, x_y_z)."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [("literal", name)] * 2 + [("literal", "x_y_z")]
+    obj = prepare_objective(unit)
+    restored = restore_objective(obj, "Usá {v0} como nombre de campo ({v1}, {v2}).", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(name.replace("_", r"\_")) == 2
+
+
+@pytest.mark.parametrize("formula", ["T_{ij}^k", "T_{i_j}^k", "T_i{}_j{}^k", "T _ { i _ { j } } ^ { k }"])
+def test_explicit_math_indices_preserve_grouping(subject, formula):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Compare "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Compare {v0}" in obj.user_message
+    restored = restore_objective(obj, "Compará {v0}", obj.digest)
+    assert r"\(" + formula + r"\)" in render_document(doc, (restored,), (obj.digest,))
+
+
+def test_native_double_subscript_never_uses_prose_convention(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Compare "), span("/m", "math", "T_i_j^k")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    with pytest.raises(ValueError, match="invalid math script"):
+        validate_render_inputs(doc, 400)

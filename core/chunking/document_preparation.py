@@ -5,6 +5,7 @@ from typing import Literal
 
 from core.chunking.protected_unit import (
     ProtectedUnit, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
+    VISUAL_REFERENCE, visual_key,
 )
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
@@ -75,6 +76,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
         require(bool(block.locator) and block.locator not in locators, "duplicate document locator")
         locators.add(block.locator)
         require(1 <= block.page_number <= len(evidence.pages), "invalid block page")
+        if block.role in ("caption", "visual_body"):
+            require(block.parent is not None, "visual parent mismatch")
         if block.parent is not None:
             parent = seen.get(block.parent)
             if parent is None or parent.page_number != block.page_number:
@@ -151,6 +154,41 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
 
 
+def _relation_warnings(blocks: tuple[ObservedBlock, ...]) -> tuple[str, ...]:
+    """Compare claims jointly within a page. Neither numbering nor proximity assigns ownership."""
+    groups = {b.locator: b.role for b in blocks if b.role in _GROUPS}
+    claims: dict[tuple[int, str, str], set[str]] = {}
+    labels: dict[str, set[tuple[int, str, str]]] = {}
+    warnings: list[str] = []
+    for b in blocks:
+        if b.role not in ("caption", "heading", "text", "footnote"):
+            continue
+        text = "".join(s.text if s.kind == "text" else "|" for s in b.spans).lstrip()
+        label = VISUAL_REFERENCE.match(text)
+        if b.role != "caption":
+            if label and re.match(r"[:.]\s", text[label.end():]):
+                warnings.append(f"Posible leyenda fuera de su función en {b.locator}")
+            continue
+        if not label:
+            if re.match(r"[0-9]+(?:\.[0-9]+){2,}\s+\w", text):
+                warnings.append(f"Posible título dentro de una leyenda en {b.locator}")
+            continue
+        if b.parent is None or b.parent not in groups:
+            continue  # Structural validation rejects this independently.
+        family, number = visual_key(label)
+        if (family == "table") != (groups[b.parent] == "table"):
+            warnings.append(f"Tipo de leyenda y grupo en conflicto en {b.locator}")
+        key = (b.page_number, family, number)
+        labels.setdefault(b.parent, set()).add(key)
+        claims.setdefault(key, set()).add(b.parent)
+    for parent, keys in labels.items():
+        if len(keys) > 1:
+            warnings.append(f"Varios identificadores visuales en {parent}")
+        if any(len(claims[key]) > 1 for key in keys):
+            warnings.append(f"Identificador visual compartido entre grupos en {parent}")
+    return tuple(warnings)
+
+
 def prepare_observed_document(
     evidence: ExtractionEvidence, *, scientific_problems: tuple[str, ...] = (),
 ) -> PreparedDocument:
@@ -176,6 +214,8 @@ def prepare_observed_document(
     warning = "Código conservado como imagen. Verificar límites del recorte con el original."
     if any(b.role == "code" for b in evidence.blocks) and warning not in scientific_problems:
         scientific_problems += (warning,)
+    existing = set(scientific_problems)
+    scientific_problems += tuple(w for w in _relation_warnings(evidence.blocks) if w not in existing)
     plan = identity({
         "contract": "r5.observed-preparation.v1",
         "profile": evidence.profile,

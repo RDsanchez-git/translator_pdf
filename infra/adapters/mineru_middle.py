@@ -1,5 +1,7 @@
 """Adapt the fixed MinerU Basic/txt evidence contract without invoking the SDK."""
+from contextlib import closing
 import hashlib
+import io
 import json
 import math
 import re
@@ -10,7 +12,7 @@ from collections.abc import Mapping
 
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
-    ObservedBlock, ObservedPage, ObservedSpan,
+    ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
 )
 
 PROFILE = "mineru-basic-medium-txt"
@@ -290,14 +292,48 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
     return result
 
 
-def _rgb_has_variation(width: int, height: int, stride: int, pixels: bytes) -> bool:
-    """Inspect only visible RGB pixels; row padding is never visual evidence."""
-    active = width * 3
-    _require(width > 0 and height > 0 and stride >= active
+_MAX_VISUAL_PIXELS = 12_000_000
+
+
+def _rgb_has_variation(width: int, height: int, stride: int, pixels: bytes,
+                       channels: int = 3) -> bool:
+    """Inspect only visible RGB, BGR or grayscale pixels; row padding is never visual evidence."""
+    active = width * channels
+    _require(channels in (1, 3) and width > 0 and height > 0 and stride >= active
              and len(pixels) == stride * height, "invalid RGB bitmap layout")
-    uniform_row = pixels[:3] * width
+    uniform_row = pixels[:channels] * width
     return any(pixels[offset:offset + active] != uniform_row
                for offset in range(0, len(pixels), stride))
+
+
+def validate_mineru_visuals(evidence: ExtractionEvidence) -> None:
+    """Inspect admitted JPEGs once per digest. Code PNGs are checked at creation."""
+    checked: set[str] = set()
+    for asset in evidence.assets:
+        blob = asset.evidence
+        if blob.sha256 in checked or image_suffix(blob.data) != ".jpg":
+            continue
+        import pypdfium2 as pdfium
+
+        try:
+            with pdfium.PdfDocument.new() as doc, closing(pdfium.PdfImage.new(doc)) as image:
+                image.load_jpeg(io.BytesIO(blob.data), inline=True)
+                width, height = image.get_px_size()
+                _require(0 < width * height <= _MAX_VISUAL_PIXELS, "invalid or oversized visual")
+                bitmap = image.get_bitmap()
+                try:
+                    _require((bitmap.width, bitmap.height) == (width, height)
+                             and bitmap.mode in ("L", "BGR", "RGB"), "invalid visual bitmap")
+                    _require(_rgb_has_variation(width, height, bitmap.stride,
+                                                bytes(bitmap.buffer), bitmap.n_channels),
+                             "uniform visual asset")
+                finally:
+                    # No view escapes. PDFium owns the buffer until close.
+                    bitmap.warn_on_close = False
+                    bitmap.close()
+        except pdfium.PdfiumError as exc:
+            raise EvidenceError("[R5-EXTRACT-001] unreadable visual asset") from exc
+        checked.add(blob.sha256)
 
 
 def _rgb_png(width: int, height: int, stride: int, pixels: bytes) -> bytes:
@@ -337,7 +373,7 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
                              (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h))
                 width = math.ceil(w * scale) - int((crop[0] + crop[2]) * scale)
                 height = math.ceil(h * scale) - int((crop[1] + crop[3]) * scale)
-                _require(min(width, height) > 1 and width * height <= 12_000_000, error)
+                _require(min(width, height) > 1 and width * height <= _MAX_VISUAL_PIXELS, error)
                 bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
                 try:
                     _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)

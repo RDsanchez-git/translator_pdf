@@ -5,9 +5,10 @@ No tokenizer, network call, receipt authority, or scientific approval.
 from dataclasses import dataclass
 import re
 
+from core.chunking import prose_math
 from core.chunking.protected_unit import (
-    GREEK_VARIABLES, ISOLATED_VARIABLE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
-    identity, require, validate_text,
+    PROTECTED_PROSE, ContinuedUnit, ProtectedUnit, RestoredSpan, RestoredUnit,
+    identity, require, validate_text, validate_visual_references,
 )
 
 _MARKER = re.compile(r"\{v[0-9]+\}")
@@ -30,7 +31,7 @@ class PreparedObjective:
 
 def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
     """Use the simple native instruction or explicit protected occurrences."""
-    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript"))
+    protected = tuple(p for p in unit.pieces if p.kind in ("math", "link", "subscript", "literal"))
     require(all(type(p.occurrence) is int and p.occurrence == i for i, p in enumerate(protected)),
             "invalid protected occurrences")
     require(any(p.kind == "text" and p.selection.adjudicated.strip() for p in unit.pieces),
@@ -43,7 +44,7 @@ def prepare_objective(unit: ProtectedUnit) -> PreparedObjective:
                 "invalid continuation boundaries")
     for index, piece in enumerate(unit.pieces):
         validate_text(piece.selection.adjudicated, prose=piece.kind == "text")
-        if piece.kind in ("math", "link", "subscript"):
+        if piece.kind in ("math", "link", "subscript", "literal"):
             occurrence = piece.occurrence
             if occurrence is None:
                 raise ValueError("missing protected occurrence")
@@ -76,12 +77,14 @@ def restore_objective(objective: PreparedObjective, response: str,
     require(objective == prepare_objective(objective.unit)
             and objective.digest == expected_objective_digest, "objective identity mismatch")
     require(isinstance(response, str), "invalid response text")
-    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript"))
+    protected = tuple(p for p in objective.unit.pieces if p.kind in ("math", "link", "subscript", "literal"))
     matches = tuple(_MARKER.finditer(response))
     require(tuple(m.group() for m in matches) == tuple(_marker(i) for i in range(len(protected))),
             "missing, duplicate, foreign or reordered protected occurrence")
-    if any(p.kind == "math" and len(p.raw) == 1 and p.raw in GREEK_VARIABLES for p in protected):
-        require(not ISOLATED_VARIABLE.search(_MARKER.sub(" ", response)),
+    if any(p.kind in ("math", "literal") and (PROTECTED_PROSE.search(p.raw) or prose_math.structured(p.raw))
+           for p in protected):
+        prose = _MARKER.sub(" ", response)
+        require(not PROTECTED_PROSE.search(prose) and not any(prose_math.candidates(prose)),
                 "unexpected unprotected variable")
     spans: list[RestoredSpan] = []
     offset = 0
@@ -97,4 +100,5 @@ def restore_objective(objective: PreparedObjective, response: str,
         validate_text(after, prose=True)
         spans.append(RestoredSpan("text", after))
     require(any(s.kind == "text" and s.text.strip() for s in spans), "no translated prose")
+    validate_visual_references(objective.unit, tuple(spans))
     return RestoredUnit(objective.unit.digest, objective.digest, tuple(spans))

@@ -51,12 +51,12 @@ def _fixture(*, page_count=1, rotation=0):
     return pdf, middle
 
 
-def _kwargs(pdf, middle, *, mutate_official=None, mutate_receipt=None):
+def _kwargs(pdf, middle, *, mutate_official=None, mutate_receipt=None, asset=b"synthetic asset bytes"):
     official = json.loads(_encode(middle))
     official["pages"][0]["blocks"][1]["content"][1]["image_path"] = "images/figure.jpg"
     if mutate_official:
         mutate_official(official)
-    assets = {"images/figure.jpg": b"synthetic asset bytes"}
+    assets = {"images/figure.jpg": asset}
     native_json, official_json = _encode(middle), _encode(official)
     files = {"native_middle.json": native_json, "official/middle_json.json": official_json,
              "official/images/figure.jpg": assets["images/figure.jpg"]}
