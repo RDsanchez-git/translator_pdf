@@ -164,7 +164,7 @@ def test_canonical_page_and_caption(subject):
     assert r"\setlength{\parindent}{0pt}" in tex
     assert r"\setlength{\parskip}{.5\baselineskip}" in tex
     assert r"\pagestyle{plain}" in tex
-    assert r"{\small 50\%" in tex
+    assert r"{\small\itshape 50\%" in tex
     assert r"\url{" + URL + r"}\par}" in tex
     assert r"{\small Folio de origen: 91\par}" in tex
     assert r"\caption{" not in tex and r"\footnote{" not in tex
@@ -304,11 +304,51 @@ def test_auxiliary_block_retains_position_and_small_type(subject, role):
     blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
     doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
     tex = render_document(doc, restored, objectives)
-    assert tex.index(r"\begin{sourceauxiliary}") < tex.index("Título") < tex.index(r"\end{sourceauxiliary}") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}")
+    environment = "sourcefooter" if role == "footer" else "sourceauxiliary"
+    assert (tex.index(r"\begin{" + environment + "}") < tex.index("Título")
+            < tex.index(r"\end{" + environment + "}") < tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}"))
     assert tex.count("Título") == 1 and r"\footnotesize" in tex
     assert r"\footnote{" not in tex
     if role == "footnote":
         assert "Nota de origen: " in tex
+
+
+@pytest.mark.parametrize("folio_first", [True, False])
+def test_footer_and_folio_share_one_bottom_insertion_in_native_order(subject, folio_first):
+    doc, restored, objectives = subject
+    first, group, caption, visual, folio = doc.evidence.blocks
+    footer = replace(first, role="footer", native_kind="footer", reported_level=None)
+    pair = (folio, footer) if folio_first else (footer, folio)
+    tail = tuple(replace(b, locator=f"/pages/0/blocks/{i}", native_index=i)
+                 for i, b in enumerate(pair, 2))
+    evidence = replace(doc.evidence, blocks=(group, caption, visual, *tail))
+    actions = ("preserve", "translate") if folio_first else ("translate", "preserve")
+    doc = prepare(evidence, ("group", "translate", "preserve", *actions))
+    units = doc.require_complete_units()
+    rows = tuple(replace(r, unit_digest=u.digest) for r, u in zip(reversed(restored), units, strict=True))
+    tex = render_document(doc, rows, objectives[::-1])
+    assert r"\insert\footins" in tex and r"\skip\footins=10pt plus 1fill" in tex
+    assert tex.count(r"\begin{sourcefooter}") == tex.count(r"\end{sourcefooter}") == 1
+    before, tail_tex = tex.split(r"\begin{sourcefooter}")
+    assert r"\end{sourcegroup}" in before
+    body, after = tail_tex.split(r"\end{sourcefooter}")
+    assert r"\end{document}" in after and r"\nobreak" in body
+    assert body.count("Folio de origen: 91") == body.count("Pie de origen: }Título") == 1
+    assert (body.index("Folio de origen") < body.index("Pie de origen")) == folio_first
+
+
+def test_adjacent_source_pages_keep_distinct_footer_runs(subject):
+    doc, restored, objectives = subject
+    folio = doc.evidence.blocks[-1]
+    second = replace(folio, locator="/pages/1/blocks/0", page_number=2, native_index=0,
+                     spans=(span("/next", "text", "92"),))
+    evidence = replace(doc.evidence, pages=(*doc.evidence.pages, ObservedPage(2, 600, 800)),
+                       blocks=(*doc.evidence.blocks, second))
+    doc = prepare(evidence, (*[b.decision.action for b in doc.blocks], "preserve"))
+    tex = render_document(doc, restored, objectives)
+    first, second_tex = tex.split(r"\begin{sourcefooter}")[1:]
+    assert "Folio de origen: 91" in first and "Folio de origen: 92" in second_tex
+    assert all(part.count(r"\end{sourcefooter}") == 1 for part in (first, second_tex))
 
 
 def test_group_note_keeps_existing_association(subject):
@@ -540,9 +580,9 @@ def test_generated_page_style_does_not_replace_source_folio(subject, style, nati
 def test_caption_typography_is_local(subject, alignment, command, size):
     default = render_document(*subject)
     tex = render_document(*subject, caption_alignment=alignment, caption_size=size)
-    prefix = "{\\" + size + command + " 50\\%"
+    prefix = "{\\" + size + command + r"\itshape 50\%"
     assert prefix in tex
-    assert tex.replace(prefix, r"{\small 50\%", 1) == default
+    assert tex.replace(prefix, r"{\small\itshape 50\%", 1) == default
     assert tex.index(r"\begin{sourcegroup}{/pages/0/blocks/1}") < tex.index(prefix) < tex.index(r"\end{sourcegroup}")
 
 
