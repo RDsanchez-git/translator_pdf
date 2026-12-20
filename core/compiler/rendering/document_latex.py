@@ -514,9 +514,23 @@ _HEADINGS = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*",
              4: r"\bfseries\itshape", 5: r"\itshape", 6: r"\small\itshape"}
 
 
-# Only a distinct level-one heading can open a chapter. MinerU reserves
-# level one for document_title, which always follows the separate title path.
 _BOOK_HEADINGS = {1: r"\chapter*", **{i + 1: _HEADINGS[i] for i in range(1, 6)}}
+
+
+# A printed label, never a bare section number or a translated guess.
+_CHAPTER_LABEL = re.compile(
+    r"(?:chapter|capítulo)\s+(?:[0-9]+|(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})"
+    r"(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))"
+    r"(?:$|[ \t]*[:–—]|[ \t]+-[ \t]+|\.(?:\s|$)|[ \t]*[\r\n])",
+    re.IGNORECASE,
+)
+
+
+def _chapter_label(block: ObservedBlock) -> bool:
+    if block.reported_level not in (1, 2) or any(s.kind != "text" for s in block.spans):
+        return False
+    source = unicodedata.normalize("NFC", "".join(s.text for s in block.spans)).strip()
+    return _CHAPTER_LABEL.match(source) is not None and not re.search(r"(?:\.{3,}|…)\s*\d+$", source)
 
 
 def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
@@ -659,7 +673,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             if block.role in ("heading", "document_title"):
                 level = block.reported_level
                 assert level is not None
-                if block.role == "document_title":
+                chapter = document_class == "book" and _chapter_label(block)
+                is_title = block.role == "document_title" and not chapter
+                if is_title:
                     lines.append(r"\begin{center}")
                 spans = restorations[block.locator].spans
                 # A bookmark is navigation, not a new heading or an inferred hierarchy.
@@ -682,7 +698,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     bookmark = None
                     bookmark_path.clear()
-                if block.role == "document_title":
+                if is_title:
                     anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
                     if bookmark is None:
                         lines.append("% navigation: heading PDF string not supported")
@@ -690,7 +706,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"\end{center}")
                 else:
                     anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
-                    command = headings[level]
+                    command = headings[1 if chapter else level]
                     if level <= (4 if document_class == "book" else 3):
                         lines.append(command + "{" + anchor + body + "}")
                         if command == r"\chapter*":
