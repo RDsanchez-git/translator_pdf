@@ -155,8 +155,7 @@ CaptionAlignment = Literal["normal", "center", "left"]
 CaptionSize = Literal["small", "footnotesize", "normalsize"]
 _PAGE_STYLES = {"plain": "plain", "empty": "empty", "header-number": "myheadings"}
 _CAPTION_ALIGNMENTS = {"normal": "", "center": r"\centering", "left": r"\raggedright"}
-_AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "footer": "Pie de origen: ",
-                     "aside": "Anotación lateral de origen: "}
+_AUXILIARY_LABELS = {"header": "Cabecera de origen: ", "aside": "Anotación lateral de origen: "}
 _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
 \pdfmapfile{=cm-super-ts1.map}
 \documentclass[11pt,a4paper]{article}
@@ -196,6 +195,16 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
     \setlength{\parsep}{0pt}
     \setlength{\itemsep}{0pt}}\item\relax}
   {\endlist}
+% Reserve space at the bottom even on a short final page. No note mark or counter.
+% Last-resort break for an unsplittable visual as tall as the page body.
+\skip\footins=10pt plus 1fill
+\newenvironment{sourcefooter}
+  {\par\penalty9999\insert\footins\bgroup
+    \normalfont\footnotesize\hsize=\columnwidth
+    \parskip=0pt\parindent=0pt\raggedright
+    \splittopskip=\footnotesep\splitmaxdepth=\dp\strutbox
+    \floatingpenalty=10000\relax}
+  {\par\egroup}
 \newbox\sourcegroupbox
 \newenvironment{sourcegroup}[1]
   {\par\def\sourcegrouplocator{#1}\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth}
@@ -606,11 +615,20 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                                     + r"\pagenumbering{" + page_numbering + "}")
     lines = [preamble]
     group: str | None = None
+    footer_page: int | None = None
     bookmark_path: list[int] = []
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         if block.parent is None and group is not None:
             lines.append(r"\end{sourcegroup}")
             group = None
+        # Anchor each consecutive run to its source position, never to an output page number.
+        footer = block.role in ("footer", "page_number")
+        if footer_page is not None and (not footer or footer_page != block.page_number):
+            lines.append(r"\end{sourcefooter}")
+            footer_page = None
+        if footer:
+            lines.append(r"\begin{sourcefooter}" if footer_page is None else r"\nobreak")
+            footer_page = block.page_number
         action = prepared.decision.action
         if action == "continue":
             # All member provenance is emitted at the paragraph leader.
@@ -668,7 +686,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             else:
                 if block.role == "caption":
                     alignment = _CAPTION_ALIGNMENTS[caption_alignment]
-                    lines.append("{\\" + caption_size + alignment + " " + body + r"\par}")
+                    lines.append("{\\" + caption_size + alignment + r"\itshape " + body + r"\par}")
+                elif block.role == "footer":
+                    lines.append(r"{\footnotesize\textit{Pie de origen: }" + body + r"\par}")
                 elif block.role == "footnote":
                     if group is None:
                         lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
@@ -697,5 +717,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             raise ValueError("unresolved composition block")
     if group is not None:
         lines.append(r"\end{sourcegroup}")
+    if footer_page is not None:
+        lines.append(r"\end{sourcefooter}")
     lines.append(r"\end{document}")
     return "\n".join(lines) + "\n"
