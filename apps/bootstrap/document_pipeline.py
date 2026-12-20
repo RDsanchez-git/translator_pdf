@@ -30,7 +30,7 @@ from infra.adapters.mineru_middle import validate_mineru_visuals
 from infra.adapters import mineru_host as host
 from apps.lab import r5_t2_effect as effect, r5_t2_preparation as prep
 from core.compiler.rendering.document_latex import (
-    CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
+    CaptionAlignment, CaptionSize, DocumentClass, Margins, Navigation, Orientation, PageNumbering,
     PageStyle, Paper, resolve_presentation, validate_render_inputs,
 )
 
@@ -51,6 +51,7 @@ class DocumentPipelineConfiguration:
     caption_alignment: CaptionAlignment = "normal"
     caption_size: CaptionSize = "small"
     compiler: Path | None = None
+    document_class: DocumentClass = "article"
 
 
 def _admit_configuration(config: DocumentPipelineConfiguration) -> float:
@@ -59,7 +60,7 @@ def _admit_configuration(config: DocumentPipelineConfiguration) -> float:
     return resolve_presentation(
         config.paper, config.orientation, config.font_size, config.margin_mm, config.navigation,
         config.binding_mm, config.two_sided, config.page_style, config.page_numbering,
-        config.caption_alignment, config.caption_size)[2]
+        config.caption_alignment, config.caption_size, config.document_class)[2]
 
 
 def _admit_document(config: DocumentPipelineConfiguration, document: PreparedDocument) -> float:
@@ -115,7 +116,7 @@ def compose_configured_pdf(config: DocumentPipelineConfiguration, document: Prep
         margin_mm=config.margin_mm, navigation=config.navigation, binding_mm=config.binding_mm,
         two_sided=config.two_sided, page_style=config.page_style,
         page_numbering=config.page_numbering, caption_alignment=config.caption_alignment,
-        caption_size=config.caption_size,
+        caption_size=config.caption_size, document_class=config.document_class,
     )
 
 
@@ -205,8 +206,12 @@ def _operation_paths(config: DocumentPipelineConfiguration, work: Path, destinat
 
 def _operation_manifest(config: DocumentPipelineConfiguration, source: bytes, vocabulary: bytes,
                         work: Path, destination: Path, scientific_problems: tuple[str, ...]) -> bytes:
+    configuration = asdict(config)
+    # Retain the byte identity of pre-selector article manifests.
+    if config.document_class == "article":
+        configuration.pop("document_class")
     return json.dumps({"contract": "r5.document-operation.v1", "source": prep.sha(source),
-                       "configuration": asdict(config), "vocabulary": prep.sha(vocabulary),
+                       "configuration": configuration, "vocabulary": prep.sha(vocabulary),
                        "work": str(work), "destination": str(destination),
                        "scientific_problems": scientific_problems,
                        "scope": list(_STAGES) + ["delivery"],

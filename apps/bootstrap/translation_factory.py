@@ -24,7 +24,7 @@ from infra.adapters.index_translate_runtime import IndexTranslateResources
 if TYPE_CHECKING:
     from apps.document_reconstruction import RecoveredComposition
     from core.compiler.rendering.document_latex import (
-        CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
+        CaptionAlignment, CaptionSize, DocumentClass, Margins, Navigation, Orientation, PageNumbering,
         PageStyle, Paper,
     )
 
@@ -373,6 +373,7 @@ def recover_native_composition(
     page_numbering: PageNumbering = "arabic",
     caption_alignment: CaptionAlignment = "normal",
     caption_size: CaptionSize = "small",
+    document_class: DocumentClass = "article",
 ) -> RecoveredComposition:
     """Compose only from a pinned measurement and existing complete confirmations."""
     measured = _admit_native_measurements(
@@ -385,5 +386,5 @@ def recover_native_composition(
         paper=paper, orientation=orientation, font_size=font_size,
         margin_mm=margin_mm, navigation=navigation, binding_mm=binding_mm,
         two_sided=two_sided, page_style=page_style, page_numbering=page_numbering,
-        caption_alignment=caption_alignment, caption_size=caption_size,
+        caption_alignment=caption_alignment, caption_size=caption_size, document_class=document_class,
     )

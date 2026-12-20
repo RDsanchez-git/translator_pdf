@@ -66,6 +66,14 @@ class LocalApiTest(TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
 
+    def test_document_class_from_toml_and_api(self):
+        self.assertEqual(api._resolve(self.file, None)[0].document_class, "article")
+        self.file.write_text(JOB + 'document_class = "book"\n', encoding="utf-8")
+        book = api._resolve(self.file, None)[0]
+        self.assertEqual(book.document_class, "book")
+        self.assertEqual(book.margin_mm, (20, 21, 22, 23))
+        self.assertEqual(api._resolve(self.file, {"document_class": "article"})[0].document_class, "article")
+
     def test_exact_delegation_and_result(self):
         for mode, state in (("start", "DELIVERED"), ("status", "BLOCKED"), ("resume", "READY"),
                             ("status", "UNKNOWN"), ("resume", "NOT_STARTED")):
@@ -91,6 +99,7 @@ class LocalApiTest(TestCase):
             for before, after in (("schema_version = 1", "schema_version = true"),
                                   ("schema_version = 1", "schema_version = 2"),
                                   ("[rendering]", "[broken"), ("font_size = 12", "font_size = 9"),
+                                  ("font_size = 12", 'document_class = "report"'),
                                   ("font_size", "font_sizes"), ("2610", "true"),
                                   ("index-translate-9b-q8", "other"), ("mineru-basic-medium-txt", "other"),
                                   ("offline_confirmed = true", ""), ("offline_confirmed = true", "offline_confirmed = 1"),

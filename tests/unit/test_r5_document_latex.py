@@ -1272,3 +1272,32 @@ def test_native_double_subscript_never_uses_prose_convention(subject):
     doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
     with pytest.raises(ValueError, match="invalid math script"):
         validate_render_inputs(doc, 400)
+
+
+@pytest.mark.parametrize("level,command", [
+    (1, r"\chapter*"), (2, r"\section*"), (3, r"\subsection*"),
+    (4, r"\subsubsection*"), (5, r"\bfseries\itshape"), (6, r"\itshape"),
+])
+def test_book_heading_preserves_level_and_content(subject, level, command):
+    doc, restored, objectives = subject
+    first, *tail = doc.evidence.blocks
+    blocks = (replace(first, reported_level=level), *tail)
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, document_class="book", page_style="empty")
+    assert r"\documentclass[11pt,a4paper,oneside,openany]{book}" in tex
+    prefix = command + "{" if level <= 4 else "{" + command + " "
+    assert prefix + r"\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título" in tex
+    assert tex.count(r"\chapter*") == tex.count(r"\thispagestyle{empty}") == int(level == 1)
+    assert tex.count(r"\includegraphics") == tex.count("Folio de origen: 91") == 1
+    assert r"{\small\itshape 50\%" in tex
+
+
+def test_book_title_and_article_default(subject):
+    assert render_document(*subject) == render_document(*subject, document_class="article")
+    doc, restored, objectives = subject
+    first, *tail = doc.evidence.blocks
+    title = replace(first, role="document_title", native_kind="doc_title", reported_level=1)
+    doc = prepare(replace(doc.evidence, blocks=(title, *tail)), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, document_class="book", two_sided=True)
+    assert r"\documentclass[11pt,a4paper,twoside,openany]{book}" in tex
+    assert r"\chapter" not in tex and r"\LARGE\bfseries" in tex

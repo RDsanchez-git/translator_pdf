@@ -146,6 +146,7 @@ _PAPER_DIMENSIONS_MM = {
     "letter": (215.9, 279.4), "legal": (215.9, 355.6), "executive": (184.15, 266.7),
 }
 Paper = Literal["a4", "a5", "b5", "letter", "legal", "executive"] | tuple[float, float]
+DocumentClass = Literal["article", "book"]
 Orientation = Literal["portrait", "landscape"]
 Navigation = Literal["flat", "hierarchical"]
 Margins = int | tuple[int, int, int, int]
@@ -497,7 +498,9 @@ def resolve_presentation(
     paper: Paper, orientation: Orientation, font_size: int, margin_mm: Margins,
     navigation: Navigation, binding_mm: int, two_sided: bool, page_style: PageStyle,
     page_numbering: PageNumbering, caption_alignment: CaptionAlignment, caption_size: CaptionSize,
+    document_class: DocumentClass = "article",
 ) -> tuple[str, str, float]:
+    require(document_class in ("article", "book"), "unsupported document class")
     require(navigation in ("flat", "hierarchical"), "unsupported navigation")
     require(page_style in ("plain", "empty", "header-number"), "unsupported page style")
     require(page_numbering in ("arabic", "roman", "Roman"), "unsupported page numbering")
@@ -509,6 +512,11 @@ def resolve_presentation(
 
 _HEADINGS = {1: r"\section*", 2: r"\subsection*", 3: r"\subsubsection*",
              4: r"\bfseries\itshape", 5: r"\itshape", 6: r"\small\itshape"}
+
+
+# Only a distinct level-one heading can open a chapter. MinerU reserves
+# level one for document_title, which always follows the separate title path.
+_BOOK_HEADINGS = {1: r"\chapter*", **{i + 1: _HEADINGS[i] for i in range(1, 6)}}
 
 
 def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
@@ -586,7 +594,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     margin_mm: Margins = 25, navigation: Navigation = "flat",
                     binding_mm: int = 0, two_sided: bool = False,
                     page_style: PageStyle = "plain", page_numbering: PageNumbering = "arabic",
-                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small") -> str:
+                    caption_alignment: CaptionAlignment = "normal", caption_size: CaptionSize = "small",
+                    document_class: DocumentClass = "article") -> str:
     """Compose an admitted, complete document; caller pins confirmed objectives.
 
     Reuse preparation invariants, without changing decisions or source findings.
@@ -594,7 +603,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     """
     class_options, geometry_options, body_width_bp = resolve_presentation(
         paper, orientation, font_size, margin_mm, navigation, binding_mm, two_sided,
-        page_style, page_numbering, caption_alignment, caption_size)
+        page_style, page_numbering, caption_alignment, caption_size, document_class)
     evidence = document.evidence
     assets = _layout(document, body_width_bp)
     units = document.require_complete_units()
@@ -604,8 +613,14 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     rendered = {u.block_locator: _unit(u, r, o, prose)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
+    headings = _HEADINGS
+    if document_class == "book":
+        headings = _BOOK_HEADINGS
+        class_options += ",openany" if two_sided else ",oneside,openany"
     preamble = _PREAMBLE.replace("11pt,a4paper", class_options).replace(
         "a4paper,margin=25mm", geometry_options)
+    if document_class == "book":
+        preamble = preamble.replace("]{article}", "]{book}", 1)
     preamble = preamble.replace(r"\pagestyle{plain}", r"\pagestyle{" + _PAGE_STYLES[page_style] + "}")
     if navigation == "hierarchical" and any((b.reported_level or 0) > 3 for b in evidence.blocks):
         # hyperref otherwise omits deep bookmarks even when explicitly emitted.
@@ -644,7 +659,6 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             if block.role in ("heading", "document_title"):
                 level = block.reported_level
                 assert level is not None
-                command = _HEADINGS[level]
                 if block.role == "document_title":
                     lines.append(r"\begin{center}")
                 spans = restorations[block.locator].spans
@@ -676,8 +690,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"\end{center}")
                 else:
                     anchor = r"\leavevmode" + bookmark if bookmark is not None else ""
-                    if level <= 3:
+                    command = headings[level]
+                    if level <= (4 if document_class == "book" else 3):
                         lines.append(command + "{" + anchor + body + "}")
+                        if command == r"\chapter*":
+                            lines.append(r"\thispagestyle{" + _PAGE_STYLES[page_style] + "}")
                     else:
                         # Avoid article's run-in headings swallowing the next block.
                         lines.append("{" + command + " " + anchor + body + r"\par}\nobreak")

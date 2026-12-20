@@ -11,7 +11,7 @@ from core.chunking.document_preparation import PreparedDocument
 from core.extraction.document_evidence import image_suffix
 from core.chunking.protected_unit import identity, require
 from core.compiler.rendering.document_latex import (
-    CaptionAlignment, CaptionSize, Margins, Navigation, Orientation, PageNumbering,
+    CaptionAlignment, CaptionSize, DocumentClass, Margins, Navigation, Orientation, PageNumbering,
     PageStyle, Paper, render_document,
 )
 
@@ -42,6 +42,7 @@ def recover_composition(
     page_numbering: PageNumbering = "arabic",
     caption_alignment: CaptionAlignment = "normal",
     caption_size: CaptionSize = "small",
+    document_class: DocumentClass = "article",
 ) -> RecoveredComposition:
     """Rebuild from durable confirmations; failure never grants a dispatch permit."""
     objectives = prep.prepare_document_objectives(document)
@@ -53,7 +54,7 @@ def recover_composition(
         paper=paper, orientation=orientation, font_size=font_size,
         margin_mm=margin_mm, navigation=navigation, binding_mm=binding_mm,
         two_sided=two_sided, page_style=page_style, page_numbering=page_numbering,
-        caption_alignment=caption_alignment, caption_size=caption_size,
+        caption_alignment=caption_alignment, caption_size=caption_size, document_class=document_class,
     ).encode("utf-8")
     assets: dict[str, bytes] = {}
     for asset in document.evidence.assets:

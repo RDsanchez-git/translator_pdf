@@ -25,7 +25,7 @@ from infra.adapters.mineru_middle import PROFILE
 _TRANSLATION = "index-translate-9b-q8"
 _SERIAL = threading.Lock()
 _DECLARATIONS = {"digital_layer_declared_reliable", "offline_confirmed", "personal_use_license_confirmed"}
-_RENDERING = {"paper", "orientation", "font_size", "margin_mm", "navigation", "binding_mm",
+_RENDERING = {"document_class", "paper", "orientation", "font_size", "margin_mm", "navigation", "binding_mm",
               "two_sided", "page_style", "page_numbering", "caption_alignment", "caption_size"}
 
 
