@@ -653,3 +653,124 @@ def test_pdf_only_intervening_text_prevents_join(page, y):
     assert not evidence.pdf_boundaries
     with pytest.raises(ValueError, match="unresolved"):
         prepare_observed_document(evidence).require_complete_units()
+
+
+@pytest.mark.parametrize("token,accepted", [("17", True), ("xliv", True), ("", False),
+                                              ("IIX", False), ("17 18", False), ("17a", False)])
+def test_detached_number_in_shifted_crop(token, accepted):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+
+    _, middle = _fixture()
+    blocks = middle["pages"][0]["blocks"]
+    blocks[0] = dict(type="page_number", index=0, bbox=[.75, .04, .95, .09], content=[])
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=800, height=1100)
+        page.set_cropbox(fitz.Rect(92, 100, 704, 892))
+        if token:
+            page.insert_text((470, 55), token)
+        evidence = adapt_mineru_middle(**_kwargs(pdf.tobytes(), middle))
+    doc = prepare_observed_document(evidence)
+    assert json.loads(evidence.native.data)["pages"][0]["blocks"][0]["content"] == []
+    if accepted:
+        recovered, = evidence.blocks[0].spans
+        assert recovered.text == token and recovered.locator.endswith("/pdfium")
+        assert doc.blocks[0].decision.action == "preserve"
+        assert decode_document(*encode_document(doc)) == doc
+    else:
+        with pytest.raises(ValueError, match="unresolved"):
+            doc.require_complete_units()
+
+
+@pytest.mark.parametrize("width,other", [(.30, .50), (.40, .40), (.50, .30), (.24, .32)])
+@pytest.mark.parametrize("fault", [None, "hidden", "overlap", "missing", "reverse", "unreported"])
+def test_adaptive_columns_with_shifted_origin(width, other, fault):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+
+    _, middle = _fixture()
+    group = middle["pages"][0]["blocks"][1]
+    group.update(index=7, bbox=[.07 + width + .04, .90, .95, .98])
+    group["content"][1]["index"] = 7
+    for child in group["content"]:
+        child["bbox"] = group["bbox"]
+    x = .07 + width + .04
+    head, tail = "The proposed technique requires", "further independent testing."
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=800, height=1100)
+        page.set_cropbox(fitz.Rect(92, 100, 704, 892))
+        rows = []
+        for i, (left, size, y, text) in enumerate([
+            (.07, width, .31, "Prior text."), (.07, width, .64, head),
+            (x, other, .31, tail), (x, other, .64, "Further text.")]):
+            page.insert_text((left*612+4, y*792+16), text, fontsize=8)
+            rows.append(dict(type="text", index=i, bbox=[left, y, left+size, y+.04],
+                             content=[dict(type="text", content=text)]))
+        rows[2]["continues_prev"] = fault != "unreported"
+        if fault == "hidden":
+            page.insert_text((.07*612+4, .76*792), "Omitted")
+        if fault == "overlap":
+            rows[2]["bbox"][0] -= .06
+        if fault == "missing":
+            rows[0]["bbox"][2] -= width/2
+        if fault == "reverse":
+            rows[2]["bbox"][1] = .65
+            rows[2]["bbox"][3] = .69
+        middle["pages"][0]["blocks"] = rows + [group]
+        evidence = adapt_mineru_middle(**_kwargs(pdf.tobytes(), middle, image_at=(0, 4, 1)))
+    doc = prepare_observed_document(evidence)
+    assert len(evidence.pdf_boundaries) == int(fault is None)
+    if fault is None:
+        assert doc.require_complete_units()[1].members == tuple(b.locator for b in evidence.blocks[1:3])
+        assert decode_document(*encode_document(doc)) == doc
+    elif fault != "unreported":
+        assert doc.blocks[2].decision.action == "unresolved"
+
+
+@pytest.mark.parametrize("barrier", [None, "hidden", "skipped", "heading"])
+def test_right_to_left_page_transition_with_different_margins(barrier):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+
+    _, middle, options = _boundary_case(False)
+    first, second = (p["blocks"] for p in middle["pages"])
+    head, folio = first
+    group, tail = second
+    head.update(index=2, bbox=[.52, .60, .85, .66])
+    folio.update(index=3, bbox=[.72, .72, .81, .77])
+    tail.update(index=2, bbox=[.19, .27, .59, .33])
+    group.update(index=5, bbox=[.63, .55, .95, .66])
+    group["content"][0].update(index=5, bbox=group["bbox"])
+    group["content"][1].update(index=6, bbox=[.63, .68, .95, .74])
+
+    def text(index, x, y, right, value, kind="text"):
+        return dict(type=kind, index=index, bbox=[x, y, right, y+.04],
+                    content=[dict(type="text", content=value)])
+
+    first[:] = [text(0, .1, .3, .48, "Left"), text(1, .52, .30, .85, "Prior"), head, folio]
+    second[:] = [text(0, .20, .18, .24, "9", "page_number"),
+                 text(1, .32, .18, .59, "Header", "header"), tail,
+                 text(3, .19, .38, .59, "Following"), text(4, .63, .27, .95, "Right"), group]
+    if barrier == "skipped":
+        first[0]["bbox"] = [.87, .30, .98, .34]
+    if barrier == "heading":
+        second[1].update(type="paragraph_title", level=2)
+    with fitz.open() as pdf:
+        for blocks in [first, second]:
+            page = pdf.new_page(width=612, height=792)
+            for row in blocks:
+                if row is group:
+                    continue
+                x, y = row["bbox"][:2]
+                page.insert_text((x*612+3, y*792+14), row["content"][0]["content"], fontsize=8)
+        if barrier == "hidden":
+            pdf[0].insert_text((340, 640), "Below the folio")
+        options["image_at"] = (1, 5, 0)
+        evidence = adapt_mineru_middle(**_kwargs(pdf.tobytes(), middle, **options))
+    doc = prepare_observed_document(evidence)
+    assert len(evidence.pdf_boundaries) == int(barrier is None)
+    if barrier is None:
+        assert doc.require_complete_units()[2].members == (evidence.blocks[2].locator, evidence.blocks[6].locator)
+        assert decode_document(*encode_document(doc)) == doc
+    else:
+        assert doc.blocks[6].decision.action == "unresolved"
