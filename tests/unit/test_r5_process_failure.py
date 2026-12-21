@@ -18,7 +18,7 @@ SYNTHETIC_EFFECT = b"synthetic effect, not a confirmed response"
 def _subject():
     # Only custody is under test; no tokenization or native request admission.
     request = prep.PreparedRequest("a" * 64, prep.profile_digest(), "b" * 64,
-                                   "c" * 64, b'{"synthetic":true}')
+                                   "c" * 64, b'{"synthetic":true,"stream":false,"return_tokens":true}')
     mandate = effect._json(effect.mandate_fields(request))
     return request, mandate, prep.sha(mandate)
 
@@ -75,7 +75,7 @@ def test_abrupt_exit_preserves_custody_and_blocks_repeat(tmp_path, monkeypatch, 
                          "attempt.json": effect._json(effect._attempt(request, mandate)),
                          "ENTRY.json": effect._entered(request, mandate),
                          "STARTED.json": effect._json({"state": "STARTED", **effect._binding(request, mandate)}),
-                         "transport.sse": SYNTHETIC_EFFECT})
+                         "transport.json": SYNTHETIC_EFFECT})
     assert before == expected
 
     def forbidden(*args, **kwargs):
@@ -98,7 +98,8 @@ def _confirmation_subject(patch):
     prompts = (b"first synthetic prompt", b"second synthetic prompt")
     requests = tuple(prep.PreparedRequest(c * 64, prep.profile_digest(), prep.sha(prompt),
                                          "c" * 64, body)
-                     for c, prompt, body in zip("ab", prompts, (b"request 1", b"request 2"), strict=True))
+                     for c, prompt, body in zip("ab", prompts, (b'{"id":1,"stream":false,"return_tokens":true}',
+                                                           b'{"id":2,"stream":false,"return_tokens":true}'), strict=True))
     objectives = tuple(SimpleNamespace(digest=r.objective_digest) for r in requests)
     measurements = tuple((prompt, b"synthetic measurement", "c" * 64) for prompt in prompts)
     vocabulary = b"synthetic vocabulary"
@@ -198,7 +199,7 @@ def _expected_confirmation(reservation, response, closure):
     files = {"mandate.json": mandate, "request.json": request.body,
              "attempt.json": effect._json(effect._attempt(request, mandate)),
              "ENTRY.json": effect._entered(request, mandate), "STARTED.json": started,
-             "transport.sse": response}
+             "transport.json": response}
     return files, receipt
 
 
@@ -288,7 +289,7 @@ def _competing_child(home, phase):
     calls = []
 
     def send(port, key, body, target, check, stop):
-        assert body == request.body and target == second.directory / "transport.sse"
+        assert body == request.body and target == second.directory / "transport.json"
         calls.append(body)
         effect._write(target, SYNTHETIC_EFFECT)
 
@@ -326,7 +327,7 @@ def test_delayed_first_attempt_cannot_enter_after_retake(tmp_path, monkeypatch):
                 "retake/ENTRY.json": effect._entered(request, second_mandate),
                 "retake/STARTED.json": effect._json({"state": "STARTED",
                                                    **effect._binding(request, second_mandate)}),
-                "retake/transport.sse": SYNTHETIC_EFFECT}
+                "retake/transport.json": SYNTHETIC_EFFECT}
     checks = []
 
     def pause_before_entry():

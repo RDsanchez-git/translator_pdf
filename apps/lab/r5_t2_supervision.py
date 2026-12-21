@@ -62,6 +62,9 @@ def _canonical(value: object) -> bytes:
 _PR117_CODE_SHA256 = "8ef511b9665b8d6e971fe424b8a2c4c4263f58ee81b8f65bdfe7dcda319b5b78"
 
 
+_PR132_CODE_SHA256 = "e6351ae5f64e2fc6c5b3bd696a08886b2d6bbac1c754735a25dfb73e03e77201"
+
+
 def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
     if raw == _canonical(expected):
         return expected
@@ -69,8 +72,10 @@ def _closed_request(raw: bytes, expected: dict[str, Any]) -> dict[str, Any]:
     saved = prep._read_object(raw, prep.sha(raw))
     code = saved.get("code")
     # The PR117 inventory predates the prose grammar. Its exact digest is still mandatory.
-    host.require(isinstance(code, dict) and set(code) == set(CODE) - {"core/chunking/prose_math.py"}
-                 and prep.sha(_canonical(code)) == _PR117_CODE_SHA256,
+    host.require(isinstance(code, dict) and (
+        (set(code) == set(CODE) and prep.sha(_canonical(code)) == _PR132_CODE_SHA256)
+        or (set(code) == set(CODE) - {"core/chunking/prose_math.py"}
+            and prep.sha(_canonical(code)) == _PR117_CODE_SHA256)),
                  "closed producer code differs")
     admitted = {**expected, "code": code}
     host.require(raw == _canonical(admitted), "closed request differs")
@@ -421,7 +426,7 @@ def _generation_worker(folder: Path, job_name: str, request_pin: str, mandate_pi
     vocabulary = _read(folder / "vocabulary.json", VOCAB_BYTES)
     document = snapshot.decode_document(raw, request["snapshot_sha256"])
     measured = admit_measurement(measurement, request["measurement_pin"], document, vocabulary, resources)
-    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    complete = effect.authority_requests(document, measured, vocabulary)
     selection = None
     if request["contract"] == "r5.t2.generation.v2":
         host.require(isinstance(request.get("selection"), list), "generation selection differs")
@@ -509,7 +514,7 @@ def _generation_outputs(
     selection: tuple[str, ...] | None = None,
 ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...]]:
     """Validate outputs of the same worker before confirmation, live or readmitted."""
-    complete = prep.prepare_document_requests(document, measured, vocabulary)
+    complete = effect.authority_requests(document, measured, vocabulary)
     indices = effect._selected_indices(complete, selection)
     candidates = tuple(complete[i] for i in indices)
     effect._verify_document_reservations(candidates, reservations)
@@ -541,7 +546,7 @@ def _generation_outputs(
     transports = tuple(result["transports"])
     for (reservation, _), (prompt, _, _), pin in zip(reservations, (measured[i] for i in indices), transports, strict=True):
         effect._started(reservation.request, reservation.mandate, reservation.directory)
-        raw = _read(reservation.directory / "transport.sse", 16 * host.MIB)
+        raw = _read(effect.transport_path(reservation.directory, reservation.request), 16 * host.MIB)
         host.require(prep.sha(raw) == pin, "generation transport pin differs")
         effect.parse_response(raw, reservation.request.body, prompt, effect._model())
     return observations, transports
@@ -559,7 +564,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     start = time.monotonic()
     host.require(admit_measurement(measurement, measurement_pin, document, vocabulary, resources) == measured,
                  "generation measurement differs")
-    candidates = prep.prepare_document_requests(document, measured, vocabulary)
+    candidates = effect.authority_requests(document, measured, vocabulary)
     indices = effect._selected_indices(candidates, selection)
     effect._verify_document_reservations(tuple(candidates[i] for i in indices), reservations)
     for reservation, pin in reservations:

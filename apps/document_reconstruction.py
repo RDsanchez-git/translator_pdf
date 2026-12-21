@@ -46,7 +46,7 @@ def recover_composition(
 ) -> RecoveredComposition:
     """Rebuild from durable confirmations; failure never grants a dispatch permit."""
     objectives = prep.prepare_document_objectives(document)
-    requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
+    requests = effect.authority_requests(document, measurements, vocabulary_json, mandates)
     restored = effect.recover_document(document, measurements, vocabulary_json, mandates)
     effects = tuple(effect.effect_digest(request) for request in requests)
     tex = render_document(

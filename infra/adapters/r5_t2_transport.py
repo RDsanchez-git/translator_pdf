@@ -1,4 +1,4 @@
-"""Focal T2 transport; adapted from the accredited R3 SSE/monitor contract.
+"""Focal T2 transport; native JSON delivery and read-only legacy SSE.
 
 The caller owns physical supervision and authority. No retry or server launch.
 """
@@ -28,8 +28,11 @@ def require(condition: bool, reason: str) -> None:
 
 def send_once(port: int, key: str, body: bytes, target: Path,
               check: Callable[[], None], stop: Callable[[], None]) -> None:
-    """Write the exact admitted bytes once; return only on complete HTTP 200 SSE."""
+    """Write the exact admitted bytes once; return only on complete HTTP 200 JSON."""
     require(type(port) is int and 0 < port <= 65535 and bool(key), "invalid local endpoint")
+    request = json.loads(body)
+    require(request.get("stream") is False and request.get("return_tokens") is True,
+            "only native JSON with token IDs may be sent")
     check()
     errors: list[BaseException] = []
     done = threading.Event()
@@ -43,7 +46,10 @@ def send_once(port: int, key: str, body: bytes, target: Path,
                              headers={"Authorization": "Bearer " + key,
                                       "Content-Type": "application/json"})
                 response = conn.getresponse()
-                if response.status != 200 or "text/event-stream" not in response.getheader("Content-Type", ""):
+                types = response.headers.get_all("Content-Type", [])
+                if (response.status != 200 or len(types) != 1
+                        or types[0].split(";", 1)[0].strip().lower() != "application/json"
+                        or response.getheader("Content-Encoding", "identity") != "identity"):
                     stream.write(response.read(2 * MIB))
                     raise ValueError("unexpected completion transport")
                 headers = response.getheaders()
@@ -60,20 +66,11 @@ def send_once(port: int, key: str, body: bytes, target: Path,
                     require(0 < expected_size <= 16 * MIB and response.length == expected_size,
                             "invalid HTTP body length")
                 size = 0
-                pending = 0
                 # readline()/peek() can hide an incomplete chunked terminator.
                 # Bounded read1() retains the standard decoder's IncompleteRead.
                 while data := response.read1(64 * 1024):
                     size += len(data)
-                    require(size <= 16 * MIB, "SSE size guard")
-                    lines = data.split(b"\n")
-                    if len(lines) > 1:
-                        require(pending + len(lines[0]) + 1 <= 2 * MIB
-                                and all(len(line) + 1 <= 2 * MIB for line in lines[1:-1]),
-                                "SSE size guard")
-                        pending = 0
-                    pending += len(lines[-1])
-                    require(pending <= 2 * MIB, "SSE size guard")
+                    require(size <= 16 * MIB, "JSON size guard")
                     stream.write(data)
                     stream.flush()
                 require(expected_size is None or size == expected_size, "incomplete HTTP body")
@@ -103,11 +100,7 @@ def send_once(port: int, key: str, body: bytes, target: Path,
         raise
 
 
-def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
-    """Reparse all bytes. Exact token coverage only; no scientific adjudication."""
-    require(0 < len(raw) <= 16 * MIB, "invalid stream size")
-    request = json.loads(body)
-    input_count = len(request["prompt"])
+def _legacy_sse(raw: bytes, input_count: int) -> tuple[dict, list[int], str]:
     pieces: list[str] = []
     ids: list[int] = []
     final = None
@@ -146,9 +139,41 @@ def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
     require(isinstance(final, dict), "missing terminal")
     if final is None:
         raise ValueError("missing terminal")
+    return final, ids, "".join(pieces)
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON key")
+    return obj
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError("invalid JSON constant " + value)
+
+
+def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
+    """The admitted request fixes the format. Never retry a failed parse as another format."""
+    require(0 < len(raw) <= 16 * MIB, "invalid response size")
+    request = json.loads(body)
+    input_count = len(request["prompt"])
+    if request["stream"] is True:
+        final, ids, result = _legacy_sse(raw, input_count)
+    else:
+        require(request["stream"] is False and request["return_tokens"] is True, "invalid JSON request")
+        final = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        require(isinstance(final, dict) and "error" not in final and final.get("stop") is True
+                and type(final.get("index")) is int and final["index"] == 0, "invalid JSON terminal")
+        ids, result = final.get("tokens"), final.get("content")
+        if not isinstance(result, str) or not isinstance(ids, list):
+            raise ValueError("[R5-T2-TRANSPORT] invalid JSON payload")
+        require(0 < len(ids) <= min(2048, request["n_predict"])
+                and all(type(t) is int and 0 <= t < 248320 for t in ids), "invalid JSON payload")
+        result.encode("utf-8")  # Reject lone escaped surrogates.
     settings = final["generation_settings"]
-    require(all(settings.get(k) == request[k] for k in SETTINGS), "effective parameter mismatch")
-    require(final["id_slot"] == 0 and final["truncated"] is False
+    require(isinstance(settings, dict) and all(settings.get(k) == request[k]
+            and isinstance(settings[k], bool) == isinstance(request[k], bool) for k in SETTINGS), "effective parameter mismatch")
+    require(type(final["id_slot"]) is int and final["id_slot"] == 0 and final["truncated"] is False
             and final["stop_type"] == "eos" and final["stopping_word"] == "<|im_end|>"
             and bool(ids) and ids[-1] == 248046, "terminal contract mismatch")
     require(not EOG_IDS.intersection(ids[:-1]), "premature EOG token")
@@ -156,12 +181,14 @@ def parse_response(raw: bytes, body: bytes, prompt: bytes, model: str) -> str:
             and type(final["tokens_evaluated"]) is int and final["tokens_evaluated"] == input_count,
             "terminal counters mismatch")
     timings = final["timings"]
-    require(timings["predicted_n"] == len(ids) and timings["prompt_n"] == input_count
+    require(isinstance(timings, dict) and all(type(timings.get(k)) is int
+            for k in ("predicted_n", "prompt_n", "cache_n"))
+            and timings["predicted_n"] == len(ids) and timings["prompt_n"] == input_count
             and timings["cache_n"] == 0, "timing/cache counters mismatch")
-    require(final["prompt"].encode("utf-8") == prompt
+    require(isinstance(final.get("prompt"), str) and isinstance(final.get("model"), str)
+            and final["prompt"].encode("utf-8") == prompt
             and ntpath.normcase(ntpath.normpath(final["model"])) ==
             ntpath.normcase(ntpath.normpath(model)), "prompt/model mismatch")
-    result = "".join(pieces)
     require(bool(result.strip()) and "\ufffd" not in result, "invalid response text")
     return result
 

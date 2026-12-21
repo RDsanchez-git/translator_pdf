@@ -42,7 +42,7 @@ def dispatch_verified_document(
     try:
         require(model.is_absolute() and ntpath.normcase(str(model)) == ntpath.normcase(effect._model()),
                 "model differs from effect authority")
-        requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
+        requests = effect.authority_requests(document, measurements, vocabulary_json)
         objectives = prep.prepare_document_objectives(document)
         indices = effect._selected_indices(requests, selection)
         effect._verify_document_reservations(tuple(requests[i] for i in indices), reservations)
@@ -77,7 +77,7 @@ def verify_observations(
     """Revalidate persisted observations without an HTTP call or any effect."""
     require(model.is_absolute() and ntpath.normcase(str(model)) == ntpath.normcase(effect._model()),
             "model differs from effect authority")
-    requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
+    requests = effect.authority_requests(document, measurements, vocabulary_json)
     objectives = prep.prepare_document_objectives(document)
     indices = effect._selected_indices(requests, selection)
     require(len(observations) == len(indices), "observation coverage differs")

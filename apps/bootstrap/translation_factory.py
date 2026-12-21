@@ -92,7 +92,7 @@ def translate_native_document(
     """Concrete development entry: no arbitrary supervisor, no implicit mandate."""
     measurements = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
-    candidates = prep.prepare_document_requests(document, measurements, vocabulary_json)
+    candidates = effect.authority_requests(document, measurements, vocabulary_json, mandates)
     supervision.validate_generation_folder(generation_folder, measurement_folder, config.resources, candidates)
     indices = effect._selected_indices(candidates, selection)
     require(len(mandates) == len(candidates), "document mandate coverage mismatch")
@@ -174,7 +174,7 @@ def _observe_native_document(
 ) -> tuple[tuple[RecoveredTranslation, ...], tuple[prep.PreparedRequest, ...], tuple[str | None, ...]]:
     measurements = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
-    requests = prep.prepare_document_requests(document, measurements, vocabulary_json)
+    requests = effect.authority_requests(document, measurements, vocabulary_json, mandates)
     objectives = prep.prepare_document_objectives(document)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     effects = tuple(effect.effect_digest(request) for request in requests)
