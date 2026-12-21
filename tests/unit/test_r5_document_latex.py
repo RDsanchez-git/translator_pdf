@@ -1272,3 +1272,76 @@ def test_native_double_subscript_never_uses_prose_convention(subject):
     doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
     with pytest.raises(ValueError, match="invalid math script"):
         validate_render_inputs(doc, 400)
+
+
+@pytest.mark.parametrize("level,command", [
+    (1, r"\chapter*"), (2, r"\section*"), (3, r"\subsection*"),
+    (4, r"\subsubsection*"), (5, r"\bfseries\itshape"), (6, r"\itshape"),
+])
+def test_book_heading_preserves_level_and_content(subject, level, command):
+    doc, restored, objectives = subject
+    first, *tail = doc.evidence.blocks
+    blocks = (replace(first, reported_level=level), *tail)
+    doc = prepare(replace(doc.evidence, blocks=blocks), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, document_class="book", page_style="empty")
+    assert r"\documentclass[11pt,a4paper,oneside,openany]{book}" in tex
+    prefix = command + "{" if level <= 4 else "{" + command + " "
+    assert prefix + r"\leavevmode\pdfbookmark[0]{Título}{r5.heading.pages.0.blocks.0}Título" in tex
+    assert tex.count(r"\chapter*") == tex.count(r"\thispagestyle{empty}") == int(level == 1)
+    assert tex.count(r"\includegraphics") == tex.count("Folio de origen: 91") == 1
+    assert r"{\small\itshape 50\%" in tex
+
+
+def test_book_title_and_article_default(subject):
+    assert render_document(*subject) == render_document(*subject, document_class="article")
+    doc, restored, objectives = subject
+    first, *tail = doc.evidence.blocks
+    title = replace(first, role="document_title", native_kind="doc_title", reported_level=1)
+    doc = prepare(replace(doc.evidence, blocks=(title, *tail)), tuple(b.decision.action for b in doc.blocks))
+    tex = render_document(doc, restored, objectives, document_class="book", two_sided=True)
+    assert r"\documentclass[11pt,a4paper,twoside,openany]{book}" in tex
+    assert r"\chapter" not in tex and r"\LARGE\bfseries" in tex
+
+
+@pytest.mark.parametrize("source, level, chapter", [
+    ("Chapter 5: Machine Learning", 2, True),
+    ("CHAPTER IX", 1, True),
+    ("Capítulo 12 — Estimación", 2, True),
+    ("Chapter 1. Introduction", 2, True),
+    ("Regularization", 2, False),
+    ("Ridge regression", 2, False),
+    ("3.8.4 Estimation", 2, False),
+    ("Chapter 5.2", 2, False),
+    ("Chapter 5: Methods ..... 30", 2, False),
+    ("Chapter 5 exercises", 2, False),
+    ("Chapter 5: Methods", 3, False),
+    ("Chapter IIII", 2, False),
+])
+def test_book_chapter_uses_only_printed_source_label(subject, source, level, chapter):
+    doc, _, _ = subject
+    role = "document_title" if level == 1 else "heading"
+    title = block(0, role, level=level, spans=(span("/t", "text", source),))
+    section = block(1, "heading", level=2, spans=(span("/s", "text", "Regularization"),))
+    doc = prepare(replace(doc.evidence, blocks=(title, section), assets=()), ("translate", "translate"))
+    objectives = ("b" * 64, "c" * 64)
+    restored = tuple(RestoredUnit(unit.digest, pin, (RestoredSpan("text", text),))
+                     for unit, pin, text in zip(doc.require_complete_units(), objectives,
+                                                ("Título", "Capítulo 8: Error"), strict=True))
+    article = render_document(doc, restored, objectives)
+    book = render_document(doc, restored, objectives, document_class="book", navigation="hierarchical")
+    assert r"\chapter*" not in article
+    assert book.count(r"\chapter*") == int(chapter)
+    assert book.count(r"\section*") == 1 + int(level == 2 and not chapter)
+    assert r"\pdfbookmark[0]{Capítulo 8: Error}" in book
+    assert title.reported_level == level
+
+
+def test_book_running_chapter_footer_stays_in_footer(subject):
+    doc, _, _ = subject
+    footer = block(0, "footer", spans=(span("/f", "text", "Chapter 5: Machine Learning"),))
+    doc = prepare(replace(doc.evidence, blocks=(footer,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    row = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Capítulo 5: Aprendizaje"),))
+    tex = render_document(doc, (row,), (PIN,), document_class="book")
+    assert r"\chapter*" not in tex
+    assert "Capítulo 5: Aprendizaje" in tex.split(r"\begin{sourcefooter}")[1].split(r"\end{sourcefooter}")[0]

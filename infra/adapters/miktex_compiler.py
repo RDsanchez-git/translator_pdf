@@ -127,7 +127,14 @@ def _input_files(confirmed: str, composition: str, tex: bytes,
     return files
 
 
-def _verify_inputs(work: Path, request: dict[str, Any]) -> None:
+def _class_resources(tex: bytes) -> tuple[str, ...]:
+    # Only fixed resource names from the composer's class declaration reach findtexmf.
+    if re.search(rb"^\\documentclass\[[^\r\n\]]+\]\{book\}\r?$", tex, re.MULTILINE):
+        return tuple("book.cls" if name == "article.cls" else name for name in RESOURCES)
+    return RESOURCES
+
+
+def _verify_inputs(work: Path, request: dict[str, Any]) -> tuple[str, ...]:
     files = request["files"]
     host.require(isinstance(files, dict) and "document.tex" in files
                  and all(name == "document.tex" or
@@ -135,12 +142,13 @@ def _verify_inputs(work: Path, request: dict[str, Any]) -> None:
                          for name in files), "invalid staged input names")
     assets = tuple((name, _read(work / name)) for name in sorted(files)
                    if name != "document.tex")
-    actual = _input_files(request["confirmed"], request["composition"],
-                          _read(work / "document.tex"), assets)
+    tex = _read(work / "document.tex")
+    actual = _input_files(request["confirmed"], request["composition"], tex, assets)
     host.require(files == {name: _pin(data) for name, data in actual},
                  "staged input differs")
     host.require({p.name for p in (work / "assets").iterdir()} ==
                  {Path(name).name for name, _ in assets}, "staged asset set differs")
+    return _class_resources(tex)
 
 
 def _binary(path: Path, expected: tuple[int, str]) -> None:
@@ -230,7 +238,7 @@ def _validate_help(raw: bytes) -> None:
                  "required compiler flags absent")
 
 
-def _preflight(root: Path, compiler: Path) -> None:
+def _preflight(root: Path, compiler: Path, required: tuple[str, ...] = RESOURCES) -> None:
     _binaries(compiler)
     (root / "queries").mkdir()
     rc, version = _query(root, "version", [str(compiler), "--version"])
@@ -243,15 +251,15 @@ def _preflight(root: Path, compiler: Path) -> None:
     resources: dict[str, Any] = {}
     candidates: dict[str, Any] = {}
     # One exclusive query log per resource; overlapping roles share its evidence.
-    for name in dict.fromkeys(RESOURCES + FONT_CANDIDATES):
+    for name in dict.fromkeys(required + FONT_CANDIDATES):
         rc, raw = _query(root, name, [str(finder), name])
-        if name not in RESOURCES and (rc != 0 or not raw.strip()):
+        if name not in required and (rc != 0 or not raw.strip()):
             continue
         host.require(rc == 0 and bool(raw.strip()), "missing TeX resource " + name)
         path = _regular(Path(_decode(raw).strip()))
         host.require(path.name.casefold() == name.casefold(), "resource path differs")
         entry = {"path": str(path), **_record(path)}
-        if name in RESOURCES:
+        if name in required:
             resources[name] = entry
         if name in FONT_CANDIDATES:
             candidates[name] = entry
@@ -262,17 +270,17 @@ def _preflight(root: Path, compiler: Path) -> None:
            "flags": FLAGS}))
 
 
-def _verify_resources(root: Path) -> None:
+def _verify_resources(root: Path, required: tuple[str, ...] = RESOURCES) -> None:
     data = _load(root / "preflight.json")
     host.require(data["compiler"] == {"bytes": COMPILER[0], "sha256": COMPILER[1]}
                  and data["finder"] == {"bytes": FINDER[0], "sha256": FINDER[1]}
-                 and set(data["resources"]) == set(RESOURCES)
+                 and set(data["resources"]) == set(required)
                  and tuple(data["flags"]) == FLAGS, "preflight inventory differs")
     host.require(set(data["font_candidates"]) <= set(FONT_CANDIDATES)
                  and (any(name.startswith("ecrm1095.") for name in data["font_candidates"])
                       or "sfrm1095.pfb" in data["font_candidates"]), "font inventory differs")
     host.require(all(data["resources"][name] == data["font_candidates"].get(name)
-                     for name in set(RESOURCES) & set(FONT_CANDIDATES)),
+                     for name in set(required) & set(FONT_CANDIDATES)),
                  "overlapping font evidence differs")
     for name, entry in (data["resources"] | data["font_candidates"]).items():
         path = Path(entry["path"])
@@ -332,9 +340,9 @@ def _passes(root: Path, request: dict[str, Any], job_name: str) -> dict[str, Any
     compiler = Path(request["compiler"])
     for number in (1, 2):
         host.require(host.in_exact_job(job_name), "compiler worker lost Job")
-        _verify_inputs(work, request)
+        required = _verify_inputs(work, request)
         _binaries(compiler)
-        _verify_resources(root)
+        _verify_resources(root, required)
         host.require(not any(os.path.lexists(work / name) for name in OUTPUTS),
                      "stale compiler output before pass")
         folder = root / f"pass_{number}"
@@ -397,9 +405,9 @@ def _worker(root: Path, name: str, pin: str) -> None:
                  and request["python"] == str(Path(sys.executable).absolute())
                  and request["python_pin"] == _record(Path(sys.executable).absolute()),
                  "compiler request/code/interpreter differs")
-    _verify_inputs(root / "work", request)
+    required = _verify_inputs(root / "work", request)
     _write(root / "job_membership.json", _json(proof))
-    _preflight(root, Path(request["compiler"]))
+    _preflight(root, Path(request["compiler"]), required)
     result = _passes(root, request, name)
     _write(root / "worker_result.json", _json({"request": pin, **result}))
 
@@ -407,7 +415,7 @@ def _worker(root: Path, name: str, pin: str) -> None:
 def _result(root: Path, request: dict[str, Any], request_pin: str, *,
             closed: bool = False) -> CompiledArtifact:
     work = root / "work"
-    _verify_inputs(work, request)
+    required = _verify_inputs(work, request)
     result = _load(root / "worker_result.json")
     passes = result["passes"]
     host.require(type(passes) is int and passes in (1, 2)
@@ -446,7 +454,7 @@ def _result(root: Path, request: dict[str, Any], request_pin: str, *,
     # A separately admitted closed report binds the original preflight and
     # pass inventories; do not re-observe external TeX resources after closure.
     if not closed:
-        _verify_resources(root)
+        _verify_resources(root, required)
     # Derive categories only from the verified final log, including on readmission.
     warnings = tuple(code for prefix, code in (
         (rb"Overfull \hbox (", "OVERFULL_HBOX"),

@@ -38,7 +38,7 @@ def staged(tmp_path, monkeypatch):
                "compiler": str(tmp_path / "pdflatex.exe"),
                "files": {name: c._pin(raw) for name, raw in files}}
     monkeypatch.setattr(c, "_binaries", lambda path: None)
-    monkeypatch.setattr(c, "_verify_resources", lambda path: None)
+    monkeypatch.setattr(c, "_verify_resources", lambda path, required: None)
     monkeypatch.setattr(c.host, "in_exact_job", lambda name: True)
     return root, request
 
@@ -209,7 +209,7 @@ def test_supervised_materialization_closure(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(c.host, "require_host", lambda: None)
     monkeypatch.setattr(c.host, "in_exact_job", lambda name: True)
     monkeypatch.setattr(c, "_binaries", lambda path: None)
-    monkeypatch.setattr(c, "_verify_resources", lambda path: None)
+    monkeypatch.setattr(c, "_verify_resources", lambda path, required: None)
     monkeypatch.setattr(c, "_guard", lambda *a, **k: None)
     monkeypatch.setattr(c.host, "offline", lambda report: None)
     events = []
@@ -617,3 +617,9 @@ def test_layout_warnings_survive_readmission_without_log_text(staged, monkeypatc
     c._write(root / "worker_result.json", c._json({"request": "pin", **result}))
     artifact = c._result(root, request, "pin", closed=closed)
     assert artifact.layout_warnings == ("OVERFULL_HBOX", "OVERFULL_VBOX", "OVERSIZED_GROUP")
+
+
+def test_class_inventory_follows_the_generated_preamble():
+    assert c._class_resources(rb"\documentclass[11pt,a4paper]{article}") == c.RESOURCES
+    book = c._class_resources(b"% preamble\n" + rb"\documentclass[11pt,a4paper,oneside,openany]{book}")
+    assert set(book) == (set(c.RESOURCES) - {"article.cls"}) | {"book.cls"}
