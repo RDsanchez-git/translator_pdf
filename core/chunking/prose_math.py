@@ -83,6 +83,68 @@ def structured(value: str) -> bool:
                                    or _PRODUCT.search(value) or _INDICES.search(value))
 
 
+# These are boundaries in untyped prose only. Keep the original characters and
+# offsets. A slash alone (A/B) or an uppercase word alone is not a name signal.
+_CITATION = r"\[[1-9][0-9]*+(?: *+(?:,|[-–]) *+[1-9][0-9]*+)*+\]"
+_NAME = (r"(?:[A-Z][A-Za-z0-9]*+(?:-[A-Za-z0-9]++(?:\.[0-9]++)*+"
+         r"(?:/[A-Za-z0-9]++)*+)+\+?+|[A-Z][A-Za-z0-9]*+\+{1,2})")
+_CONTEXT = re.compile(
+    rf"(?<!\S)(?:(?P<name>{_NAME})(?: +(?P<ref>{_CITATION}))?+"
+    rf"|(?P<cite>{_CITATION})|[0-9]++(?:\.[0-9]++)?×)"
+    r"(?=$| |[.,;:!?](?!\w))")
+# A parenthetical prose label can precede a citation. Exclude calls, indices
+# and arithmetic groups by requiring a word at the start and a prose alphabet.
+_PROSE_ANCHOR = re.compile(
+    r"(?<![\w^_])(?:[A-Za-z][A-Za-z0-9]++|et al\.|\([A-Za-z]{2}[A-Za-z0-9 ,–-]*+\))$")
+_COMPARISON = re.compile(r"(?:more|fewer|less|faster|slower|higher|lower|larger|smaller|greater|as)\b(?! *\()")
+_MATH_EDGE = re.compile(r"[=<>≤≥≠≈∈∉⊂⊆→⇒+±−×÷*/·^_\\-]")
+
+
+def contextual_literals(text: str) -> Iterator[tuple[int, int]]:
+    """Accept whole technical tokens only with positive lexical evidence."""
+    for token in _CONTEXT.finditer(text):
+        start, end = token.span()
+        left, right = start, end
+        while left and text[left - 1] == " ":
+            left -= 1
+        while right < len(text) and text[right] == " ":
+            right += 1
+        if (left and _MATH_EDGE.match(text, left - 1)) or _MATH_EDGE.match(text, right):
+            continue
+        if text.startswith("[", right):
+            continue
+        if token["name"]:
+            name = token["name"]
+            stem, _, suffix = name.partition("-")
+            acronym = sum(c.isupper() for c in stem) >= 2
+            cited_suffix = token["ref"] is not None and sum(c.isupper() for c in suffix) >= 2
+            if not (acronym or name.endswith("++") or cited_suffix):
+                continue
+            if not token["ref"]:
+                # Avoid swallowing prose compounds, addition or indexing.
+                if name.endswith("+") and not name.endswith("++"):
+                    continue
+                if suffix.islower() and suffix.isalpha():
+                    continue
+            yield token.span("name")
+            if token["ref"]:
+                yield token.span("ref")
+            continue
+        if token["cite"]:
+            anchor = _PROSE_ANCHOR.search(text, max(0, left - 80), left)
+            if not anchor or anchor[0].lower() in {
+                "interval", "range", "vector", "matrix", "array", "index", "in", "from", "domain",
+            }:
+                continue
+        elif not _COMPARISON.match(text, right):
+            # A terminal factor requires a preceding scale cue ("reduced by 4×").
+            if right < len(text) and text[right] not in ".,;:!?":
+                continue
+            if not re.search(r"\b(?:by|of|factor) +$", text[max(0, start - 24):start]):
+                continue
+        yield start, end
+
+
 def candidates(text: str) -> Iterator[tuple[int, int]]:
     start = depth = 0
     for token in _LEX.finditer(text + "."):

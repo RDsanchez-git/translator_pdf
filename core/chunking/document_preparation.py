@@ -11,9 +11,9 @@ from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 BlockAction = Literal["translate", "preserve", "group", "unresolved", "continue"]
 _ACTIONS = frozenset(("translate", "preserve", "group", "unresolved", "continue"))
-_LINGUISTIC = frozenset(("text", "document_title", "heading", "reference", "header",
+_LINGUISTIC = frozenset(("text", "document_title", "heading", "header",
                          "footer", "aside", "footnote", "caption"))
-_GROUPS = frozenset(("figure", "chart", "table"))
+_GROUPS = frozenset(("figure", "chart", "table", "code"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +44,83 @@ class PreparedDocument:
         units = tuple(b.unit for b in self.blocks if b.unit is not None)
         require(bool(units), "no linguistic objectives")
         return units
+
+
+def page_boundaries(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
+    """Candidate (tail -> head) pairs in a single full-width text column.
+
+    Never sort native observations. A visual group before the tail in array
+    order must be physically below it, including all of its children.
+    """
+    pages: dict[int, list[int]] = {}
+    for i, block in enumerate(blocks):
+        pages.setdefault(block.page_number, []).append(i)
+    pairs: dict[int, int] = {}
+    for page, current in pages.items():
+        prior = pages.get(page - 1, [])
+        body = [i for i in prior if blocks[i].role not in ("page_number", "footer")]
+        if not body:
+            continue
+        head = blocks[body[-1]]
+        a = head.bbox
+        if (head.role != "text" or head.parent or "/content/" in head.locator or not a
+                or a[3] < .75 or a[2] - a[0] < .60 or not head.spans
+                or head.spans[-1].kind != "text" or not head.spans[-1].text.rstrip()[-1:].isalpha()):
+            continue
+        if any(not b.bbox or (b.bbox[1] < a[3] if b.role in ("page_number", "footer")
+                             else b.bbox[3] > a[1]) for b in (blocks[i] for i in prior if i != body[-1])):
+            continue
+        entries = [i for i in current if blocks[i].role != "header"]
+        if not entries or any(blocks[i].bbox is None for i in current):
+            continue
+        boxes = {i: box for i in current if (box := blocks[i].bbox) is not None}
+        top = min(entries, key=lambda i: boxes[i][1])
+        tail = blocks[top]
+        b = tail.bbox
+        if (not b or b[1] > .20 or abs(a[0] - b[0]) > .04 or abs(a[2] - b[2]) > .04
+                or any(boxes[i][1] < b[3] for i in entries if i != top)
+                or any(boxes[i][3] > b[1] for i in current if blocks[i].role == "header")
+                or not tail.spans or tail.spans[0].kind != "text"
+                or not tail.spans[0].text.lstrip()[:1].islower()):
+            continue
+        if tail.role == "text" and tail.reported_continuation and not tail.parent and "/content/" not in tail.locator:
+            if any(blocks[i].role not in ("figure", "chart", "table", "visual_body", "caption")
+                   for i in entries if i < top):
+                continue
+        elif tail.role == "caption" and tail.parent == blocks[entries[0]].locator:
+            # Require an independently labelled caption below the body and
+            # an unfinished grammatical dependency across the page break.
+            group = blocks[entries[0]]
+            children = [blocks[i] for i in entries if blocks[i].parent == group.locator]
+            if (tail.reported_continuation is False or group.role not in ("table", "chart", "figure")
+                    or not group.bbox or top != entries[0] + 1
+                    or [c.role for c in children] != ["caption", "visual_body", "caption"]
+                    or not children[2].bbox or children[2].bbox[1] < group.bbox[3]
+                    or not re.search(r"\b(?:requires?|includes?|involves?|using|with|and|of|for|to|the|a|an)$",
+                                     head.spans[-1].text.rstrip(), re.I)):
+                continue
+            label = VISUAL_REFERENCE.match("".join(s.text for s in children[2].spans).lstrip())
+            if not label or (visual_key(label)[0] == "table") != (group.role == "table"):
+                continue
+            if VISUAL_REFERENCE.match(tail.spans[0].text.lstrip()) or not re.search(
+                    r"[.!?]$", tail.spans[-1].text.rstrip()):
+                continue
+        else:
+            continue
+        pairs[top] = body[-1]
+    return pairs
+
+
+def boundary_pin(source_sha256: str, head: ObservedBlock, tail: ObservedBlock) -> str:
+    return identity([source_sha256, asdict(head), asdict(tail)])
+
+
+def _confirmed(evidence: ExtractionEvidence, candidates: dict[int, int]) -> dict[int, int]:
+    pins = set(evidence.pdf_boundaries)
+    pairs = {i: j for i, j in candidates.items()
+             if boundary_pin(evidence.source.sha256, evidence.blocks[j], evidence.blocks[i]) in pins}
+    require(len(pairs) == len(evidence.pdf_boundaries), "invalid PDF boundary evidence")
+    return pairs
 
 
 def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native_sha256: str,
@@ -91,7 +168,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
 
     prepared: list[PreparedBlock] = []
     continuations: dict[int, list[ProtectedUnit]] = {}
-    leader: int | None = None
+    confirmed = _confirmed(evidence, page_boundaries(evidence.blocks)) if evidence.pdf_boundaries else {}
+    leaders: dict[int, int] = {}
     for index, (block, decision) in enumerate(zip(evidence.blocks, decisions)):
         require(decision.action in _ACTIONS and isinstance(decision.reason, str)
                 and bool(decision.reason.strip()), "invalid block decision")
@@ -110,16 +188,27 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             folio = (block.role == "page_number" and block.literal is None and block.asset_path is None
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
-            code = (block.role == "code" and block.parent is None and not block.spans
+            reference = (block.role == "reference" and block.parent is None
+                         and block.literal is None and block.asset_path is None
+                         and any(s.text.strip() for s in block.spans))
+            listing = (block.role == "code" and block.parent is None) or (
+                block.role == "visual_body" and block.parent is not None
+                and seen[block.parent].role == "code")
+            code = (listing and not block.spans
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
-            require(not descendants and (visual or folio or code), "unsupported preserve disposition")
+            require(not descendants and (code if listing else visual or folio or reference),
+                    "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
                     and block.asset_path is None, "unsupported translate disposition")
             if decision.action == "translate":
                 require(block.reported_continuation is not True, "unsupported translate disposition")
                 leader = len(prepared)
+            elif index in confirmed:
+                previous = confirmed[index]
+                require(previous in leaders, "missing corroborated predecessor")
+                leader = leaders[previous]
             else:
                 require(block.role == "text" and block.parent is None
                         and block.reported_continuation is True, "unsupported continuation disposition")
@@ -135,13 +224,13 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                         and predecessor.page_number == block.page_number - 1
                         and prepared[previous].decision.action in ("translate", "continue"),
                         "invalid continuation predecessor")
+                leader = leaders[previous]
+            leaders[index] = leader
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
                                       require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
             if decision.action == "continue":
-                if leader is None:
-                    raise ValueError("[R5-UNIT-001] missing continuation leader")
                 initial = prepared[leader].unit
                 if initial is None:
                     raise ValueError("[R5-UNIT-001] missing continuation unit")
@@ -195,22 +284,36 @@ def prepare_observed_document(
     """Prepare supported observed roles, without a manually authored reference.
 
     This is mechanical preparation, not adjudication of the extractor's claims.
-    Reported continuations need independent corroboration; do not join them here.
+    Only corroborated page boundaries authorize automatic joins.
     """
     decisions: list[BlockDecision] = []
-    for block in evidence.blocks:
+    candidates = page_boundaries(evidence.blocks)
+    confirmed = _confirmed(evidence, candidates)
+    for index, block in enumerate(evidence.blocks):
         action: BlockAction
-        if block.reported_continuation is True:
+        if block.role == "reference":
+            # Preserve each fragment in place, even across pages. Never infer a join.
+            action = "preserve"
+        elif index in confirmed and decisions[confirmed[index]].action in ("translate", "continue"):
+            action = "continue"
+        elif block.reported_continuation is True or index in candidates:
             action = "unresolved"
         elif block.role in _LINGUISTIC:
             action = "translate"
+        elif block.role == "code" and block.asset_path is not None:
+            action = "preserve"
         elif block.role in _GROUPS:
             action = "group"
-        elif block.role in ("visual_body", "equation", "page_number", "code"):
+        elif block.role in ("visual_body", "equation", "page_number"):
             action = "preserve"
         else:
             action = "unresolved"
         decisions.append(BlockDecision(block.locator, action, "observed-role:" + action))
+    for i in confirmed:
+        if decisions[i].action == "continue" and evidence.blocks[i].role == "caption":
+            notice = "Revisar prosa recuperada de leyenda en " + evidence.blocks[i].locator
+            if notice not in scientific_problems:
+                scientific_problems += (notice,)
     warning = "Código conservado como imagen. Verificar límites del recorte con el original."
     if any(b.role == "code" for b in evidence.blocks) and warning not in scientific_problems:
         scientific_problems += (warning,)

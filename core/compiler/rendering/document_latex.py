@@ -34,11 +34,15 @@ _SYMBOLS = {
     "↔": "leftrightarrow", "⇒": "Rightarrow", "⇔": "Leftrightarrow",
     "⊥": "perp", "∂": "partial", "∇": "nabla",
 }
+# Environment names are complete tokens. Bare begin/end are never commands.
+_MATRICES = ("matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix")
+_ENVIRONMENTS = (*_MATRICES, "cases", "aligned", "array")
+_ENV = "(?:" + "|".join(_ENVIRONMENTS) + ")"
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
-                    r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
-_COMMANDS = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\top", r"\cdot", r"\;",
-             *("\\" + name for name in _SYMBOLS.values() if name != "-")}
-# Renderer-owned expansions only. Keep the raw TeX vocabulary above closed.
+                    rf"\\(?:begin\{{array\}} *\{{(?: *[lcr]){{1,10}} *\}}|(?:begin|end)\{{{_ENV}\}}"
+                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
+# Only the fixed symbol table is shared. Renderer macros and arbitrary
+# command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
                "ϝ": "digamma", "ϱ": "varrho", "ϵ": "epsilon", "ϰ": "varkappa"})
 _SYMBOLS.update(_GREEK)
@@ -138,8 +142,12 @@ def _alphabet(char: str) -> str:
     return f"\\{command}{{{base}}}"
 
 
-_DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
-_LOCATOR = re.compile(r"/pages/[0-9]+/blocks/([0-9]+)(?:/content/([0-9]+))?")
+_DELIMITERS = {
+    r"\{": r"\}", "(": ")", "[": "]", "|": "|",
+    r"\langle": r"\rangle", r"\lceil": r"\rceil", r"\lfloor": r"\rfloor",
+    r"\lvert": r"\rvert", r"\lVert": r"\rVert", r"\vert": r"\vert", r"\Vert": r"\Vert",
+}
+_LOCATOR = re.compile(r"/pages/[0-9]+/blocks/([0-9]+)((?:/content/[0-9]+)*)")
 # Native article/geometry sizes, in mm before orientation is applied.
 _PAPER_DIMENSIONS_MM = {
     "a4": (210, 297), "a5": (148, 210), "b5": (176, 250),
@@ -226,8 +234,14 @@ _ARGUMENTS = {
     **dict.fromkeys(r"\frac \dfrac \tfrac \binom \overset \underset".split(), 2),
     **dict.fromkeys(r"\sqrt \hat \widehat \bar \vec \dot \ddot \tilde \widetilde \overline \underline \mathbf \mathcal \mathit \mathsf \mathfrak".split(), 1),
 }
-_COMMANDS.update(_ARGUMENTS)
-_COMMANDS.update(r"\sin \cos \tan \log \ln \exp \lim \max \min \sup \inf \det \gcd".split())
+_SYMBOL_COMMANDS = frozenset("\\" + name for name in _SYMBOLS.values() if name != "-")
+_SINGLE = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"}
+_COMMANDS = _SYMBOL_COMMANDS | _SINGLE | _ARGUMENTS.keys() | {
+    r"\lvert", r"\rvert", r"\lVert", r"\rVert", r"\vert", r"\Vert",
+    r"\;", r"\{", r"\}", r"\ldots", r"\dots", r"\hbar", r"\le", r"\ge", r"\ne",
+    r"\sin", r"\cos", r"\tan", r"\log", r"\ln", r"\exp", r"\lim", r"\max", r"\min",
+    r"\sup", r"\inf", r"\det", r"\gcd",
+}
 
 
 def _script_group(match: re.Match[str]) -> str:
@@ -244,19 +258,20 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
     for i, token in enumerate(tokens):
         if token in ("_", "^"):
             previous = after_script.get(i, "")
-            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", r"\begin{bmatrix}")
+            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\")
+                    and not tokens[i - 1].startswith(r"\begin{")
                     and token not in previous and i + 1 < len(tokens), "invalid math script")
             arg = tokens[i + 1]
-            require(arg not in _ARGUMENTS and (arg in _COMMANDS or len(arg) == 1
+            require(arg not in _ARGUMENTS and arg not in _SINGLE and (arg in _COMMANDS or len(arg) == 1
                     and arg not in "_^}&"), "invalid math script argument")
             end = groups.get(i + 1, i + 1)
             require(arg != "{" or end > i + 2, "empty math script")
             after_script[end + 1] = previous + token
         j = i + 1
-        if token in (r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"):
-            # Existing formulas also use an unbraced single token (e.g. \pmb x).
-            require(j < len(tokens) and tokens[j] not in
-                    ("}", "&", "_", "^", r"\\", r"\end{bmatrix}", r"\right")
+        if token in _SINGLE:
+            # Preserve the legacy unbraced single atom (e.g. \pmb x).
+            require(j < len(tokens) and (tokens[j] in _SYMBOL_COMMANDS or
+                    len(tokens[j]) == 1 and tokens[j] not in "}&_^")
                     and groups.get(j) != j + 1, "missing or empty math argument")
         if token == r"\sqrt" and tokens[j:j + 1] == ["["]:
             j += 1
@@ -275,6 +290,7 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
 
 def _math(value: str) -> str:
     validate_text(value, prose=False)
+    require(len(value) <= 8192, "math length limit exceeded")
     require("^^" not in value and bool(value.strip()), "unsupported active math")
     value = _SCRIPT_RUN.sub(_script_group, value)
     tokens = _TOKEN.findall(value)
@@ -283,13 +299,14 @@ def _math(value: str) -> str:
     groups: dict[int, int] = {}
     openings: list[int] = []
     stack: list[str] = []
-    # Track matrix cells; only one non-nested matrix may be active at a time.
-    columns = 0
-    width = 0
+    # A single non-nested alignment. Separators must occur at cell depth.
+    environment = ""
+    columns = width = rows = 0
     cell = False
     i = 0
     while i < len(tokens):
         token = tokens[i]
+        require(len(stack) <= 64, "math depth limit exceeded")
         if token == "{":
             openings.append(i)
             stack.append("}")
@@ -307,22 +324,36 @@ def _math(value: str) -> str:
                     and stack[-1] == "right:" + tokens[i + 1], "unbalanced math delimiter")
             i += 1
             stack.pop()
-        elif token == r"\begin{bmatrix}":
-            require(columns == 0, "nested matrix unsupported")
+        elif token.startswith(r"\begin{"):
+            require(not environment, "nested matrix unsupported")
+            environment, _, spec = token.removeprefix(r"\begin{").partition("}")
+            # The lexer permits only literal l/c/r columns, never TeX preamble code.
+            require(environment != "array" or bool(spec), "invalid array columns")
+            width = 2 if environment == "cases" else 0
+            if spec:
+                width = len(spec.strip()[1:-1].replace(" ", ""))
+            require(environment != "aligned" or tokens[i + 1:i + 2] != ["["],
+                    "optional alignment position unsupported")
             stack.append("matrix")
-            columns, width, cell = 1, 0, False
-        elif token in ("&", r"\\", r"\end{bmatrix}"):
+            columns, rows, cell = 1, 1, False
+        elif token in ("&", r"\\") or token.startswith(r"\end{"):
             require(bool(stack) and stack[-1] == "matrix" and cell, "invalid matrix cell")
             if token == "&":
                 columns += 1
-                # amsmath MaxMatrixCols in the current preamble.
                 require(columns <= 10, "matrix column limit exceeded")
             else:
                 require(width in (0, columns), "inconsistent matrix width")
+                require(environment != "aligned" or columns % 2 == 0, "incomplete alignment pair")
                 width = columns
-                columns = 1
-                if token == r"\end{bmatrix}":
+                if token == r"\\":
+                    rows += 1
+                    require(rows <= 64, "matrix row limit exceeded")
+                    require(tokens[i + 1:i + 2] != ["["], "optional row spacing unsupported")
+                    columns = 1
+                else:
+                    require(token == r"\end{" + environment + "}", "mismatched math environment")
                     stack.pop()
+                    environment = ""
                     columns = 0
             cell = False
         else:
@@ -533,6 +564,29 @@ def _chapter_label(block: ObservedBlock) -> bool:
     return _CHAPTER_LABEL.match(source) is not None and not re.search(r"(?:\.{3,}|…)\s*\d+$", source)
 
 
+# Bibliography is literal, including symbols adjacent to letters or digits.
+_REFERENCE_SYMBOL = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]")
+
+
+def _reference(block: ObservedBlock) -> str:
+    """Render visible spans only. Never interpolate link targets or parse prose as math."""
+    parts: list[str] = []
+    for span in block.spans:
+        if span.kind == "math":
+            parts.append(_fragment("math", span.text))
+            continue
+        require(span.kind in ("text", "code"), "unsupported reference span")
+        validate_text(span.text, prose=False)
+        # Escape source syntax first. The symbol pattern matches no ASCII TeX.
+        text = _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(span.text))
+        if "superscript" in span.styles:
+            text = r"\textsuperscript{" + text + "}"
+        elif "subscript" in span.styles:
+            text = r"\textsubscript{" + text + "}"
+        parts.append(text)
+    return "".join(parts)
+
+
 def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
     evidence = document.evidence
     # Replay the same decisions before measurement, generation and composition.
@@ -552,7 +606,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
     visuals: dict[str, tuple[str, str]] = {}
     group: str | None = None
     page = 0
-    previous = (0, -1, -1)
+    previous: tuple[int, ...] = (0, -1)
     for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
         require(block.page_number >= page, "document page order differs")
         page = block.page_number
@@ -560,17 +614,22 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         if match is None:
             raise ValueError("[R5-UNIT-001] unsupported locator/anchor/continuation")
         require(block.reported_anchor is None
-                and (block.reported_continuation is not True or prepared.decision.action == "continue"),
+                and (block.reported_continuation is not True or prepared.decision.action == "continue"
+                     or block.role == "reference"),
                 "unsupported locator/anchor/continuation")
         prefix, _, _ = block.locator.partition("/content/")
         require(prefix.startswith(f"/pages/{page - 1}/"), "document page order differs")
-        require(block.parent == (prefix if prefix != block.locator else None), "visual parent mismatch")
+        # List/index leaves retain their full native pointer without a visual parent.
+        collection_leaf = block.parent is None and block.role in (
+            "text", "reference", "document_title", "heading")
+        require(collection_leaf or block.parent == (prefix if prefix != block.locator else None),
+                "visual parent mismatch")
         if block.parent is None:
             group = block.locator if prepared.decision.action == "group" else None
         else:
             require(block.parent == group, "noncontiguous document group")
         # Native array positions, independent of geometry and reported layout indices.
-        position = (page, int(match[1]), int(match[2] or "-1"))
+        position = (page, int(match[1]), *(int(n) for n in match[2].split("/content/")[1:]))
         require(position > previous, "document block order differs")
         previous = position
         if block.role in ("heading", "document_title"):
@@ -578,7 +637,9 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
             require(type(level) is int and level in _HEADINGS
                     and (block.role != "document_title" or level == 1), "unsupported heading level")
         if prepared.decision.action == "preserve":
-            if block.role == "page_number":
+            if block.role == "reference":
+                _reference(block)
+            elif block.role == "page_number":
                 validate_text("".join(s.text for s in block.spans), prose=True)
             else:
                 if block.asset_path is None or block.asset_path not in assets:
@@ -736,7 +797,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "page_number":
+            if block.role == "reference":
+                lines.append(r"{\raggedright\noindent " + _reference(block) + r"\par}")
+            elif block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
             else:

@@ -143,7 +143,7 @@ def test_math_preserves_literal(math):
 
 
 @pytest.mark.parametrize("math", [r"\input{file}", r"\write18{x}", r"x%comment", r"x^^5c", r"x$y", r"x\)",
-    r"x{", r"\left(x\right]", r"\right)", r"\begin{matrix}1\end{matrix}",
+    r"x{", r"\left(x\right]", r"\right)", r"\begin{matrix}1\end{pmatrix}",
     r"\begin{bmatrix}1", r"\begin{bmatrix}1 & 2 \\ 3\end{bmatrix}", r"\begin{bmatrix}1 & \end{bmatrix}",
     r"x&y", "x\ny"])
 def test_math_rejects(math):
@@ -176,7 +176,6 @@ def test_canonical_page_and_caption(subject):
     ("footer", r"{\footnotesize\textit{Pie de origen: }", r"\par}"),
     ("aside", r"{\footnotesize\textit{Anotación lateral de origen: }", r"\par}"),
     ("footnote", r"{\footnotesize ", r"\par}"),
-    ("reference", "", r"\par"),
     ("text", "", r"\par"),
 ])
 def test_role_presentation_preserves_restored_content(subject, role, prefix, suffix):
@@ -838,7 +837,8 @@ def test_extended_math_is_not_raw_tex():
     assert _math("∀x∈ℝ") == r"\(\forall x\in\mathbb{R}\)"
     assert _math("𝑨𝓐𝕬") == r"\(\tradBI{A}\tradBC{A}\tradBF{A}\)"
     assert _math("𝛼𝜶") == r"\({\alpha}\boldsymbol{\alpha}\)"
-    for value in (r"\forall", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
+    assert _math(r"\forall") == _math("∀")
+    for value in (r"\unknownsymbol", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
         with pytest.raises(ValueError):
             _math(value)
 
@@ -1345,3 +1345,199 @@ def test_book_running_chapter_footer_stays_in_footer(subject):
     tex = render_document(doc, (row,), (PIN,), document_class="book")
     assert r"\chapter*" not in tex
     assert "Capítulo 5: Aprendizaje" in tex.split(r"\begin{sourcefooter}")[1].split(r"\end{sourcefooter}")[0]
+
+
+def test_references_are_selectable_source_text_without_translation_or_link_targets(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    evidence = subject[0].evidence
+    heading = block(0, "heading", level=2, spans=(span("/h", "text", "References"),))
+    entry = block(1, "reference", spans=(
+        span("/a", "text", "[45] Smith & Pérez. ROUGE-1/2/L [45]. "),
+        span("/b", "text", "Original title", target="https://example.org/hidden"),
+        span("/c", "code", r" a_b 50% \input{bad}")))
+    tail = replace(block(2, "reference", spans=(span("/d", "text", "FMLM+ [49]. "),
+        span("/e", "math", "x^2"))), reported_continuation=True)
+    evidence = replace(evidence, blocks=(heading, entry, tail), assets=())
+    doc = prepare_observed_document(evidence)
+    assert decode_document(*encode_document(doc)) == doc
+    unit, = doc.require_complete_units()
+    assert unit.block_locator == heading.locator
+    validate_render_inputs(doc, 450)
+    restored = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Referencias"),))
+    tex = render_document(doc, (restored,), (PIN,))
+    assert tex.index("Referencias") < tex.index(r"[45] Smith \& Pérez") < tex.index("FMLM+ [49]")
+    assert tex.count("Original title") == 1 and "example.org" not in tex
+    assert r"a\_b 50\% \textbackslash{}input\{bad\}" in tex
+    assert r"\includegraphics" not in tex and r"\input{bad}" not in tex
+    with pytest.raises(ValueError, match="unsupported translate"):
+        prepare(evidence, ("translate", "translate", "preserve"))
+    for bad in ((), (span("/a", "text", " "),)):
+        with pytest.raises(ValueError, match="unsupported preserve"):
+            prepare_observed_document(replace(evidence, blocks=(heading, replace(entry, spans=bad))))
+    for bad in (span("/a", "math", r"\input{bad}"), span("/a", "text", "bad\x00")):
+        invalid = replace(evidence, blocks=(heading, replace(entry, spans=(bad,))))
+        with pytest.raises(ValueError):
+            validate_render_inputs(prepare_observed_document(invalid), 450)
+
+
+@pytest.mark.parametrize(("name", "citation", "factor"), [
+    ("ROUGE-1/2/L", "[45]", "11×"), ("FMLM+", "[49]", "5.8×"),
+    ("QZTR-7/B+", "[128]", "3.75×"), ("XK-4.1", "[3, 15–19]", "42×"),
+    ("S-FLM", "[50]", "16×"), ("C++", "[8-10]", "2×"),
+])
+def test_contextual_literals_from_capture_to_tex(subject, name, citation, factor):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"Compare {name} {citation} with {factor} fewer steps and x×3."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", name), ("literal", citation), ("literal", factor), ("math", "x×3")]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in unit.pieces)
+    obj = prepare_objective(unit)
+    reply = "Comparamos {v0} {v1} con {v2} menos pasos y {v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert f"{name} {citation} con {factor} menos pasos" in tex
+    with pytest.raises(ValueError, match="protected occurrence"):
+        restore_objective(obj, reply.replace("{v1}", "{v0}"), obj.digest)
+
+
+@pytest.mark.parametrize("raw", [
+    "A[45]", "x + [2]", "matrix [1, 2]", "range [1,2]", "X = [0,1]", "[1,2;3,4]",
+    "x [45]", "A/B testing", "ABC+ x = y", "AI-based tools", "AB-2 = x", "x + XY-3 [12]",
+    "11×3", "11×x", "2× sin(x)", "2× log x", "3×10^5", "x = 11× fewer", "x × 2× faster",
+    "sin(x) [45]", "f(data) [12]", "(x + y) [12]", "See [45] + x", "See [12,]", "See [4]²", "See [12] [1,2;3,4]",
+])
+def test_context_does_not_claim_operands_or_malformed_citations(raw):
+    from core.chunking.prose_math import contextual_literals
+
+    assert not list(contextual_literals(raw))
+
+
+def test_context_repeated_citations_and_multipliers(subject):
+    raw = "See studies [3, 5–7] and Smith et al. [8]. We improved by 16×. See (Task7 English–French, En–Fr) [3, 5–7]."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.raw, p.occurrence) for p in unit.pieces if p.kind == "literal"] == [
+        ("[3, 5–7]", 0), ("[8]", 1), ("16×", 2), ("[3, 5–7]", 3)]
+
+
+@pytest.mark.parametrize("formula", ["11×3", "11×x", "2× sin(x)", "3×10^5", "[1,2;3,4]", "T_i_j = 0"])
+def test_context_keeps_complete_math_between_literals(subject, formula):
+    raw = f"Use QZ-7/B+ [12] to compute {formula} with 3× fewer steps."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", "QZ-7/B+"), ("literal", "[12]"), ("math", formula), ("literal", "3×")]
+
+
+@pytest.mark.parametrize("value", ["ABC+ x = y", "X = [0,1]", "x + [2]", "2× log x"])
+def test_context_preserves_ambiguous_math_rejection(subject, value):
+    raw = f"See studies [4] and compute {value} today."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_raw_symbol_inventory_is_reviewed_and_matches_unicode():
+    from core.compiler.rendering.document_latex import _SYMBOL_COMMANDS, _SYMBOLS
+
+    # A new renderer mapping must be reviewed before it gains raw input capability.
+    inventory = " ".join(sorted(_SYMBOL_COMMANDS)).encode()
+    assert sha256(inventory).hexdigest() == "c48979d4f7929c2e7543a0f6f67ae25e48604b43505da63a869103fc32f1652b"
+    for char, name in _SYMBOLS.items():
+        if name != "-":
+            assert _math("\\" + name) == _math(char)
+
+
+@pytest.mark.parametrize("name", ["matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix"])
+def test_math_matrix_family(name):
+    for body in ("1", r"1 & \ell \\ \phi & \hat{x}"):
+        formula = rf"\begin{{{name}}}{body}\end{{{name}}}"
+        assert _math(formula) == r"\(" + formula + r"\)"
+
+
+@pytest.mark.parametrize("formula", [
+    r"\mathcal { V } = \{ e _ { 1 } , \ldots , e _ { K } \}",
+    r"p_{\psi}(x^i\mid\hat{z}^{(k)})", r"\ell_1<\ell_2<\cdots<\ell_K",
+    r"\begin{array} { r } { \hat { z } ^ { ( K ) } = \sum _ { k = 1 } ^ { K } e_k(r_k) }\end{array}",
+    r"\begin{array}{l c r}a&b&c\\d&e&f\end{array}",
+    r"\begin{cases}x^2&x\geq 0\\-x&x<0\end{cases}",
+    r"\begin{aligned}x&=y\\z&=\frac{1}{2}\end{aligned}",
+    r"\left\langle u,v\right\rangle \le \left\lVert u\right\rVert",
+    r"\left\lceil\frac{n}{2}\right\rceil", r"\left\lfloor x\right\rfloor",
+    r"\int_0^1 f^{\prime}(x)dx", r"\forall x\in\mathbb{R}", r"\prod_{j=1}^n x_j",
+])
+def test_native_math_from_preparation_through_restore_and_render(subject, formula):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Given "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Given {v0}" in obj.user_message and formula not in obj.user_message
+    restored = restore_objective(obj, "Dado {v0}", obj.digest)
+    assert restored.spans[-1].text == formula
+    assert render_document(doc, (restored,), (obj.digest,)).count(r"\(" + formula + r"\)") == 1
+
+
+@pytest.mark.parametrize("formula", [
+    r"\begin{array}x\end{array}", r"\begin{array}{}x\end{array}",
+    r"\begin{array}{c|c}x&y\end{array}", r"\begin{array}{cc}x\end{array}",
+    r"\begin{array}{c}x&y\end{array}", r"\begin{array}{ccccccccccc}x\end{array}",
+    r"\begin{array}{@{\input{x}}c}a\end{array}", r"\begin{array}{*{2}{c}}x&y\end{array}",
+    r"\begin{array}{r}\begin{pmatrix}1\end{pmatrix}\end{array}",
+    r"\begin{pmatrix}x&y\\z\end{pmatrix}", r"\begin{aligned}[t]x&=1\end{aligned}",
+    r"\begin{aligned}x&=1&y\end{aligned}", r"\begin{cases}x\end{cases}",
+    r"\begin{matrix}x\\[5pt]y\end{matrix}", r"\begin{matrix}x&\mathrm\end{matrix}",
+    r"\begin{matrix}x&\frac{1}\end{matrix}", r"\begin{matrix}^2\end{matrix}",
+    r"\begin{matrix}x\\\end{matrix}", r"\begin{matrix}{x&y}\end{matrix}",
+    r"\begin{array}{r}\end{array}", r"\begin{document}x\end{document}",
+    r"\begin{equation}x\end{equation}", r"\left\langle x\right\rceil",
+    r"\sum_{\input{file}}", r"\phi\write18{abc}", r"\ell\def\x{y}",
+    r"\csname input\endcsname", r"\usepackage{amsmath}", r"\begin {matrix}1\end {matrix}",
+    r"\begin{matrix}\input{file}\end{matrix}", r"\begin{array}{c}\end{document}\end{array}",
+    "{" * 65 + "x" + "}" * 65, "a" * 8193, r"\begin{matrix}" + r"x\\" * 64 + r"x\end{matrix}",
+])
+def test_native_math_keeps_structural_and_command_guards(formula):
+    with pytest.raises(ValueError):
+        _math(formula)
+
+
+def test_reference_unicode_uses_copyable_symbols_without_parsing_the_title(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    heading = block(0, "heading", level=2, spans=(span("/h", "text", "References"),))
+    entry = block(1, "reference", spans=(
+        span("/a", "text", "[12] Smith. A study of α and β in neural networks. "),
+        span("/b", "text", "αβ2 & 𝑥≤3", target="https://example.org/hidden"),
+        span("/c", "code", r" \input{α} x^2"),
+        span("/d", "text", "β", ("superscript",)),
+    ))
+    evidence = replace(subject[0].evidence, blocks=(heading, entry), assets=())
+    doc = prepare_observed_document(evidence)
+    unit, = doc.require_complete_units()
+    assert unit.block_locator == heading.locator
+    validate_render_inputs(doc, 450)
+    restored = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Referencias"),))
+    tex = render_document(doc, (restored,), (PIN,))
+    alpha = r"\tradSymbol{03b1}{\(\alpha\)}"
+    beta = r"\tradSymbol{03b2}{\(\beta\)}"
+    assert "[12] Smith. A study of " + alpha + " and " + beta + " in neural networks." in tex
+    assert alpha + beta + r"2 \& \tradSymbol{d835dc65}{\(\mathit{x}\)}\tradSymbol{2264}{\(\leq\)}3" in tex
+    assert r"\textbackslash{}input\{" + alpha + r"\} x\textasciicircum{}2" in tex
+    assert r"\textsuperscript{" + beta + "}" in tex
+    assert "example.org" not in tex and r"\input{α}" not in tex
+    bad = replace(entry, spans=(span("/a", "text", "Unsupported ⨀ ⨁ \u2aff"),))
+    with pytest.raises(ValueError, match="unsupported mathematical"):
+        validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(heading, bad))), 450)

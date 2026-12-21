@@ -6,10 +6,12 @@ import json
 import math
 import re
 import struct
+import unicodedata
 import zlib
 from dataclasses import replace
 from collections.abc import Mapping
 
+from core.chunking.document_preparation import boundary_pin, page_boundaries
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
@@ -25,11 +27,19 @@ _ROLES: Mapping[str, BlockRole] = {
     "image_footnote": "footnote", "chart_footnote": "footnote", "table_footnote": "footnote",
     "image_body": "visual_body", "chart_body": "visual_body", "table_body": "visual_body",
     "equation": "equation", "code": "code",
+    "code_caption": "caption", "code_footnote": "footnote",
+    "code_body": "visual_body", "algorithm_body": "visual_body",
 }
+_CODE_BODIES = {"code": "code_body", "algorithm": "algorithm_body"}
 _GROUPS = {
     "image": ("image_body", "image_caption", "image_footnote"),
     "chart": ("chart_body", "chart_caption", "chart_footnote"),
     "table": ("table_body", "table_caption", "table_footnote"),
+    "code": (*_CODE_BODIES.values(), "code_caption", "code_footnote"),
+}
+_COLLECTIONS = {
+    "list": ("text", "ref_text", "list"),
+    "index": ("text", "doc_title", "paragraph_title", "index"),
 }
 _ASSET_KINDS = frozenset(("image_body", "chart_body", "table_body", "equation"))
 _STYLES = frozenset(("bold", "italic", "underline", "emphasis", "strikethrough",
@@ -218,22 +228,43 @@ def _spans(value: object, where: str, link: str | None = None) -> tuple[Observed
 
 
 def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
-            parent: str | None = None) -> list[ObservedBlock]:
+            parent: str | None = None, *, container: str | None = None,
+            bibliography: bool = False) -> list[ObservedBlock]:
     result: list[ObservedBlock] = []
     previous = -1
     for i, item in enumerate(_array(value, where)):
         loc = f"{where}/{i}"
         row = _object(item, loc)
         kind = _string(row.get("type"), loc)
-        role = _ROLES.get(kind)
-        if role is None:
+        # DocVortex infers the list subtype by majority. Some entries remain text.
+        role = "reference" if bibliography and kind == "text" else _ROLES.get(kind)
+        if container in _COLLECTIONS:
+            _require(kind in _COLLECTIONS[container], f"unsupported collection child {loc}")
+        elif container is not None:
+            error = "unsupported code body" if container == "code" else "unsupported visual group"
+            _require(kind in _GROUPS[container], f"{error} {parent}")
+        elif role in ("caption", "visual_body") or (role == "footnote" and kind != "page_footnote"):
+            raise EvidenceError(f"[R5-EXTRACT-001] orphan visual child {loc}")
+        if role is None and kind not in _COLLECTIONS:
             raise EvidenceError(f"[R5-EXTRACT-001] unsupported block type {kind} at {loc}")
         allowed = {"type", "index", "bbox", "content"}
         if kind == "code":
             allowed.update(("sub_type", "guess_lang"))
-        if kind in ("text", "ref_text"):
+        if kind in ("image", "chart", "list"):
+            allowed.add("sub_type")
+            subtype = row.get("sub_type")
+            _require(subtype is None or isinstance(subtype, str) and bool(subtype.strip())
+                     and (kind != "list" or subtype in ("text", "ref_text")),
+                     f"invalid subtype {loc}")
+        if kind == "table":
+            allowed.add("cell_merge")
+            merge = row.get("cell_merge")
+            _require(merge is None or isinstance(merge, list) and
+                     all(type(flag) is int and flag in (0, 1) for flag in merge),
+                     f"invalid table merge {loc}")
+        if kind in ("text", "ref_text", "list", "table"):
             allowed.add("continues_prev")
-        if kind in ("text", "doc_title", "paragraph_title"):
+        if kind in ("text", "doc_title", "paragraph_title") or role in ("caption", "footnote"):
             allowed.add("anchor")
         if kind in ("doc_title", "paragraph_title"):
             allowed.add("level")
@@ -243,7 +274,7 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         index = None if row.get("index") is None else _integer(row["index"], loc)
         _require(index is None or index >= 0, f"invalid index {loc}")
         box = _bbox(row.get("bbox"), loc)
-        if parent is None:
+        if container is None:
             if index is None or index <= previous or box is None:
                 raise EvidenceError(f"[R5-EXTRACT-001] invalid top-level order/region {loc}")
             previous = index
@@ -257,29 +288,45 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         _require(continuation is None or isinstance(continuation, bool), f"invalid continuation {loc}")
         _require(parent is None or "continues_prev" not in row, f"nested continuation {loc}")
         raw = row.get("content")
+        if kind in _COLLECTIONS:
+            # Keep leaf JSON pointers and native order. Never infer numbering or join lists.
+            references = kind == "list" and (row.get("sub_type") == "ref_text" or
+                                              (bibliography and row.get("sub_type") is None))
+            _require((continuation is not True or references) and bool(_array(raw, loc)),
+                     f"unsupported collection {loc}")
+            result.extend(_blocks(raw, f"{loc}/content", page, refs, container=kind,
+                                  bibliography=references))
+            continue
+        assert role is not None
         children: list[ObservedBlock] = []
         spans: tuple[ObservedSpan, ...] = ()
         literal = None
-        if kind == "code":
-            # Only locate a single unambiguous body. Its transcript stays in the native evidence.
-            parts = _array(raw, loc)
-            _require(parent is None and row.get("sub_type") == "code" and len(parts) == 1
-                     and isinstance(row.get("guess_lang", ""), str), f"unsupported code group {loc}")
-            body = _object(parts[0], loc)
-            _require(body.keys() == {"type", "index", "bbox", "content"}
-                     and body["type"] == "code_body" and _integer(body["index"], loc) == index
-                     and box is not None and _bbox(body["bbox"], loc) == box
-                     and isinstance(body["content"], str), f"unsupported code body {loc}")
-        elif kind in _GROUPS:
-            children = _blocks(raw, f"{loc}/content", page, refs, loc)
-            direct = [c for c in children if c.parent == loc]
-            body_kind, *annotations = _GROUPS[kind]
-            bodies = [c for c in direct if c.native_kind == body_kind]
-            _require(len(bodies) == 1 and all(c.native_kind in (body_kind, *annotations)
-                     for c in direct), f"unsupported visual group {loc}")
-            body = bodies[0]
-            _require(body.native_index == index and body.bbox == box,
-                     f"visual body differs from parent {loc}")
+        if kind in _GROUPS:
+            expected = _GROUPS[kind][0]
+            if kind == "code":
+                subtype = row.get("sub_type")
+                if not isinstance(subtype, str):
+                    raise EvidenceError(f"[R5-EXTRACT-001] unsupported code group {loc}")
+                # Legacy plain listings may omit the language hint.
+                _require(subtype in _CODE_BODIES and (
+                    row.get("guess_lang") is None if subtype == "algorithm"
+                    else isinstance(row.get("guess_lang", ""), str)), f"unsupported code group {loc}")
+                expected = _CODE_BODIES[subtype]
+            children = _blocks(raw, f"{loc}/content", page, refs, loc, container=kind)
+            bodies = [c for c in children if c.role == "visual_body"]
+            error = "unsupported code body" if kind == "code" else "unsupported visual group"
+            _require(len(bodies) == 1 and bodies[0].native_kind == expected, f"{error} {loc}")
+            _require(bodies[0].native_index == index and bodies[0].bbox == box,
+                     f"unsupported code body {loc}" if kind == "code" else f"visual body differs from parent {loc}")
+            if kind == "code" and len(children) == 1:
+                children = []  # Keep the established single-crop identity for plain listings.
+        elif kind in _CODE_BODIES.values():
+            # Only validate the transcript. Neither model nor TeX consumes it.
+            if kind == "code_body":
+                _require(isinstance(raw, str), f"unsupported code body {parent}")
+            else:
+                transcript = _spans(raw, f"{loc}/content")
+                _require(any(span.text.strip() for span in transcript), f"unsupported code body {parent}")
         elif kind in _ASSET_KINDS:
             literal = _string(raw, loc)
             _require(loc in refs, f"missing materialized asset {loc}")
@@ -348,6 +395,7 @@ def _rgb_png(width: int, height: int, stride: int, pixels: bytes) -> bytes:
 
 
 def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAsset, ...]:
+    grouped = {b.parent for b in blocks if b.native_kind in _CODE_BODIES.values()}
     if not any(b.role == "code" for b in blocks):
         return ()
     import pypdfium2 as pdfium
@@ -357,7 +405,9 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
     scale = 4  # 288 dpi at original size
     with pdfium.PdfDocument(source) as doc:
         for i, block in enumerate(blocks):
-            if block.role != "code":
+            if block.role != "code" and block.native_kind not in _CODE_BODIES.values():
+                continue
+            if block.locator in grouped:
                 continue
             box = block.bbox
             if box is None:
@@ -390,6 +440,52 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
             blocks[i] = replace(block, asset_path=path)
             assets.append(DerivedAsset(path, _blob(png)))
     return tuple(assets)
+
+
+def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[str, ...]:
+    """Corroborate both edges from source glyphs, never from generated Markdown."""
+    pairs = page_boundaries(blocks)
+    if not pairs:
+        return ()
+    import pypdfium2 as pdfium
+
+    def normalized(text: str) -> str:
+        return " ".join(unicodedata.normalize("NFKC", text).split())
+
+    # Exclude only observed running matter from the gap between paragraphs.
+    headers: dict[int, float] = {}
+    footers: dict[int, float] = {}
+    for b in blocks:
+        if b.bbox and b.role == "header":
+            headers[b.page_number] = max(headers.get(b.page_number, 0.), b.bbox[3])
+        if b.bbox and b.role in ("footer", "page_number"):
+            footers[b.page_number] = min(footers.get(b.page_number, 1.), b.bbox[1])
+    source_pin = hashlib.sha256(source).hexdigest()
+    pins: list[str] = []
+    with pdfium.PdfDocument(source) as doc:
+        for i, j in pairs.items():
+            for index in (j, i):
+                block = blocks[index]
+                if block.bbox is None:
+                    break
+                x, y, right, bottom = block.bbox
+                with closing(doc[block.page_number - 1]) as page, closing(page.get_textpage()) as layer:
+                    w, h = page.get_size()
+                    physical = normalized(layer.get_text_bounded(x*w, (1-bottom)*h, right*w, (1-y)*h))
+                    start, stop = ((bottom, footers.get(block.page_number, 1.)) if index == j
+                                   else (headers.get(block.page_number, 0.), y))
+                    # Inset two points to avoid glyphs touching a rounded region edge.
+                    if (stop - start)*h > 4 and layer.get_text_bounded(
+                            0, (1-stop)*h + 2, w, (1-start)*h - 2).strip():
+                        break
+                expected = normalized("".join(s.text for s in block.spans))
+                # Interior line wrapping or ligatures need not match away from the join.
+                if len(expected) < 16 or not (physical.endswith(expected[-80:]) if index == j
+                                              else physical.startswith(expected[:80])):
+                    break
+            else:
+                pins.append(boundary_pin(source_pin, blocks[j], blocks[i]))
+    return tuple(pins)
 
 
 def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
@@ -465,4 +561,4 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
              "unassociated asset references")
     materialized += _code_assets(source_pdf, observations)
     return ExtractionEvidence(profile, source, receipt, native, official, pages,
-                              tuple(observations), materialized)
+                              tuple(observations), materialized, _pdf_boundaries(source_pdf, tuple(observations)))
