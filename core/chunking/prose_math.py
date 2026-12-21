@@ -92,7 +92,10 @@ _CONTEXT = re.compile(
     rf"(?<!\S)(?:(?P<name>{_NAME})(?: +(?P<ref>{_CITATION}))?+"
     rf"|(?P<cite>{_CITATION})|[0-9]++(?:\.[0-9]++)?×)"
     r"(?=$| |[.,;:!?](?!\w))")
-_PROSE_ANCHOR = re.compile(r"(?<![\w^_])(?:[A-Za-z][A-Za-z0-9]{1,}|et al\.|\([A-Za-z][A-Za-z0-9–-]{1,}\))$")
+# A parenthetical prose label can precede a citation. Exclude calls, indices
+# and arithmetic groups by requiring a word at the start and a prose alphabet.
+_PROSE_ANCHOR = re.compile(
+    r"(?<![\w^_])(?:[A-Za-z][A-Za-z0-9]++|et al\.|\([A-Za-z]{2}[A-Za-z0-9 ,–-]*+\))$")
 _COMPARISON = re.compile(r"(?:more|fewer|less|faster|slower|higher|lower|larger|smaller|greater|as)\b(?! *\()")
 _MATH_EDGE = re.compile(r"[=<>≤≥≠≈∈∉⊂⊆→⇒+±−×÷*/·^_\\-]")
 

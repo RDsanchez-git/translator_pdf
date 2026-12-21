@@ -1410,7 +1410,7 @@ def test_contextual_literals_from_capture_to_tex(subject, name, citation, factor
     "A[45]", "x + [2]", "matrix [1, 2]", "range [1,2]", "X = [0,1]", "[1,2;3,4]",
     "x [45]", "A/B testing", "ABC+ x = y", "AI-based tools", "AB-2 = x", "x + XY-3 [12]",
     "11×3", "11×x", "2× sin(x)", "2× log x", "3×10^5", "x = 11× fewer", "x × 2× faster",
-    "See [45] + x", "See [12,]", "See [4]²", "See [12] [1,2;3,4]",
+    "sin(x) [45]", "f(data) [12]", "(x + y) [12]", "See [45] + x", "See [12,]", "See [4]²", "See [12] [1,2;3,4]",
 ])
 def test_context_does_not_claim_operands_or_malformed_citations(raw):
     from core.chunking.prose_math import contextual_literals
@@ -1419,7 +1419,7 @@ def test_context_does_not_claim_operands_or_malformed_citations(raw):
 
 
 def test_context_repeated_citations_and_multipliers(subject):
-    raw = "See studies [3, 5–7] and Smith et al. [8]. We improved by 16×. See studies [3, 5–7]."
+    raw = "See studies [3, 5–7] and Smith et al. [8]. We improved by 16×. See (Task7 English–French, En–Fr) [3, 5–7]."
     paragraph = block(0, "text", spans=(span("/p", "text", raw),))
     doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
     unit, = doc.require_complete_units()
