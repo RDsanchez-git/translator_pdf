@@ -143,7 +143,7 @@ def test_math_preserves_literal(math):
 
 
 @pytest.mark.parametrize("math", [r"\input{file}", r"\write18{x}", r"x%comment", r"x^^5c", r"x$y", r"x\)",
-    r"x{", r"\left(x\right]", r"\right)", r"\begin{matrix}1\end{matrix}",
+    r"x{", r"\left(x\right]", r"\right)", r"\begin{matrix}1\end{pmatrix}",
     r"\begin{bmatrix}1", r"\begin{bmatrix}1 & 2 \\ 3\end{bmatrix}", r"\begin{bmatrix}1 & \end{bmatrix}",
     r"x&y", "x\ny"])
 def test_math_rejects(math):
@@ -1455,3 +1455,59 @@ def test_raw_symbol_inventory_is_reviewed_and_matches_unicode():
     for char, name in _SYMBOLS.items():
         if name != "-":
             assert _math("\\" + name) == _math(char)
+
+
+@pytest.mark.parametrize("name", ["matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix"])
+def test_math_matrix_family(name):
+    for body in ("1", r"1 & \ell \\ \phi & \hat{x}"):
+        formula = rf"\begin{{{name}}}{body}\end{{{name}}}"
+        assert _math(formula) == r"\(" + formula + r"\)"
+
+
+@pytest.mark.parametrize("formula", [
+    r"\mathcal { V } = \{ e _ { 1 } , \ldots , e _ { K } \}",
+    r"p_{\psi}(x^i\mid\hat{z}^{(k)})", r"\ell_1<\ell_2<\cdots<\ell_K",
+    r"\begin{array} { r } { \hat { z } ^ { ( K ) } = \sum _ { k = 1 } ^ { K } e_k(r_k) }\end{array}",
+    r"\begin{array}{l c r}a&b&c\\d&e&f\end{array}",
+    r"\begin{cases}x^2&x\geq 0\\-x&x<0\end{cases}",
+    r"\begin{aligned}x&=y\\z&=\frac{1}{2}\end{aligned}",
+    r"\left\langle u,v\right\rangle \le \left\lVert u\right\rVert",
+    r"\left\lceil\frac{n}{2}\right\rceil", r"\left\lfloor x\right\rfloor",
+    r"\int_0^1 f^{\prime}(x)dx", r"\forall x\in\mathbb{R}", r"\prod_{j=1}^n x_j",
+])
+def test_native_math_from_preparation_through_restore_and_render(subject, formula):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", "Given "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Given {v0}" in obj.user_message and formula not in obj.user_message
+    restored = restore_objective(obj, "Dado {v0}", obj.digest)
+    assert restored.spans[-1].text == formula
+    assert render_document(doc, (restored,), (obj.digest,)).count(r"\(" + formula + r"\)") == 1
+
+
+@pytest.mark.parametrize("formula", [
+    r"\begin{array}x\end{array}", r"\begin{array}{}x\end{array}",
+    r"\begin{array}{c|c}x&y\end{array}", r"\begin{array}{cc}x\end{array}",
+    r"\begin{array}{c}x&y\end{array}", r"\begin{array}{ccccccccccc}x\end{array}",
+    r"\begin{array}{@{\input{x}}c}a\end{array}", r"\begin{array}{*{2}{c}}x&y\end{array}",
+    r"\begin{array}{r}\begin{pmatrix}1\end{pmatrix}\end{array}",
+    r"\begin{pmatrix}x&y\\z\end{pmatrix}", r"\begin{aligned}[t]x&=1\end{aligned}",
+    r"\begin{aligned}x&=1&y\end{aligned}", r"\begin{cases}x\end{cases}",
+    r"\begin{matrix}x\\[5pt]y\end{matrix}", r"\begin{matrix}x&\mathrm\end{matrix}",
+    r"\begin{matrix}x&\frac{1}\end{matrix}", r"\begin{matrix}^2\end{matrix}",
+    r"\begin{matrix}x\\\end{matrix}", r"\begin{matrix}{x&y}\end{matrix}",
+    r"\begin{array}{r}\end{array}", r"\begin{document}x\end{document}",
+    r"\begin{equation}x\end{equation}", r"\left\langle x\right\rceil",
+    r"\sum_{\input{file}}", r"\phi\write18{abc}", r"\ell\def\x{y}",
+    r"\csname input\endcsname", r"\usepackage{amsmath}", r"\begin {matrix}1\end {matrix}",
+    r"\begin{matrix}\input{file}\end{matrix}", r"\begin{array}{c}\end{document}\end{array}",
+    "{" * 65 + "x" + "}" * 65, "a" * 8193, r"\begin{matrix}" + r"x\\" * 64 + r"x\end{matrix}",
+])
+def test_native_math_keeps_structural_and_command_guards(formula):
+    with pytest.raises(ValueError):
+        _math(formula)

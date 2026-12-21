@@ -34,8 +34,13 @@ _SYMBOLS = {
     "↔": "leftrightarrow", "⇒": "Rightarrow", "⇔": "Leftrightarrow",
     "⊥": "perp", "∂": "partial", "∇": "nabla",
 }
+# Environment names are complete tokens. Bare begin/end are never commands.
+_MATRICES = ("matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix")
+_ENVIRONMENTS = (*_MATRICES, "cases", "aligned", "array")
+_ENV = "(?:" + "|".join(_ENVIRONMENTS) + ")"
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
-                    r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
+                    rf"\\(?:begin\{{array\}} *\{{(?: *[lcr]){{1,10}} *\}}|(?:begin|end)\{{{_ENV}\}}"
+                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
 # Only the fixed symbol table is shared. Renderer macros and arbitrary
 # command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
@@ -253,19 +258,20 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
     for i, token in enumerate(tokens):
         if token in ("_", "^"):
             previous = after_script.get(i, "")
-            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", r"\begin{bmatrix}")
+            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\")
+                    and not tokens[i - 1].startswith(r"\begin{")
                     and token not in previous and i + 1 < len(tokens), "invalid math script")
             arg = tokens[i + 1]
-            require(arg not in _ARGUMENTS and (arg in _COMMANDS or len(arg) == 1
+            require(arg not in _ARGUMENTS and arg not in _SINGLE and (arg in _COMMANDS or len(arg) == 1
                     and arg not in "_^}&"), "invalid math script argument")
             end = groups.get(i + 1, i + 1)
             require(arg != "{" or end > i + 2, "empty math script")
             after_script[end + 1] = previous + token
         j = i + 1
-        if token in (r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"):
-            # Existing formulas also use an unbraced single token (e.g. \pmb x).
-            require(j < len(tokens) and tokens[j] not in
-                    ("}", "&", "_", "^", r"\\", r"\end{bmatrix}", r"\right")
+        if token in _SINGLE:
+            # Preserve the legacy unbraced single atom (e.g. \pmb x).
+            require(j < len(tokens) and (tokens[j] in _SYMBOL_COMMANDS or
+                    len(tokens[j]) == 1 and tokens[j] not in "}&_^")
                     and groups.get(j) != j + 1, "missing or empty math argument")
         if token == r"\sqrt" and tokens[j:j + 1] == ["["]:
             j += 1
@@ -284,6 +290,7 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
 
 def _math(value: str) -> str:
     validate_text(value, prose=False)
+    require(len(value) <= 8192, "math length limit exceeded")
     require("^^" not in value and bool(value.strip()), "unsupported active math")
     value = _SCRIPT_RUN.sub(_script_group, value)
     tokens = _TOKEN.findall(value)
@@ -292,13 +299,14 @@ def _math(value: str) -> str:
     groups: dict[int, int] = {}
     openings: list[int] = []
     stack: list[str] = []
-    # Track matrix cells; only one non-nested matrix may be active at a time.
-    columns = 0
-    width = 0
+    # A single non-nested alignment. Separators must occur at cell depth.
+    environment = ""
+    columns = width = rows = 0
     cell = False
     i = 0
     while i < len(tokens):
         token = tokens[i]
+        require(len(stack) <= 64, "math depth limit exceeded")
         if token == "{":
             openings.append(i)
             stack.append("}")
@@ -316,22 +324,36 @@ def _math(value: str) -> str:
                     and stack[-1] == "right:" + tokens[i + 1], "unbalanced math delimiter")
             i += 1
             stack.pop()
-        elif token == r"\begin{bmatrix}":
-            require(columns == 0, "nested matrix unsupported")
+        elif token.startswith(r"\begin{"):
+            require(not environment, "nested matrix unsupported")
+            environment, _, spec = token.removeprefix(r"\begin{").partition("}")
+            # The lexer permits only literal l/c/r columns, never TeX preamble code.
+            require(environment != "array" or bool(spec), "invalid array columns")
+            width = 2 if environment == "cases" else 0
+            if spec:
+                width = len(spec.strip()[1:-1].replace(" ", ""))
+            require(environment != "aligned" or tokens[i + 1:i + 2] != ["["],
+                    "optional alignment position unsupported")
             stack.append("matrix")
-            columns, width, cell = 1, 0, False
-        elif token in ("&", r"\\", r"\end{bmatrix}"):
+            columns, rows, cell = 1, 1, False
+        elif token in ("&", r"\\") or token.startswith(r"\end{"):
             require(bool(stack) and stack[-1] == "matrix" and cell, "invalid matrix cell")
             if token == "&":
                 columns += 1
-                # amsmath MaxMatrixCols in the current preamble.
                 require(columns <= 10, "matrix column limit exceeded")
             else:
                 require(width in (0, columns), "inconsistent matrix width")
+                require(environment != "aligned" or columns % 2 == 0, "incomplete alignment pair")
                 width = columns
-                columns = 1
-                if token == r"\end{bmatrix}":
+                if token == r"\\":
+                    rows += 1
+                    require(rows <= 64, "matrix row limit exceeded")
+                    require(tokens[i + 1:i + 2] != ["["], "optional row spacing unsupported")
+                    columns = 1
+                else:
+                    require(token == r"\end{" + environment + "}", "mismatched math environment")
                     stack.pop()
+                    environment = ""
                     columns = 0
             cell = False
         else:
