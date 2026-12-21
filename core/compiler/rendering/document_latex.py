@@ -564,6 +564,10 @@ def _chapter_label(block: ObservedBlock) -> bool:
     return _CHAPTER_LABEL.match(source) is not None and not re.search(r"(?:\.{3,}|…)\s*\d+$", source)
 
 
+# Bibliography is literal, including symbols adjacent to letters or digits.
+_REFERENCE_SYMBOL = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]")
+
+
 def _reference(block: ObservedBlock) -> str:
     """Render visible spans only. Never interpolate link targets or parse prose as math."""
     parts: list[str] = []
@@ -573,7 +577,8 @@ def _reference(block: ObservedBlock) -> str:
             continue
         require(span.kind in ("text", "code"), "unsupported reference span")
         validate_text(span.text, prose=False)
-        text = LatexEscaper.escape(span.text)
+        # Escape source syntax first. The symbol pattern matches no ASCII TeX.
+        text = _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(span.text))
         if "superscript" in span.styles:
             text = r"\textsuperscript{" + text + "}"
         elif "subscript" in span.styles:

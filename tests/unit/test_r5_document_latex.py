@@ -1511,3 +1511,33 @@ def test_native_math_from_preparation_through_restore_and_render(subject, formul
 def test_native_math_keeps_structural_and_command_guards(formula):
     with pytest.raises(ValueError):
         _math(formula)
+
+
+def test_reference_unicode_uses_copyable_symbols_without_parsing_the_title(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    heading = block(0, "heading", level=2, spans=(span("/h", "text", "References"),))
+    entry = block(1, "reference", spans=(
+        span("/a", "text", "[12] Smith. A study of α and β in neural networks. "),
+        span("/b", "text", "αβ2 & 𝑥≤3", target="https://example.org/hidden"),
+        span("/c", "code", r" \input{α} x^2"),
+        span("/d", "text", "β", ("superscript",)),
+    ))
+    evidence = replace(subject[0].evidence, blocks=(heading, entry), assets=())
+    doc = prepare_observed_document(evidence)
+    unit, = doc.require_complete_units()
+    assert unit.block_locator == heading.locator
+    validate_render_inputs(doc, 450)
+    restored = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Referencias"),))
+    tex = render_document(doc, (restored,), (PIN,))
+    alpha = r"\tradSymbol{03b1}{\(\alpha\)}"
+    beta = r"\tradSymbol{03b2}{\(\beta\)}"
+    assert "[12] Smith. A study of " + alpha + " and " + beta + " in neural networks." in tex
+    assert alpha + beta + r"2 \& \tradSymbol{d835dc65}{\(\mathit{x}\)}\tradSymbol{2264}{\(\leq\)}3" in tex
+    assert r"\textbackslash{}input\{" + alpha + r"\} x\textasciicircum{}2" in tex
+    assert r"\textsuperscript{" + beta + "}" in tex
+    assert "example.org" not in tex and r"\input{α}" not in tex
+    bad = replace(entry, spans=(span("/a", "text", "Unsupported ⨀ ⨁ \u2aff"),))
+    with pytest.raises(ValueError, match="unsupported mathematical"):
+        validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(heading, bad))), 450)
