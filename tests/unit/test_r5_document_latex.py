@@ -837,7 +837,8 @@ def test_extended_math_is_not_raw_tex():
     assert _math("∀x∈ℝ") == r"\(\forall x\in\mathbb{R}\)"
     assert _math("𝑨𝓐𝕬") == r"\(\tradBI{A}\tradBC{A}\tradBF{A}\)"
     assert _math("𝛼𝜶") == r"\({\alpha}\boldsymbol{\alpha}\)"
-    for value in (r"\forall", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
+    assert _math(r"\forall") == _math("∀")
+    for value in (r"\unknownsymbol", r"\tradBI{x}", r"\ℝ", r"𝑥\input{file}"):
         with pytest.raises(ValueError):
             _math(value)
 
@@ -1443,3 +1444,14 @@ def test_context_preserves_ambiguous_math_rejection(subject, value):
     paragraph = block(0, "text", spans=(span("/p", "text", raw),))
     with pytest.raises(ValueError, match="ambiguous"):
         prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+
+
+def test_raw_symbol_inventory_is_reviewed_and_matches_unicode():
+    from core.compiler.rendering.document_latex import _SYMBOL_COMMANDS, _SYMBOLS
+
+    # A new renderer mapping must be reviewed before it gains raw input capability.
+    inventory = " ".join(sorted(_SYMBOL_COMMANDS)).encode()
+    assert sha256(inventory).hexdigest() == "c48979d4f7929c2e7543a0f6f67ae25e48604b43505da63a869103fc32f1652b"
+    for char, name in _SYMBOLS.items():
+        if name != "-":
+            assert _math("\\" + name) == _math(char)

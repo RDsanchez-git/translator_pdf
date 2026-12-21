@@ -36,9 +36,8 @@ _SYMBOLS = {
 }
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
                     r"\\(?:begin\{bmatrix\}|end\{bmatrix\}|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
-_COMMANDS = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb", r"\top", r"\cdot", r"\;",
-             *("\\" + name for name in _SYMBOLS.values() if name != "-")}
-# Renderer-owned expansions only. Keep the raw TeX vocabulary above closed.
+# Only the fixed symbol table is shared. Renderer macros and arbitrary
+# command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
                "ϝ": "digamma", "ϱ": "varrho", "ϵ": "epsilon", "ϰ": "varkappa"})
 _SYMBOLS.update(_GREEK)
@@ -138,7 +137,11 @@ def _alphabet(char: str) -> str:
     return f"\\{command}{{{base}}}"
 
 
-_DELIMITERS = {r"\{": r"\}", "(": ")", "[": "]", "|": "|"}
+_DELIMITERS = {
+    r"\{": r"\}", "(": ")", "[": "]", "|": "|",
+    r"\langle": r"\rangle", r"\lceil": r"\rceil", r"\lfloor": r"\rfloor",
+    r"\lvert": r"\rvert", r"\lVert": r"\rVert", r"\vert": r"\vert", r"\Vert": r"\Vert",
+}
 _LOCATOR = re.compile(r"/pages/[0-9]+/blocks/([0-9]+)((?:/content/[0-9]+)*)")
 # Native article/geometry sizes, in mm before orientation is applied.
 _PAPER_DIMENSIONS_MM = {
@@ -226,8 +229,14 @@ _ARGUMENTS = {
     **dict.fromkeys(r"\frac \dfrac \tfrac \binom \overset \underset".split(), 2),
     **dict.fromkeys(r"\sqrt \hat \widehat \bar \vec \dot \ddot \tilde \widetilde \overline \underline \mathbf \mathcal \mathit \mathsf \mathfrak".split(), 1),
 }
-_COMMANDS.update(_ARGUMENTS)
-_COMMANDS.update(r"\sin \cos \tan \log \ln \exp \lim \max \min \sup \inf \det \gcd".split())
+_SYMBOL_COMMANDS = frozenset("\\" + name for name in _SYMBOLS.values() if name != "-")
+_SINGLE = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"}
+_COMMANDS = _SYMBOL_COMMANDS | _SINGLE | _ARGUMENTS.keys() | {
+    r"\lvert", r"\rvert", r"\lVert", r"\rVert", r"\vert", r"\Vert",
+    r"\;", r"\{", r"\}", r"\ldots", r"\dots", r"\hbar", r"\le", r"\ge", r"\ne",
+    r"\sin", r"\cos", r"\tan", r"\log", r"\ln", r"\exp", r"\lim", r"\max", r"\min",
+    r"\sup", r"\inf", r"\det", r"\gcd",
+}
 
 
 def _script_group(match: re.Match[str]) -> str:
