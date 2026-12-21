@@ -307,6 +307,18 @@ def validate_visual_references(unit: ProtectedUnit, spans: tuple[RestoredSpan, .
 
 
 def _intervals(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Reserve contextual literals before a suffix can start a math candidate."""
+    cursor = 0
+    for start, end in prose_math.contextual_literals(text):
+        for left, right, literal in _unreserved(text[cursor:start]):
+            yield cursor + left, cursor + right, literal
+        yield start, end, True
+        cursor = end
+    for left, right, literal in _unreserved(text[cursor:]):
+        yield cursor + left, cursor + right, literal
+
+
+def _unreserved(text: str) -> Iterator[tuple[int, int, bool]]:
     """Merge structural candidates with existing literal and symbol recognition."""
     def simple(start: int, end: int) -> Iterator[tuple[int, int, bool]]:
         for match in _PROSE.finditer(text, start, end):

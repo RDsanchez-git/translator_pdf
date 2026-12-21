@@ -1380,3 +1380,66 @@ def test_references_are_selectable_source_text_without_translation_or_link_targe
         invalid = replace(evidence, blocks=(heading, replace(entry, spans=(bad,))))
         with pytest.raises(ValueError):
             validate_render_inputs(prepare_observed_document(invalid), 450)
+
+
+@pytest.mark.parametrize(("name", "citation", "factor"), [
+    ("ROUGE-1/2/L", "[45]", "11×"), ("FMLM+", "[49]", "5.8×"),
+    ("QZTR-7/B+", "[128]", "3.75×"), ("XK-4.1", "[3, 15–19]", "42×"),
+    ("S-FLM", "[50]", "16×"), ("C++", "[8-10]", "2×"),
+])
+def test_contextual_literals_from_capture_to_tex(subject, name, citation, factor):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    raw = f"Compare {name} {citation} with {factor} fewer steps and x×3."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", name), ("literal", citation), ("literal", factor), ("math", "x×3")]
+    assert all(raw[p.selection.start:p.selection.end] == p.raw for p in unit.pieces)
+    obj = prepare_objective(unit)
+    reply = "Comparamos {v0} {v1} con {v2} menos pasos y {v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert f"{name} {citation} con {factor} menos pasos" in tex
+    with pytest.raises(ValueError, match="protected occurrence"):
+        restore_objective(obj, reply.replace("{v1}", "{v0}"), obj.digest)
+
+
+@pytest.mark.parametrize("raw", [
+    "A[45]", "x + [2]", "matrix [1, 2]", "range [1,2]", "X = [0,1]", "[1,2;3,4]",
+    "x [45]", "A/B testing", "ABC+ x = y", "AI-based tools", "AB-2 = x", "x + XY-3 [12]",
+    "11×3", "11×x", "2× sin(x)", "2× log x", "3×10^5", "x = 11× fewer", "x × 2× faster",
+    "See [45] + x", "See [12,]", "See [4]²", "See [12] [1,2;3,4]",
+])
+def test_context_does_not_claim_operands_or_malformed_citations(raw):
+    from core.chunking.prose_math import contextual_literals
+
+    assert not list(contextual_literals(raw))
+
+
+def test_context_repeated_citations_and_multipliers(subject):
+    raw = "See studies [3, 5–7] and Smith et al. [8]. We improved by 16×. See studies [3, 5–7]."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.raw, p.occurrence) for p in unit.pieces if p.kind == "literal"] == [
+        ("[3, 5–7]", 0), ("[8]", 1), ("16×", 2), ("[3, 5–7]", 3)]
+
+
+@pytest.mark.parametrize("formula", ["11×3", "11×x", "2× sin(x)", "3×10^5", "[1,2;3,4]", "T_i_j = 0"])
+def test_context_keeps_complete_math_between_literals(subject, formula):
+    raw = f"Use QZ-7/B+ [12] to compute {formula} with 3× fewer steps."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    assert [(p.kind, p.raw) for p in unit.pieces if p.kind != "text"] == [
+        ("literal", "QZ-7/B+"), ("literal", "[12]"), ("math", formula), ("literal", "3×")]
+
+
+@pytest.mark.parametrize("value", ["ABC+ x = y", "X = [0,1]", "x + [2]", "2× log x"])
+def test_context_preserves_ambiguous_math_rejection(subject, value):
+    raw = f"See studies [4] and compute {value} today."
+    paragraph = block(0, "text", spans=(span("/p", "text", raw),))
+    with pytest.raises(ValueError, match="ambiguous"):
+        prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
