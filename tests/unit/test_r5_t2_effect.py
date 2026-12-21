@@ -45,6 +45,8 @@ def stream(session, text="Una base de {v0}."):
          "prompt": prompt.decode(), "model": effect._model(),
          "timings": {"predicted_n": 2, "prompt_n": count, "cache_n": 0}},
     ]
+    if not body["stream"]:
+        return json.dumps(dict(events[-1], content=text, tokens=[123, 248046])).encode()
     return b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
 
 
@@ -63,7 +65,7 @@ def run(session, monkeypatch, text="Una base de {v0}."):
     folder = reservation.directory
     closure = {"effect": effect.effect_digest(session[0]),
                "started_sha256": prep.sha((folder / "STARTED.json").read_bytes()),
-               "transport_sha256": prep.sha((folder / "transport.sse").read_bytes()),
+               "transport_sha256": prep.sha((folder / "transport.json").read_bytes()),
                "worker_returncode": 0, "active_processes_at_return": 0,
                "active_processes_before_close": 0, "server_stopped": True,
                "job_closed": True, "errors": [], "http_status": 200}
@@ -133,7 +135,7 @@ def test_confirm_and_recover_without_replay(session, monkeypatch):
         effect.confirm(*session[:4], closure)
     with pytest.raises(FileExistsError):
         reserve(session)
-    (reservation.directory / "transport.sse").write_bytes(b"changed")
+    (reservation.directory / "transport.json").write_bytes(b"changed")
     with pytest.raises(ValueError):
         effect.recover(*session)
 
@@ -169,6 +171,7 @@ def test_incomplete_closure(session, monkeypatch, field, value):
     lambda raw: raw.rstrip(),
 ])
 def test_sse_rejection(session, change):
+    session = (effect._legacy_request(session[0]), *session[1:])
     with pytest.raises(ValueError):
         parse_response(change(stream(session)), session[0].body, session[3], effect._model())
 
@@ -187,7 +190,7 @@ def test_real_loopback_exact_bytes(session, tmp_path):
             received.append((self.path, self.headers["Content-Type"],
                              self.headers["Authorization"], data))
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -196,7 +199,7 @@ def test_real_loopback_exact_bytes(session, tmp_path):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            target = tmp_path / "received.sse"
+            target = tmp_path / "received.json"
             send_once(server.server_address[1], "synthetic", body, target,
                       lambda: checks.append(True), lambda: stops.append(True))
             assert received == [("/completion", "application/json", "Bearer synthetic", body)]
@@ -210,6 +213,7 @@ def test_real_loopback_exact_bytes(session, tmp_path):
 
 @pytest.mark.parametrize("premature", [248044, 248046, 248063, 248064, 248065])
 def test_premature_eog(session, premature):
+    session = (effect._legacy_request(session[0]), *session[1:])
     first, end, terminal = [json.loads(line[6:]) for line in stream(session).splitlines() if line]
     early = dict(end, tokens=[premature], tokens_predicted=2)
     following = dict(first, tokens=[456], content=" Sigue.", tokens_predicted=3)
@@ -224,7 +228,7 @@ def test_premature_eog(session, premature):
 
 @pytest.mark.parametrize("framing", ["length", "chunked"])
 def test_incomplete_http_framing(session, tmp_path, framing):
-    """A complete SSE terminal does not establish HTTP body completion."""
+    """A complete JSON object does not establish HTTP body completion."""
     body, raw = session[0].body, stream(session)
     assert parse_response(raw, body, session[3], effect._model()) == "Una base de {v0}."
     received = []
@@ -236,7 +240,7 @@ def test_incomplete_http_framing(session, tmp_path, framing):
         def do_POST(self):
             received.append(self.rfile.read(int(self.headers["Content-Length"])))
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", "application/json")
             self.send_header("Connection", "close")
             if framing == "length":
                 self.send_header("Content-Length", str(len(raw) + 1))
@@ -252,7 +256,7 @@ def test_incomplete_http_framing(session, tmp_path, framing):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            target = tmp_path / "incomplete.sse"
+            target = tmp_path / "incomplete.json"
             with pytest.raises(RuntimeError, match="completion transport failed") as error:
                 send_once(server.server_address[1], "synthetic", body, target,
                           lambda: None, lambda: stops.append(True))
@@ -302,7 +306,7 @@ def test_retake_confirm_recover_preserves_first_attempt(session, monkeypatch):
     folder = resumed.directory
     closure = {"effect": effect.effect_digest(first.request),
                "started_sha256": prep.sha((folder / "STARTED.json").read_bytes()),
-               "transport_sha256": prep.sha((folder / "transport.sse").read_bytes()),
+               "transport_sha256": prep.sha((folder / "transport.json").read_bytes()),
                "worker_returncode": 0, "active_processes_at_return": 0,
                "active_processes_before_close": 0, "server_stopped": True,
                "job_closed": True, "errors": [], "http_status": 200}
@@ -422,3 +426,75 @@ def test_legacy_confirmed_recovery_remains_readable(session, monkeypatch):
     (reservation.directory / "ENTRY.json").unlink()
     (reservation.directory / "attempt.json").unlink()
     assert any(s.kind == "math" for s in effect.recover(*session).spans)
+
+
+def test_native_json_buffered_unicode(session):
+    body, prompt = session[0].body, session[3]
+    text = "Tabla {v0}. †: α, β, 🙂"
+    event = json.loads(stream(session, text))
+    event.update(tokens=[123, 618, 254, 25, 248046], tokens_predicted=5)
+    event["timings"]["predicted_n"] = 5
+    raw = json.dumps(event, ensure_ascii=False).encode()
+    assert parse_response(raw, body, prompt, effect._model()) == text
+    event["tokens"].pop(1)
+    with pytest.raises(ValueError, match="terminal counters"):
+        parse_response(json.dumps(event).encode(), body, prompt, effect._model())
+
+
+@pytest.mark.parametrize("patch", [
+    {"tokens": [True, 248046]}, {"tokens": [-1, 248046]}, {"tokens": [248320, 248046]},
+    {"tokens": [248044, 248046]}, {"tokens": [123, 456]}, {"tokens": None},
+    {"tokens_predicted": 3}, {"tokens_evaluated": 0}, {"truncated": True},
+    {"stop_type": "limit"}, {"stop": False}, {"stopping_word": ""}, {"index": False},
+    {"id_slot": False}, {"content": None}, {"content": "\ud800"}, {"content": "�"},
+    {"error": {}}, {"model": "another"}, {"prompt": "other"},
+])
+def test_native_json_rejects_invalid_terminal(session, patch):
+    event = dict(json.loads(stream(session)), **patch)
+    with pytest.raises(ValueError):
+        parse_response(json.dumps(event).encode(), session[0].body, session[3], effect._model())
+
+
+def test_no_format_fallback_or_ambiguous_json(session):
+    raw = stream(session)
+    legacy = (effect._legacy_request(session[0]), *session[1:])
+    for bad in (raw[:-1], raw + raw, b'{"index":0,' + raw[1:], b'{"x":NaN,' + raw[1:],
+                raw.replace(b'"stream": false', b'"stream": true'),
+                raw.replace(b'"cache_n": 0', b'"cache_n": false'), stream(legacy)):
+        with pytest.raises(ValueError):
+            parse_response(bad, session[0].body, session[3], effect._model())
+    with pytest.raises(ValueError):
+        parse_response(raw, legacy[0].body, session[3], effect._model())
+
+
+def test_historical_sse_recovery_and_replay_guard(session):
+    current, _, _, prompt, objective = session
+    old = effect._legacy_request(current)
+    assert old.body == current.body.replace(b'"stream": false', b'"stream": true')
+    mandate = effect._json(effect.mandate_fields(old))
+    legacy = old, mandate, prep.sha(mandate), prompt, objective
+    folder = effect._location(old)
+    folder.mkdir(parents=True)
+    assert effect._authority_request(current) == old
+    with pytest.raises(ValueError, match="read-only"):
+        reserve(session)
+    assert not effect._location(current).exists()
+    started = effect._json({"state": "STARTED", **effect._binding(old, mandate)})
+    raw = stream(legacy)
+    for name, data in (("request.json", old.body), ("mandate.json", mandate),
+                       ("attempt.json", effect._json(effect._attempt(old, mandate))),
+                       ("ENTRY.json", effect._entered(old, mandate)),
+                       ("STARTED.json", started), ("transport.sse", raw)):
+        (folder / name).write_bytes(data)
+    closure = {"effect": effect.effect_digest(old), "started_sha256": prep.sha(started),
+               "transport_sha256": prep.sha(raw), "worker_returncode": 0,
+               "active_processes_at_return": 0, "active_processes_before_close": 0,
+               "server_stopped": True, "job_closed": True, "errors": [], "http_status": 200}
+    effect.confirm(*legacy[:4], closure)
+    assert any(s.kind == "math" for s in effect.recover(*legacy).spans)
+    (folder / "transport.json").write_bytes(stream(session))
+    with pytest.raises(ValueError, match="unexpected transport"):
+        effect.recover(*legacy)
+    effect._location(current).mkdir()
+    with pytest.raises(ValueError, match="conflicting"):
+        effect._authority_request(current)

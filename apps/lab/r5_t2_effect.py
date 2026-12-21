@@ -5,7 +5,7 @@ closure; these functions do not make a JSON assertion proof of that closure.
 No deletion, reset, alternative output directory or automatic replay.
 """
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 import re
@@ -116,6 +116,7 @@ class ReservedEffect:
 def reserve(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str) -> ReservedEffect:
     """Reserve even before server startup; any partial reservation blocks replay."""
     _validate(request, mandate, expected_mandate_sha)
+    _require_json(request)
     folder = _location(request)
     _directory(folder.parent.parent)
     folder.parent.mkdir(exist_ok=True)
@@ -139,8 +140,52 @@ def _exists(path: Path) -> bool:
     return True
 
 
+def _legacy_request(request: PreparedRequest) -> PreparedRequest:
+    body = json.loads(request.body)
+    body["stream"] = True
+    return replace(request, body=json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+def _authority_request(request: PreparedRequest) -> PreparedRequest:
+    """An existing SSE reservation, even incomplete, still owns this objective."""
+    legacy = _legacy_request(request)
+    if not _exists(_location(legacy)):
+        return request
+    require(not _exists(_location(request)), "conflicting JSON and SSE reservations")
+    return legacy
+
+
+def authority_requests(
+    document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...], vocabulary_json: bytes,
+    mandates: tuple[tuple[bytes, str], ...] | None = None,
+) -> tuple[PreparedRequest, ...]:
+    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    if mandates is not None:
+        # Authenticate the complete set before consulting even a legacy directory.
+        require(len(mandates) == len(requests), "document mandate coverage mismatch")
+        for request, (raw, pin) in zip(requests, mandates, strict=True):
+            require(sha(raw) == pin, "mandate pin differs")
+            value = json.loads(raw)
+            if isinstance(value, dict) and value.get("candidate") != request.digest:
+                request = _legacy_request(request)
+            _validate(request, raw, pin, allow_retake=True)
+    return tuple(_authority_request(r) for r in requests)
+
+
+def _require_json(request: PreparedRequest) -> None:
+    require(json.loads(request.body)["stream"] is False and _authority_request(request) == request,
+            "legacy SSE reservation is read-only")
+
+
+def transport_path(folder: Path, request: PreparedRequest) -> Path:
+    legacy = json.loads(request.body)["stream"]
+    name, other = ("transport.sse", "transport.json") if legacy else ("transport.json", "transport.sse")
+    require(not _exists(folder / other), "unexpected transport artifact")
+    return folder / name
+
+
 def _no_effect_artifacts(folder: Path) -> None:
-    require(not any(_exists(folder / name) for name in ("STARTED.json", "transport.sse", "receipt.json")),
+    require(not any(_exists(folder / name) for name in ("STARTED.json", "transport.sse", "transport.json", "receipt.json")),
             "effect artifacts contradict NOT_STARTED")
 
 
@@ -180,6 +225,7 @@ def retake(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
     previous = _validate(request, mandate, expected_mandate_sha, allow_retake=True)
     if previous is None:
         raise ValueError("retake mandate required")
+    _require_json(request)
     required = _first_closure(request, previous)
     require(type(available_ram) is int and available_ram >= required, "RAM guard not remediated")
     folder = _location(request) / "retake"
@@ -235,11 +281,12 @@ def dispatch(reservation: ReservedEffect, port: int, key: str,
     """Called only inside the authorized supervised worker after effective admission."""
     request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
     require(_verify_files(request, mandate, folder), "attempt protocol missing")
+    _require_json(request)
     check()
     _write(folder / "ENTRY.json", _entered(request, mandate))
     _no_effect_artifacts(folder)
     _write(folder / "STARTED.json", _json({"state": "STARTED", **_binding(request, mandate)}))
-    send_once(port, key, request.body, folder / "transport.sse", check, stop)
+    send_once(port, key, request.body, transport_path(folder, request), check, stop)
 
 
 def _started(request: PreparedRequest, mandate: bytes, folder: Path) -> bytes:
@@ -258,7 +305,7 @@ def _observe(request: PreparedRequest, mandate: bytes, prompt: bytes, closure: d
         require(read_regular(folder / "ENTRY.json") == _entered(request, mandate), "ENTRY differs")
     started = _started(request, mandate, folder)
     require(sha(prompt) == request.prompt_sha256, "prompt differs")
-    raw = read_regular(folder / "transport.sse")
+    raw = read_regular(transport_path(folder, request))
     expected = {"effect": effect_digest(request), "started_sha256": sha(started),
                 "transport_sha256": sha(raw), "worker_returncode": 0,
                 "active_processes_at_return": 0, "active_processes_before_close": 0,
@@ -281,7 +328,7 @@ def confirm(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
     previous = _validate(request, mandate, expected_mandate_sha, allow_retake=True)
     folder = _location(request) / "retake" if previous is not None else _location(request)
     _, receipt = _observe(request, mandate, prompt, closure, folder)
-    with (folder / "transport.sse").open("r+b") as stream:
+    with (transport_path(folder, request)).open("r+b") as stream:
         os.fsync(stream.fileno())
     _write_receipt(folder / "receipt.json", _json(receipt))
 
@@ -332,7 +379,7 @@ def _admit_selection(
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
     selection: tuple[str, ...] | None, *, allow_selected_retake: bool = False,
 ) -> tuple[tuple[PreparedRequest, ...], tuple[int, ...]]:
-    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    requests = authority_requests(document, measurements, vocabulary_json, mandates)
     indices = _selected_indices(requests, selection)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     selected = set(indices)
@@ -372,7 +419,7 @@ def dispatch_document(
             stop()
 
     try:
-        complete = prepare_document_requests(document, measurements, vocabulary_json)
+        complete = authority_requests(document, measurements, vocabulary_json)
         indices = _selected_indices(complete, selection)
         requests = tuple(complete[i] for i in indices)
         # Validate even the last reservation before the first possible send.
@@ -386,9 +433,9 @@ def dispatch_document(
             dispatch(reservation, port, key, check, stop_once)
             request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
             _started(request, mandate, folder)
-            raw = read_regular(folder / "transport.sse")
+            raw = read_regular(transport_path(folder, request))
             parse_response(raw, request.body, prompt, _model())
-            with (folder / "transport.sse").open("r+b") as stream:
+            with (transport_path(folder, request)).open("r+b") as stream:
                 os.fsync(stream.fileno())
             observed.append(sha(raw))
             check()
@@ -416,7 +463,7 @@ def confirm_document(
     require(closure == expected
             and all(type(closure[k]) is type(v) for k, v in expected.items()),
             "document supervision closure mismatch")
-    complete = prepare_document_requests(document, measurements, vocabulary_json)
+    complete = authority_requests(document, measurements, vocabulary_json)
     indices = _selected_indices(complete, selection)
     requests = tuple(complete[i] for i in indices)
     objectives = prepare_document_objectives(document)
@@ -443,7 +490,7 @@ def confirm_document(
             pending.append((reservation, receipt_bytes))
 
     for reservation, _ in pending:
-        with (reservation.directory / "transport.sse").open("r+b") as stream:
+        with (transport_path(reservation.directory, reservation.request)).open("r+b") as stream:
             os.fsync(stream.fileno())
     for reservation, receipt_bytes in pending:
         _write_receipt(reservation.directory / "receipt.json", receipt_bytes)
@@ -465,6 +512,7 @@ def reserve_document(
                          for i in indices)
     for i, previous in zip(indices, predecessors, strict=True):
         request = requests[i]
+        _require_json(request)
         folder = _location(request)
         _directory(folder.parent.parent)
         if _exists(folder.parent):
@@ -492,7 +540,7 @@ def recover_document(
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
 ) -> tuple[RestoredUnit, ...]:
     """Recover a complete confirmed document, without reservation or dispatch."""
-    requests = prepare_document_requests(document, measurements, vocabulary_json)
+    requests = authority_requests(document, measurements, vocabulary_json, mandates)
     objectives = prepare_document_objectives(document)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     require(len({effect_digest(request) for request in requests}) == len(requests),

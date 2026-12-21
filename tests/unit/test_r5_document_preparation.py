@@ -342,7 +342,7 @@ def test_dispatch_document_then_confirm_after_closure(reserved_document, monkeyp
         index = len(calls)
         reservation, _ = reservations[index]
         assert (port, key, body, target) == (
-            12345, "synthetic", reservation.request.body, reservation.directory / "transport.sse")
+            12345, "synthetic", reservation.request.body, reservation.directory / "transport.json")
         assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
         assert (reservation.directory / "STARTED.json").is_file()
         calls.append(body)
@@ -392,7 +392,7 @@ def test_dispatch_document_preflights_all_reservations(reserved_document, monkey
     elif mutation == "last_entered":
         (reservations[-1][0].directory / "ENTRY.json").write_bytes(b"partial entry")
     else:
-        (reservations[-1][0].directory / "transport.sse").write_bytes(b"partial response")
+        (reservations[-1][0].directory / "transport.json").write_bytes(b"partial response")
     calls, stops = [], []
     monkeypatch.setattr(effect, "send_once", lambda *args: calls.append(args[2]))
     with pytest.raises(ProtectedUnitError, match=reason):
@@ -426,7 +426,7 @@ def test_document_dispatch_stops_without_replay(reserved_document, monkeypatch, 
                                  "synthetic", check, lambda: stops.append(True))
     assert calls == [r.request.body for r, _ in reservations[:2]]
     assert stops == [True]
-    assert all((r.directory / "transport.sse").is_file() for r, _ in reservations[:2])
+    assert all((r.directory / "transport.json").is_file() for r, _ in reservations[:2])
     assert not (reservations[-1][0].directory / "ENTRY.json").exists()
     assert all(not (r.directory / "receipt.json").exists() for r, _ in reservations)
     with pytest.raises(ProtectedUnitError, match="already entered"):
@@ -493,7 +493,7 @@ def test_confirm_document_preflights_entire_set(reserved_document, monkeypatch, 
     elif mutation == "boolean_returncode":
         closure["worker_returncode"] = False
     elif mutation == "last_stream":
-        (last / "transport.sse").write_bytes(b"changed")
+        (last / "transport.json").write_bytes(b"changed")
     else:
         (last / "receipt.json").write_bytes(b"existing receipt")
     with pytest.raises(ProtectedUnitError, match=reason):
@@ -1545,7 +1545,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
                         with (self.folder / "000003.observation.json").open("ab") as stream:
                             stream.write(b" ")
                     elif failure == "transport":
-                        with (effect._location(requests[-1]) / "transport.sse").open("ab") as stream:
+                        with (effect._location(requests[-1]) / "transport.json").open("ab") as stream:
                             stream.write(b" ")
                     elif failure == "inventory":
                         (self.folder / "unexpected.json").touch()
@@ -1826,7 +1826,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
             with (generation / "000003.observation.json").open("ab") as stream:
                 stream.write(b" ")
         elif failure == "reconcile_transport":
-            with (effect._location(requests[-1]) / "transport.sse").open("ab") as stream:
+            with (effect._location(requests[-1]) / "transport.json").open("ab") as stream:
                 stream.write(b" ")
         elif failure == "reconcile_receipt":
             (effect._location(requests[0]) / "receipt.json").write_bytes(b"{}")

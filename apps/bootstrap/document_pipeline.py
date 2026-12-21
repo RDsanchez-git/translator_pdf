@@ -393,7 +393,7 @@ def run_configured_pdf(
 
         stage = "generation"
         generation = work / stage
-        requests = prep.prepare_document_requests(document, measured, vocabulary_json)
+        requests = effect.authority_requests(document, measured, vocabulary_json)
         require(bool(requests), "no admitted translation objectives")
         ordinary = tuple((raw, prep.sha(raw)) for raw in
                          (effect._json(effect.mandate_fields(r)) for r in requests))

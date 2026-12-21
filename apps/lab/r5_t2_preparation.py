@@ -281,11 +281,11 @@ def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_j
     expected_prompt = _native_prompt(objective)
     require(prompt == expected_prompt, "native prompt/ objective mismatch")
     ids = _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary())
-    # Same body as the accredited R3/R5 T2 path, serialized once for later custody.
+    # Native JSON retains IDs buffered across incomplete UTF-8 characters.
     body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
             "top_k": 0, "top_p": 1.0, "min_p": 0.0, "repeat_penalty": 1.0,
             "presence_penalty": 0.0, "frequency_penalty": 0.0, "dry_multiplier": 0.0,
-            "ignore_eos": False, "stop": ["<|im_end|>"], "cache_prompt": False, "stream": True,
+            "ignore_eos": False, "stop": ["<|im_end|>"], "cache_prompt": False, "stream": False,
             "return_tokens": True, "n_cmpl": 1, "id_slot": 0, "n_probs": 0}
     encoded = json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return PreparedRequest(objective.digest, profile_digest(), sha(prompt),

@@ -107,7 +107,7 @@ def test_editorial_change_preserves_confirmed_identity(confirmed_document):
     assert snapshot(folder) == before and len(calls) == 1
 
 
-@pytest.mark.parametrize("name", ["receipt.json", "transport.sse", "STARTED.json", "request.json"])
+@pytest.mark.parametrize("name", ["receipt.json", "transport.json", "STARTED.json", "request.json"])
 @pytest.mark.parametrize("missing", [True, False])
 def test_missing_or_changed_confirmation_rejected(confirmed_document, name, missing):
     args, folder, calls = confirmed_document
