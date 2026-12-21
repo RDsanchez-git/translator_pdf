@@ -6,10 +6,12 @@ import json
 import math
 import re
 import struct
+import unicodedata
 import zlib
 from dataclasses import replace
 from collections.abc import Mapping
 
+from core.chunking.document_preparation import boundary_pin, page_boundaries
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
@@ -440,6 +442,52 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
     return tuple(assets)
 
 
+def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[str, ...]:
+    """Corroborate both edges from source glyphs, never from generated Markdown."""
+    pairs = page_boundaries(blocks)
+    if not pairs:
+        return ()
+    import pypdfium2 as pdfium
+
+    def normalized(text: str) -> str:
+        return " ".join(unicodedata.normalize("NFKC", text).split())
+
+    # Exclude only observed running matter from the gap between paragraphs.
+    headers: dict[int, float] = {}
+    footers: dict[int, float] = {}
+    for b in blocks:
+        if b.bbox and b.role == "header":
+            headers[b.page_number] = max(headers.get(b.page_number, 0.), b.bbox[3])
+        if b.bbox and b.role in ("footer", "page_number"):
+            footers[b.page_number] = min(footers.get(b.page_number, 1.), b.bbox[1])
+    source_pin = hashlib.sha256(source).hexdigest()
+    pins: list[str] = []
+    with pdfium.PdfDocument(source) as doc:
+        for i, j in pairs.items():
+            for index in (j, i):
+                block = blocks[index]
+                if block.bbox is None:
+                    break
+                x, y, right, bottom = block.bbox
+                with closing(doc[block.page_number - 1]) as page, closing(page.get_textpage()) as layer:
+                    w, h = page.get_size()
+                    physical = normalized(layer.get_text_bounded(x*w, (1-bottom)*h, right*w, (1-y)*h))
+                    start, stop = ((bottom, footers.get(block.page_number, 1.)) if index == j
+                                   else (headers.get(block.page_number, 0.), y))
+                    # Inset two points to avoid glyphs touching a rounded region edge.
+                    if (stop - start)*h > 4 and layer.get_text_bounded(
+                            0, (1-stop)*h + 2, w, (1-start)*h - 2).strip():
+                        break
+                expected = normalized("".join(s.text for s in block.spans))
+                # Interior line wrapping or ligatures need not match away from the join.
+                if len(expected) < 16 or not (physical.endswith(expected[-80:]) if index == j
+                                              else physical.startswith(expected[:80])):
+                    break
+            else:
+                pins.append(boundary_pin(source_pin, blocks[j], blocks[i]))
+    return tuple(pins)
+
+
 def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
                         source_pdf: bytes, receipt_json: bytes, expected_receipt_sha256: str,
                         native_json: bytes, official_json: bytes,
@@ -513,4 +561,4 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
              "unassociated asset references")
     materialized += _code_assets(source_pdf, observations)
     return ExtractionEvidence(profile, source, receipt, native, official, pages,
-                              tuple(observations), materialized)
+                              tuple(observations), materialized, _pdf_boundaries(source_pdf, tuple(observations)))

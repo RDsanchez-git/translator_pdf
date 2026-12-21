@@ -80,3 +80,4 @@ class ExtractionEvidence:
     pages: tuple[ObservedPage, ...]
     blocks: tuple[ObservedBlock, ...]
     assets: tuple[DerivedAsset, ...]
+    pdf_boundaries: tuple[str, ...] = ()

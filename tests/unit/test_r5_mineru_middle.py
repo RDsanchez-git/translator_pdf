@@ -51,9 +51,11 @@ def _fixture(*, page_count=1, rotation=0):
     return pdf, middle
 
 
-def _kwargs(pdf, middle, *, mutate_official=None, mutate_receipt=None, asset=b"synthetic asset bytes"):
+def _kwargs(pdf, middle, *, mutate_official=None, mutate_receipt=None, asset=b"synthetic asset bytes",
+            image_at=(0, 1, 1)):
     official = json.loads(_encode(middle))
-    official["pages"][0]["blocks"][1]["content"][1]["image_path"] = "images/figure.jpg"
+    page, group, body = image_at
+    official["pages"][page]["blocks"][group]["content"][body]["image_path"] = "images/figure.jpg"
     if mutate_official:
         mutate_official(official)
     assets = {"images/figure.jpg": asset}
@@ -527,3 +529,127 @@ def test_reference_list_inherits_native_subtype_without_leaking_to_other_lists()
     assert [u.block_locator for u in doc.require_complete_units()] == [
         "/pages/0/blocks/0", "/pages/0/blocks/1/content/0", "/pages/0/blocks/2",
         "/pages/0/blocks/4/content/3/content/0", "/pages/0/blocks/5/content/0"]
+
+
+def _boundary_case(nested, head="The new procedure requires", tail="both measurements to be accurate."):
+    with fitz.open() as pdf:
+        for y, text in [(680, head), (90, tail)]:
+            pdf.new_page(width=612, height=792).insert_text((72, y), text)
+        source = pdf.tobytes()
+    _, middle = _fixture(page_count=2)
+
+    def prose(kind, index, y, text):
+        return dict(type=kind, index=index, bbox=[.1, y, .9, y + .06],
+                    content=[dict(type="text", content=text)])
+
+    middle["pages"][0]["blocks"] = [prose("text", 0, .82, head), prose("page_number", 1, .92, "8")]
+    kind = "table" if nested else "chart"
+    box = [.1, .25, .9, .48]
+    body = dict(type=kind + "_body", index=1, bbox=box, content="")
+    label = prose(kind + "_caption", 2, .5, "Table 2: Example." if nested else "Figure 2: Example.")
+    group = dict(type=kind, index=1, bbox=box, content=[body, label])
+    if nested:
+        group["content"].insert(0, prose("table_caption", 0, .08, tail))
+        blocks = [group]
+    else:
+        blocks = [group, dict(prose("text", 3, .08, tail), continues_prev=True)]
+    middle["pages"][1]["blocks"] = blocks
+    return source, middle, dict(image_at=(1, 0, int(nested)), asset=b"\xff\xd8\xfftest\xff\xd9")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_pdf_boundary_survives_snapshot_and_renders_once(nested):
+    from dataclasses import replace
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import render_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    source, middle, options = _boundary_case(nested)
+    evidence = adapt_mineru_middle(**_kwargs(source, middle, **options))
+    assert len(evidence.pdf_boundaries) == 1
+    doc = prepare_observed_document(evidence)
+    assert decode_document(*encode_document(doc)) == doc
+    assert any("recuperada" in w for w in doc.scientific_problems) == nested
+    first, caption = doc.require_complete_units()
+    assert first.members == (evidence.blocks[0].locator, evidence.blocks[3 if nested else -1].locator)
+    a, b = map(prepare_objective, (first, caption))
+    assert "requires both measurements" in a.user_message
+    label = "Tabla" if nested else "Figura"
+    restored = (restore_objective(a, "El procedimiento requiere ambas mediciones.", a.digest),
+                restore_objective(b, label + " {v0}: Ejemplo.", b.digest))
+    tex = render_document(doc, restored, (a.digest, b.digest))
+    assert tex.count("ambas mediciones") == tex.count("Ejemplo.") == tex.count("includegraphics") == 1
+    assert tex.index("ambas mediciones") < tex.index("includegraphics") < tex.index("Ejemplo.")
+    with pytest.raises(ValueError, match="invalid PDF boundary"):
+        prepare_observed_document(replace(evidence, pdf_boundaries=("0" * 64,)))
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_pdf_boundary_requires_both_physical_fragments(nested, side):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    source, middle, options = _boundary_case(nested)
+    left, right = (p["blocks"] for p in middle["pages"])
+    block = left[0] if side == "left" else (right[0]["content"][0] if nested else right[-1])
+    block["content"][0]["content"] = "a different sentence requires" if side == "left" else "unrelated prose from another page."
+    evidence = adapt_mineru_middle(**_kwargs(source, middle, **options))
+    assert not evidence.pdf_boundaries
+    with pytest.raises(ValueError, match="unresolved"):
+        prepare_observed_document(evidence).require_complete_units()
+
+
+@pytest.mark.parametrize("head,tail", [
+    ("The procedure is finished.", "another sentence follows."),
+    ("The procedure is incom-", "plete without further testing."),
+    ("The procedure requires", "Independent observations follow."),
+    ("The procedure requires", "table 5: Independent values."),
+])
+def test_no_reclassification_of_caption_by_position_alone(head, tail):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    source, middle, options = _boundary_case(True, head, tail)
+    evidence = adapt_mineru_middle(**_kwargs(source, middle, **options))
+    assert not evidence.pdf_boundaries
+    assert prepare_observed_document(evidence).blocks[3].decision.action == "translate"
+
+
+@pytest.mark.parametrize("problem", ["column", "overlap", "heading", "missing", "interposed"])
+def test_no_join_across_barriers(problem):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    source, middle, options = _boundary_case(False)
+    left, right = (p["blocks"] for p in middle["pages"])
+    if problem == "column":
+        left[0]["bbox"][2] = right[1]["bbox"][2] = .45
+    elif problem == "overlap":
+        right[1]["bbox"][3] = .31
+    elif problem == "missing":
+        right[1].pop("bbox")
+        with pytest.raises(EvidenceError, match="region"):
+            adapt_mineru_middle(**_kwargs(source, middle, **options))
+        return
+    else:
+        right.insert(1, dict(type="paragraph_title" if problem == "heading" else "text",
+                             index=2, bbox=[.1, .16, .9, .20], content=[dict(type="text", content="Barrier")]))
+        if problem == "heading":
+            right[1]["level"] = 2
+    evidence = adapt_mineru_middle(**_kwargs(source, middle, **options))
+    assert not evidence.pdf_boundaries
+    assert prepare_observed_document(evidence).blocks[-1].decision.action == "unresolved"
+
+
+
+@pytest.mark.parametrize("page,y", [(0, 715), (1, 50)])
+def test_pdf_only_intervening_text_prevents_join(page, y):
+    from core.chunking.document_preparation import prepare_observed_document
+
+    source, middle, options = _boundary_case(True)
+    with fitz.open(stream=source, filetype="pdf") as pdf:
+        pdf[page].insert_text((72, y), "Independent heading missing from the capture")
+        source = pdf.tobytes()
+    evidence = adapt_mineru_middle(**_kwargs(source, middle, **options))
+    assert not evidence.pdf_boundaries
+    with pytest.raises(ValueError, match="unresolved"):
+        prepare_observed_document(evidence).require_complete_units()
