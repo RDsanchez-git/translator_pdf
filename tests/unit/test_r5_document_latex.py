@@ -176,7 +176,6 @@ def test_canonical_page_and_caption(subject):
     ("footer", r"{\footnotesize\textit{Pie de origen: }", r"\par}"),
     ("aside", r"{\footnotesize\textit{Anotación lateral de origen: }", r"\par}"),
     ("footnote", r"{\footnotesize ", r"\par}"),
-    ("reference", "", r"\par"),
     ("text", "", r"\par"),
 ])
 def test_role_presentation_preserves_restored_content(subject, role, prefix, suffix):
@@ -1345,3 +1344,39 @@ def test_book_running_chapter_footer_stays_in_footer(subject):
     tex = render_document(doc, (row,), (PIN,), document_class="book")
     assert r"\chapter*" not in tex
     assert "Capítulo 5: Aprendizaje" in tex.split(r"\begin{sourcefooter}")[1].split(r"\end{sourcefooter}")[0]
+
+
+def test_references_are_selectable_source_text_without_translation_or_link_targets(subject):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    evidence = subject[0].evidence
+    heading = block(0, "heading", level=2, spans=(span("/h", "text", "References"),))
+    entry = block(1, "reference", spans=(
+        span("/a", "text", "[45] Smith & Pérez. ROUGE-1/2/L [45]. "),
+        span("/b", "text", "Original title", target="https://example.org/hidden"),
+        span("/c", "code", r" a_b 50% \input{bad}")))
+    tail = replace(block(2, "reference", spans=(span("/d", "text", "FMLM+ [49]. "),
+        span("/e", "math", "x^2"))), reported_continuation=True)
+    evidence = replace(evidence, blocks=(heading, entry, tail), assets=())
+    doc = prepare_observed_document(evidence)
+    assert decode_document(*encode_document(doc)) == doc
+    unit, = doc.require_complete_units()
+    assert unit.block_locator == heading.locator
+    validate_render_inputs(doc, 450)
+    restored = RestoredUnit(unit.digest, PIN, (RestoredSpan("text", "Referencias"),))
+    tex = render_document(doc, (restored,), (PIN,))
+    assert tex.index("Referencias") < tex.index(r"[45] Smith \& Pérez") < tex.index("FMLM+ [49]")
+    assert tex.count("Original title") == 1 and "example.org" not in tex
+    assert r"a\_b 50\% \textbackslash{}input\{bad\}" in tex
+    assert r"\includegraphics" not in tex and r"\input{bad}" not in tex
+    with pytest.raises(ValueError, match="unsupported translate"):
+        prepare(evidence, ("translate", "translate", "preserve"))
+    for bad in ((), (span("/a", "text", " "),)):
+        with pytest.raises(ValueError, match="unsupported preserve"):
+            prepare_observed_document(replace(evidence, blocks=(heading, replace(entry, spans=bad))))
+    for bad in (span("/a", "math", r"\input{bad}"), span("/a", "text", "bad\x00")):
+        invalid = replace(evidence, blocks=(heading, replace(entry, spans=(bad,))))
+        with pytest.raises(ValueError):
+            validate_render_inputs(prepare_observed_document(invalid), 450)

@@ -226,14 +226,16 @@ def _spans(value: object, where: str, link: str | None = None) -> tuple[Observed
 
 
 def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
-            parent: str | None = None, *, container: str | None = None) -> list[ObservedBlock]:
+            parent: str | None = None, *, container: str | None = None,
+            bibliography: bool = False) -> list[ObservedBlock]:
     result: list[ObservedBlock] = []
     previous = -1
     for i, item in enumerate(_array(value, where)):
         loc = f"{where}/{i}"
         row = _object(item, loc)
         kind = _string(row.get("type"), loc)
-        role = _ROLES.get(kind)
+        # DocVortex infers the list subtype by majority. Some entries remain text.
+        role = "reference" if bibliography and kind == "text" else _ROLES.get(kind)
         if container in _COLLECTIONS:
             _require(kind in _COLLECTIONS[container], f"unsupported collection child {loc}")
         elif container is not None:
@@ -286,9 +288,12 @@ def _blocks(value: object, where: str, page: int, refs: Mapping[str, str],
         raw = row.get("content")
         if kind in _COLLECTIONS:
             # Keep leaf JSON pointers and native order. Never infer numbering or join lists.
-            _require(continuation is not True and bool(_array(raw, loc)),
+            references = kind == "list" and (row.get("sub_type") == "ref_text" or
+                                              (bibliography and row.get("sub_type") is None))
+            _require((continuation is not True or references) and bool(_array(raw, loc)),
                      f"unsupported collection {loc}")
-            result.extend(_blocks(raw, f"{loc}/content", page, refs, container=kind))
+            result.extend(_blocks(raw, f"{loc}/content", page, refs, container=kind,
+                                  bibliography=references))
             continue
         assert role is not None
         children: list[ObservedBlock] = []

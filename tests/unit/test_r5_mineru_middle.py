@@ -493,9 +493,37 @@ def test_nested_prose_keeps_native_order_and_pointers(kind, leaf):
     blocks.append(group)
     evidence = adapt_mineru_middle(**_kwargs(pdf, middle, asset=b"\xff\xd8\xfftest\xff\xd9"))
     doc = prepare_observed_document(evidence)
-    assert [u.block_locator for u in doc.require_complete_units()[-2:]] == [
+    assert [b.decision.locator for b in doc.blocks[-2:]] == [
         "/pages/0/blocks/2/content/0/content/0", "/pages/0/blocks/2/content/1"]
+    expected = "preserve" if leaf == "ref_text" else "translate"
+    assert all(b.decision.action == expected for b in doc.blocks[-2:])
     validate_render_inputs(doc, 450)
     group["content"] = [_listing("algorithm")]
     with pytest.raises(EvidenceError):
         adapt_mineru_middle(**_kwargs(pdf, middle))
+
+
+def test_reference_list_inherits_native_subtype_without_leaking_to_other_lists():
+    from core.chunking.document_preparation import prepare_observed_document
+
+    pdf, middle = _fixture()
+    blocks = middle["pages"][0]["blocks"]
+    blocks[0].pop("continues_prev")
+    blocks[0]["content"] = [dict(type="text", content="See [45].")]
+    box = blocks[0]["bbox"]
+    item = dict(type="text", content=[dict(type="text", content="Original title")])
+    nested = dict(type="list", content=[item])
+    blocks.extend([
+        dict(type="paragraph_title", level=2, index=3, bbox=box,
+             content=[dict(type="text", content="References")]),
+        dict(type="ref_text", index=4, bbox=box, content=item["content"]),
+        dict(type="list", sub_type="ref_text", continues_prev=True, index=5, bbox=box,
+             content=[item, dict(item, type="ref_text"), nested, dict(nested, sub_type="text")]),
+        dict(type="list", sub_type="text", index=6, bbox=box, content=[item])])
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle))
+    doc = prepare_observed_document(evidence)
+    assert [b.decision.action for b in doc.blocks[-7:]] == [
+        "translate", "preserve", "preserve", "preserve", "preserve", "translate", "translate"]
+    assert [u.block_locator for u in doc.require_complete_units()] == [
+        "/pages/0/blocks/0", "/pages/0/blocks/1/content/0", "/pages/0/blocks/2",
+        "/pages/0/blocks/4/content/3/content/0", "/pages/0/blocks/5/content/0"]

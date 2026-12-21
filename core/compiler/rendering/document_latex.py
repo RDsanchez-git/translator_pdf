@@ -533,6 +533,24 @@ def _chapter_label(block: ObservedBlock) -> bool:
     return _CHAPTER_LABEL.match(source) is not None and not re.search(r"(?:\.{3,}|…)\s*\d+$", source)
 
 
+def _reference(block: ObservedBlock) -> str:
+    """Render visible spans only. Never interpolate link targets or parse prose as math."""
+    parts: list[str] = []
+    for span in block.spans:
+        if span.kind == "math":
+            parts.append(_fragment("math", span.text))
+            continue
+        require(span.kind in ("text", "code"), "unsupported reference span")
+        validate_text(span.text, prose=False)
+        text = LatexEscaper.escape(span.text)
+        if "superscript" in span.styles:
+            text = r"\textsuperscript{" + text + "}"
+        elif "subscript" in span.styles:
+            text = r"\textsubscript{" + text + "}"
+        parts.append(text)
+    return "".join(parts)
+
+
 def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
     evidence = document.evidence
     # Replay the same decisions before measurement, generation and composition.
@@ -560,7 +578,8 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         if match is None:
             raise ValueError("[R5-UNIT-001] unsupported locator/anchor/continuation")
         require(block.reported_anchor is None
-                and (block.reported_continuation is not True or prepared.decision.action == "continue"),
+                and (block.reported_continuation is not True or prepared.decision.action == "continue"
+                     or block.role == "reference"),
                 "unsupported locator/anchor/continuation")
         prefix, _, _ = block.locator.partition("/content/")
         require(prefix.startswith(f"/pages/{page - 1}/"), "document page order differs")
@@ -582,7 +601,9 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
             require(type(level) is int and level in _HEADINGS
                     and (block.role != "document_title" or level == 1), "unsupported heading level")
         if prepared.decision.action == "preserve":
-            if block.role == "page_number":
+            if block.role == "reference":
+                _reference(block)
+            elif block.role == "page_number":
                 validate_text("".join(s.text for s in block.spans), prose=True)
             else:
                 if block.asset_path is None or block.asset_path not in assets:
@@ -740,7 +761,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "page_number":
+            if block.role == "reference":
+                lines.append(r"{\raggedright\noindent " + _reference(block) + r"\par}")
+            elif block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
             else:

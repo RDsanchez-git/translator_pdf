@@ -11,7 +11,7 @@ from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
 
 BlockAction = Literal["translate", "preserve", "group", "unresolved", "continue"]
 _ACTIONS = frozenset(("translate", "preserve", "group", "unresolved", "continue"))
-_LINGUISTIC = frozenset(("text", "document_title", "heading", "reference", "header",
+_LINGUISTIC = frozenset(("text", "document_title", "heading", "header",
                          "footer", "aside", "footnote", "caption"))
 _GROUPS = frozenset(("figure", "chart", "table", "code"))
 
@@ -110,13 +110,16 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             folio = (block.role == "page_number" and block.literal is None and block.asset_path is None
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
+            reference = (block.role == "reference" and block.parent is None
+                         and block.literal is None and block.asset_path is None
+                         and any(s.text.strip() for s in block.spans))
             listing = (block.role == "code" and block.parent is None) or (
                 block.role == "visual_body" and block.parent is not None
                 and seen[block.parent].role == "code")
             code = (listing and not block.spans
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
-            require(not descendants and (code if listing else visual or folio),
+            require(not descendants and (code if listing else visual or folio or reference),
                     "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
@@ -204,7 +207,10 @@ def prepare_observed_document(
     decisions: list[BlockDecision] = []
     for block in evidence.blocks:
         action: BlockAction
-        if block.reported_continuation is True:
+        if block.role == "reference":
+            # Preserve each fragment in place, even across pages. Never infer a join.
+            action = "preserve"
+        elif block.reported_continuation is True:
             action = "unresolved"
         elif block.role in _LINGUISTIC:
             action = "translate"
