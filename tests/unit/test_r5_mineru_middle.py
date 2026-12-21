@@ -383,3 +383,119 @@ def test_code_crop_keeps_source_content_and_excludes_adjacent_region():
         has_red_sentinel |= r > 170 and g < 80 and b < 80
         has_blue_neighbor |= b > 170 and r < 80 and g < 80
     assert has_code_ink and has_red_sentinel and not has_blue_neighbor
+
+
+def _listing(subtype, annotated=False):
+    box = [0.1, 0.06, 0.6, 0.1]
+    transcript = r"\input{forbidden}"
+    body = dict(type=subtype + "_body", index=3, bbox=box, content=transcript)
+    group = dict(type="code", index=3, bbox=box, sub_type=subtype, content=[body])
+    if subtype == "algorithm":
+        body["content"] = [{"type": kind, "content": transcript}
+                           for kind in ("text", "equation_inline", "code_inline")]
+    else:
+        group["guess_lang"] = "python"
+    if annotated:
+        group["content"] = [
+            dict(type="code_caption", content=[dict(type="text", content="Caption")]),
+            body, dict(type="code_footnote", content=[dict(type="text", content="Note")])]
+    return group
+
+
+@pytest.mark.parametrize("subtype", ["algorithm", "code"])
+@pytest.mark.parametrize("annotated", [False, True])
+def test_listing_pixels_survive_snapshot_and_render_once(subtype, annotated):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.chunking.protected_unit import RestoredSpan, RestoredUnit
+    from core.compiler.rendering.document_latex import render_document
+
+    pdf, middle = _fixture()
+    blocks = middle["pages"][0]["blocks"]
+    blocks[0].pop("continues_prev")
+    blocks[0]["content"] = [dict(type="text", content="Prose")]
+    blocks.append(_listing(subtype, annotated))
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle, asset=b"\xff\xd8\xfftest\xff\xd9"))
+    png = evidence.assets[-1].evidence
+    assert min(fitz.Pixmap(png.data).samples) < 100
+    doc = prepare_observed_document(evidence)
+    assert decode_document(*encode_document(doc)) == doc
+    units = doc.require_complete_units()
+    assert len(units) == (4 if annotated else 2)
+    assert all("forbidden" not in str(u) for u in units)
+    pins = tuple(_sha(str(i).encode()) for i in range(len(units)))
+    restored = tuple(RestoredUnit(u.digest, pin, (RestoredSpan("text", word),))
+                     for u, pin, word in zip(units, pins, ("Prosa", "Figura", "Leyenda", "Nota")))
+    tex = render_document(doc, restored, pins)
+    path = "assets/" + png.sha256 + ".png"
+    assert tex.count(path) == 1 and "forbidden" not in tex
+    if annotated:
+        assert tex.index("Leyenda") < tex.index(path) < tex.index("Nota")
+    else:
+        assert evidence.blocks[-1].spans == () and evidence.blocks[-1].literal is None
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda g, b: g.update(sub_type="unknown"),
+    lambda g, b: g.update(guess_lang="python"),
+    lambda g, b: g.update(content=[]),
+    lambda g, b: g.update(content=[b, b]),
+    lambda g, b: g.update(content=[b, dict(type="image_caption", content=[])]),
+    lambda g, b: b.update(type="code_body", content="string"),
+    lambda g, b: b.update(index=4),
+    lambda g, b: b.update(bbox=[0, 0, .8, .8]),
+    lambda g, b: b.update(content=[]),
+    lambda g, b: b.update(content="string"),
+    lambda g, b: b.update(content=[dict(type="text", content=" ")]),
+    lambda g, b: b.update(content=[dict(type="unknown", content="text")]),
+    lambda g, b: b.update(image_path="images/figure.jpg"),
+])
+def test_reject_inconsistent_algorithm(mutate):
+    pdf, middle = _fixture()
+    group = _listing("algorithm")
+    mutate(group, group["content"][0])
+    middle["pages"][0]["blocks"].append(group)
+    with pytest.raises(EvidenceError):
+        adapt_mineru_middle(**_kwargs(pdf, middle))
+
+
+@pytest.mark.parametrize("kind", ["image", "chart", "table"])
+def test_visual_metadata_keeps_materialized_body(kind):
+    pdf, middle = _fixture()
+    group = middle["pages"][0]["blocks"][1]
+    group["type"] = kind
+    for child in group["content"]:
+        child["type"] = child["type"].replace("image", kind)
+    group.update({"cell_merge": [0, 1], "continues_prev": False} if kind == "table"
+                 else {"sub_type": "scientific"})
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle))
+    assert evidence.blocks[-1].asset_path == "images/figure.jpg"
+    assert len(evidence.assets) == 1
+    group.update({"cell_merge": [True]} if kind == "table" else {"sub_type": {}})
+    with pytest.raises(EvidenceError):
+        adapt_mineru_middle(**_kwargs(pdf, middle))
+
+
+@pytest.mark.parametrize("kind,leaf", [("list", "text"), ("list", "ref_text"), ("index", "text")])
+def test_nested_prose_keeps_native_order_and_pointers(kind, leaf):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+
+    pdf, middle = _fixture()
+    blocks = middle["pages"][0]["blocks"]
+    blocks[0].pop("continues_prev")
+    blocks[0]["content"] = [dict(type="text", content="Prose")]
+    item = dict(type=leaf, content=[dict(type="text", content="Entry")])
+    group = dict(type=kind, index=4, bbox=[.1, .4, .8, .6],
+                 content=[dict(type=kind, content=[item]), item])
+    if kind == "list":
+        group["sub_type"] = leaf
+    blocks.append(group)
+    evidence = adapt_mineru_middle(**_kwargs(pdf, middle, asset=b"\xff\xd8\xfftest\xff\xd9"))
+    doc = prepare_observed_document(evidence)
+    assert [u.block_locator for u in doc.require_complete_units()[-2:]] == [
+        "/pages/0/blocks/2/content/0/content/0", "/pages/0/blocks/2/content/1"]
+    validate_render_inputs(doc, 450)
+    group["content"] = [_listing("algorithm")]
+    with pytest.raises(EvidenceError):
+        adapt_mineru_middle(**_kwargs(pdf, middle))
