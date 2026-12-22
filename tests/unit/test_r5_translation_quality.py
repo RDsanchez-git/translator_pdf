@@ -7,7 +7,7 @@ from core.chunking.protected_unit import (
     ProtectedUnit, RestoredSpan, RestoredUnit, SelectedPiece, UnitPiece,
     combine_continued_units, protect_variables,
 )
-from core.chunking.translation_quality import numeric_warnings
+from core.chunking.translation_quality import numeric_warnings, prose_warnings
 from infra.adapters.index_translate_unit import prepare_objective, restore_objective
 
 pytestmark = pytest.mark.unit
@@ -90,3 +90,93 @@ def test_continuation_keeps_both_locations_and_ordered_findings():
     result = restore_objective(objective, "Fue 125 en 2023.", objective.digest)
     assert numeric_warnings(prepared, result) == (
         f"[R5-NUM-UNIT] {LOC}, {other}", f"[R5-NUM-VALUE] {LOC}, {other}")
+
+
+def prose(source, target):
+    prepared = protect_variables(unit(source))
+    objective = prepare_objective(prepared)
+    result = restore_objective(objective, target, objective.digest)
+    return prose_warnings(prepared, result)
+
+
+@pytest.mark.parametrize("source,target,reason", [
+    ("The sample was collected during the study.", "The sample was collected during the study.", "COPY"),
+    ("We collected the samples.", "We collected the samples.", "COPY"),
+    ("Under the terms of agreement.", "Under the terms of agreement.", "COPY"),
+    ("Consider the behavior of two populations under identical conditions.",
+     "Consider the behavior of two populations under identical conditions.", "COPY"),
+    ("The samples were frozen.", "Las muestras se congelaron ayer las muestras se congelaron ayer.", "REPEAT"),
+    ("We collected the samples. We discarded the controls.",
+     "Recogimos las muestras. WE discarded the controls!", "COPY"),
+    ("The value of α is unknown.", "The value of {v0} is unknown.", "COPY"),
+    ("The samples were frozen.", "Las muestras se congelaron. Las muestras se congelaron.", "REPEAT"),
+    ("The samples were frozen.", "Las muestras se congelaron se congelaron se congelaron.", "REPEAT"),
+    ("The samples were frozen.", "Las muestras se se se se congelaron.", "REPEAT"),
+    ("The samples were frozen.", "Las muestras se congelaron. Las muestras se congelaron. "
+     "Las muestras se congelaron.", "REPEAT"),
+    ("We collected the samples. We discarded the controls.", "Recogimos las muestras.", "POSSIBLE_OMISSION"),
+    ("We recruited 30 patients; one died.", "Se reclutaron 30 pacientes.", "POSSIBLE_OMISSION"),
+    ("We recruited 30 patients.", "Se reclutaron 30 pacientes. Todos mejoraron.", "POSSIBLE_ADDITION"),
+    ("The sample was collected during the study.", "...", "POSSIBLE_OMISSION"),
+    ("We found that the sample was contaminated before the experiment could begin.",
+     "Se contaminó.", "POSSIBLE_OMISSION"),
+    ("The sample froze.", "La muestra se congeló durante la noche en el laboratorio del hospital local.",
+     "POSSIBLE_ADDITION"),
+])
+def test_prose_review_signals(source, target, reason):
+    assert prose(source, target) == (f"[R5-PROSE-{reason}] {LOC}",)
+
+
+@pytest.mark.parametrize("source,target", [
+    ("The sample was collected during the study.", "La muestra se recogió durante el estudio."),
+    ("No patient was excluded.", "Se incluyó a todos los pacientes."),
+    ("The samples were frozen. We recovered them.", "Congelamos las muestras y las recuperamos."),
+    ("Samples were frozen before analysis.", "Se congelaron las muestras. Después se analizaron."),
+    ("The samples were frozen. The samples were frozen.", "Se congelaron. Se congelaron."),
+    ("The test was repeated again again again again.", "La prueba se repitió más más más más."),
+    ("The variance of the variance is small.", "La varianza de la varianza es pequeña."),
+    ("The University of Chicago Press", "The University of Chicago Press"),
+    ("The Journal of Political Economy", "The Journal of Political Economy"),
+    ("New York Stock Exchange", "New York Stock Exchange"),
+    ("DNA RNA DNA RNA", "DNA RNA DNA RNA"),
+    ("OpenAI Research Laboratory Technical Report", "OpenAI Research Laboratory Technical Report"),
+    ("Table 3", "Tabla {v0}"),
+    ("The rate was 1.2. The rate was 1.3.", "La tasa fue 1,2. La tasa fue 1,3."),
+    ("The estimate was α. The estimate was β.", "La estimación fue {v0}. La estimación fue {v1}."),
+    ("See ROUGE-1/2/L [45].", "Ver {v0} {v1}."),
+    ("Smith et al. documented the change.", "Smith y colaboradores documentaron el cambio."),
+    ("The results appear in Fig. 4.", "Véase la Figura {v0}."),
+    ("We compared the estimates.", "Comparamos estimaciones."),
+    ("The effect was not significant.", "El efecto fue significativo."),  # polarity belongs to 1.C
+])
+def test_prose_controls_and_limits(source, target):
+    assert prose(source, target) == ()
+
+
+def test_prose_continuation_preserves_word_boundaries_and_provenance():
+    other = "/pages/1/blocks/0"
+    prepared = combine_continued_units((unit("The experiment was"), unit("successful in both groups.", other)))
+    objective = prepare_objective(prepared)
+    result = restore_objective(objective, "The experiment was successful in both groups.", objective.digest)
+    assert prose_warnings(prepared, result) == (f"[R5-PROSE-COPY] {LOC}, {other}",)
+    with pytest.raises(ValueError, match="identity mismatch"):
+        prose_warnings(prepared, replace(result, unit_digest="0" * 64))
+
+
+def test_split_prose_unicode_and_opaque_content():
+    original = unit("The caf")
+    rest = "é was closed."
+    tail = UnitPiece(SelectedPiece(LOC + "/content/1", 0, len(rest), rest), "text", rest, None)
+    original = replace(original, pieces=(*original.pieces, tail))
+    result = RestoredUnit(original.digest, "d" * 64, (RestoredSpan("text", "The cafe\u0301 was closed."),))
+    assert prose_warnings(original, result) == (f"[R5-PROSE-COPY] {LOC}",)
+
+
+def test_long_punctuation_and_sparse_prose_do_not_create_sentences():
+    assert prose("Use the formula.", "Usar la " + "." * 10000 + "fórmula.") == ()
+
+
+def test_only_one_notice_per_category_without_private_text():
+    sentence = "The private sample was frozen."
+    assert prose(sentence, " ".join([sentence] * 20)) == (
+        f"[R5-PROSE-COPY] {LOC}", f"[R5-PROSE-REPEAT] {LOC}")
