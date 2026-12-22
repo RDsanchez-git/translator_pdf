@@ -185,3 +185,21 @@ def test_numeric_review_recomputed_without_changing_authority(confirmed_document
     assert first.composition_digest == previous.composition_digest
     assert first.tex == previous.tex and first.assets == previous.assets
     assert snapshot(folder) == before and len(calls) == 1
+
+
+@pytest.mark.parametrize("confirmed_document", ["Una base de {v0}. Hay 125 elementos. Hay 125 elementos."],
+                         indirect=True)
+def test_prose_and_numeric_review_coexist_without_replay(confirmed_document, monkeypatch):
+    args, folder, calls = confirmed_document
+    before = snapshot(folder)
+    first = recover_composition(*args)
+    assert first.scientific_problems == (
+        "synthetic source finding", "[R5-NUM-COUNT] /pages/0/blocks/0", "[R5-PROSE-REPEAT] /pages/0/blocks/0")
+    assert first == recover_composition(*args)
+    monkeypatch.setattr("apps.document_reconstruction.prose_warnings", lambda *_: ())
+    previous = recover_composition(*args)
+    assert previous.scientific_problems == first.scientific_problems[:-1]
+    assert first.confirmed_input_digest == previous.confirmed_input_digest
+    assert first.composition_digest == previous.composition_digest
+    assert first.tex == previous.tex and first.assets == previous.assets
+    assert snapshot(folder) == before and len(calls) == 1

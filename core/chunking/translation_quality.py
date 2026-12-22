@@ -1,9 +1,10 @@
-"""Read-only numeric checks on validated EN→ES units. No scientific admission."""
+"""Read-only translation checks on validated EN→ES units. No scientific admission."""
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from decimal import Decimal
 import re
+import unicodedata
 
 from core.chunking.protected_unit import ContinuedUnit, ProtectedUnit, RestoredUnit, require
 
@@ -132,6 +133,10 @@ def _differences(source: str, target: str) -> tuple[str, ...]:
     return tuple(changes)
 
 
+def _location(unit: ProtectedUnit) -> str:
+    return ", ".join(unit.members) if isinstance(unit, ContinuedUnit) else unit.block_locator
+
+
 def numeric_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ...]:
     """Return bounded, ordered review notices, without quoting private prose."""
     require(unit.digest == restored.unit_digest, "numeric review identity mismatch")
@@ -139,5 +144,123 @@ def numeric_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, 
     source = "".join((" " if i in joins else "") + _visible(p.kind, p.selection.adjudicated)
                      for i, p in enumerate(unit.pieces))
     target = "".join(_visible(s.kind, s.text) for s in restored.spans)
-    location = ", ".join(unit.members) if isinstance(unit, ContinuedUnit) else unit.block_locator
+    location = _location(unit)
     return tuple(f"[R5-NUM-{code}] {location}" for code in _differences(source, target))
+
+
+# Review signals only. A protected occurrence occupies one opaque position.
+# Identical surrounding prose with different values must not look like a loop.
+_TOKEN = re.compile(r"\x00[0-9]+|\w+|(?<![.!?;])[.!?;]++(?=\s|$)")
+_ABBREVIATIONS = frozenset("fig figs eq eqs ref refs dr mr ms prof al vs etc vol pp pág".split())
+_EN_CUES = frozenset(
+    "the this these those our their its which that with from into between without "
+    "and or but of for in on to by them under through during than each".split()
+)
+_EN_CLAUSE = frozenset(
+    "we they you it is are was were has have had been not can will should must would".split()
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Prose:
+    sentences: tuple[tuple[str, ...], ...]
+    words: int
+
+
+def _prose(parts: Iterator[tuple[str, str]], joins: frozenset[int] = frozenset()) -> _Prose:
+    chunks: list[str] = []
+    occurrence = 0
+    for i, (kind, value) in enumerate(parts):
+        if i in joins:
+            chunks.append(" ")
+        if kind == "text":
+            chunks.append(value)
+        else:
+            chunks.append(f" \x00{occurrence} ")
+            occurrence += 1
+    text = unicodedata.normalize("NFC", "".join(chunks)).casefold()
+    sentences: list[tuple[str, ...]] = []
+    current: list[str] = []
+    words = 0
+    for match in _TOKEN.finditer(text):
+        token = match[0]
+        if token[0] in ".!?;":
+            if not current:
+                continue
+            last = current[-1]
+            if token == "." and (last in _ABBREVIATIONS or (len(last) == 1 and last.isalpha())):
+                continue
+            sentences.append(tuple(current))
+            current.clear()
+        else:
+            current.append(token)
+            words += int(token.isalpha())
+    if current:
+        sentences.append(tuple(current))
+    return _Prose(tuple(sentences), words)
+
+
+def _copied(source: _Prose, target: _Prose) -> bool:
+    # Compare full sentences, including sentences embedded in translated prose.
+    # A pair like "the" and "of" alone is weak evidence in a short name.
+    originals = set(source.sentences)
+    for sentence in target.sentences:
+        if sentence not in originals:
+            continue
+        count = sum(w.isalpha() for w in sentence)
+        clause = _EN_CLAUSE.intersection(sentence)
+        cues = _EN_CUES.intersection(sentence)
+        if count >= 4 and len(cues) + len(clause) >= 2 and (clause or count >= 8 or len(cues) >= 3):
+            return True
+    return False
+
+
+def _repeats(prose: _Prose) -> tuple[int, int]:
+    """Count duplicate sentence boundaries and short loops in linear time."""
+    duplicates = loops = 0
+    previous: tuple[str, ...] = ()
+    for sentence in prose.sentences:
+        if sentence == previous and sum(w.isalpha() for w in sentence) >= 2:
+            duplicates += 1
+        previous = sentence
+        # Adjacent phrase copies, ignoring isolated doubled words. Require
+        # four copies of one word, three of 2–4 words, two of 5–12 words.
+        for width in range(1, min(12, len(sentence) // 2) + 1):
+            copies = 4 if width == 1 else 3 if width < 5 else 2
+            run = 0
+            for i in range(width, len(sentence)):
+                if sentence[i].isalpha() and sentence[i] == sentence[i - width]:
+                    run += 1
+                    if run == (copies - 1) * width:
+                        loops += 1
+                else:
+                    run = 0
+    return duplicates, loops
+
+
+def _imbalance(longer: _Prose, shorter: _Prose) -> bool:
+    # Conservative, symmetric review thresholds, not probabilities or proof.
+    high, low = longer.words, shorter.words
+    return ((high >= 4 and low == 0)
+            or (high >= 12 and high >= 3 * low)
+            or (high >= 5 and 3 * high >= 5 * low
+                and len(longer.sentences) > len(shorter.sentences)))
+
+
+def prose_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ...]:
+    """Observe confirmed prose only. Never translate, edit or authorize replay."""
+    require(unit.digest == restored.unit_digest, "prose review identity mismatch")
+    joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
+    source = _prose(((p.kind, p.selection.adjudicated) for p in unit.pieces), joins)
+    target = _prose((s.kind, s.text) for s in restored.spans)
+    codes: list[str] = []
+    if _copied(source, target):
+        codes.append("COPY")
+    if any(b > a for a, b in zip(_repeats(source), _repeats(target), strict=True)):
+        codes.append("REPEAT")
+    if _imbalance(source, target):
+        codes.append("POSSIBLE_OMISSION")
+    elif _imbalance(target, source) and "REPEAT" not in codes:
+        codes.append("POSSIBLE_ADDITION")
+    location = _location(unit)
+    return tuple(f"[R5-PROSE-{code}] {location}" for code in codes)

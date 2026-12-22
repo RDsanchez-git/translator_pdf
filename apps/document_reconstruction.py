@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 from apps.lab import r5_t2_effect as effect
 from apps.lab import r5_t2_preparation as prep
 from core.chunking.document_preparation import PreparedDocument
-from core.chunking.translation_quality import numeric_warnings
+from core.chunking.translation_quality import numeric_warnings, prose_warnings
 from core.extraction.document_evidence import image_suffix
 from core.chunking.protected_unit import identity, require
 from core.compiler.rendering.document_latex import (
@@ -86,5 +86,6 @@ def recover_composition(
     # Recompute diagnostics from admitted pairs on every recovery. They are
     # neither input evidence nor part of the historical compiler identity.
     findings = tuple(warning for objective, result in zip(objectives, restored, strict=True)
-                     for warning in numeric_warnings(objective.unit, result))
+                     for check in (numeric_warnings, prose_warnings)
+                     for warning in check(objective.unit, result))
     return RecoveredComposition(confirmed, composition, tex, files, document.scientific_problems + findings)
