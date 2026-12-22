@@ -46,46 +46,88 @@ class PreparedDocument:
         return units
 
 
-def page_boundaries(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
-    """Candidate (tail -> head) pairs in a single full-width text column.
+_MARGIN = {"header", "footer", "footnote", "page_number"}
 
-    Never sort native observations. A visual group before the tail in array
-    order must be physically below it, including all of its children.
-    """
+
+def _edge(blocks: tuple[ObservedBlock, ...], page: list[int], index: int, *,
+          end: bool, columns: bool) -> bool:
+    """Require an exposed edge in this lane and corroborate ambiguous widths."""
+    box = blocks[index].bbox
+    if not box:
+        return False
+    left, top, right, bottom = box
+    aligned = False
+    ambiguous = columns
+    for i in page:
+        if i == index:
+            continue
+        other = blocks[i]
+        if not other.bbox:
+            return False
+        x, y, r, b = other.bbox
+        if r <= left or x >= right:
+            if other.role == "text":
+                ambiguous = True
+                if not columns and (x >= right if end else r <= left):
+                    return False
+            continue
+        if other.role in _MARGIN:
+            if ((b > top and y < bottom) or (other.role == "header" and b > top)
+                    or (other.role in ("footnote", "footer") and y < bottom)):
+                return False
+            continue
+        if (b > top if end else y < bottom):
+            return False
+        # Tolerate small indentation relative to the observed paragraph width.
+        tolerance = (right - left) / 10
+        if other.role == "text" and abs(x-left) <= tolerance and abs(r-right) <= tolerance:
+            aligned = True
+        if x < left - tolerance or r > right + tolerance:
+            ambiguous = True
+    return aligned or not ambiguous
+
+
+def page_boundaries(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
+    """Native reading order proposes pairs. Geometry can veto, never reorder."""
     pages: dict[int, list[int]] = {}
     for i, block in enumerate(blocks):
         pages.setdefault(block.page_number, []).append(i)
     pairs: dict[int, int] = {}
-    for page, current in pages.items():
-        prior = pages.get(page - 1, [])
-        body = [i for i in prior if blocks[i].role not in ("page_number", "footer")]
-        if not body:
+    previous = -1
+    for top, tail in enumerate(blocks):
+        if tail.role in _MARGIN:
             continue
-        head = blocks[body[-1]]
-        a = head.bbox
-        if (head.role != "text" or head.parent or "/content/" in head.locator or not a
-                or a[3] < .75 or a[2] - a[0] < .60 or not head.spans
-                or head.spans[-1].kind != "text" or not head.spans[-1].text.rstrip()[-1:].isalpha()):
+        j, previous = previous, top
+        if not (tail.role == "text" and tail.reported_continuation or tail.role == "caption"):
             continue
-        if any(not b.bbox or (b.bbox[1] < a[3] if b.role in ("page_number", "footer")
-                             else b.bbox[3] > a[1]) for b in (blocks[i] for i in prior if i != body[-1])):
+        current = pages[tail.page_number]
+        entries = [i for i in current if blocks[i].role not in _MARGIN]
+        # MinerU can emit a complete visual group before physically earlier prose.
+        if top != entries[0] and all(blocks[i].role in (
+                "figure", "chart", "table", "visual_body", "caption") for i in entries if i < top):
+            j = next((i for i in reversed(pages.get(tail.page_number - 1, []))
+                      if blocks[i].role not in _MARGIN), -1)
+        if j < 0:
             continue
-        entries = [i for i in current if blocks[i].role != "header"]
-        if not entries or any(blocks[i].bbox is None for i in current):
-            continue
-        boxes = {i: box for i in current if (box := blocks[i].bbox) is not None}
-        top = min(entries, key=lambda i: boxes[i][1])
-        tail = blocks[top]
-        b = tail.bbox
-        if (not b or b[1] > .20 or abs(a[0] - b[0]) > .04 or abs(a[2] - b[2]) > .04
-                or any(boxes[i][1] < b[3] for i in entries if i != top)
-                or any(boxes[i][3] > b[1] for i in current if blocks[i].role == "header")
+        head = blocks[j]
+        a, b = head.bbox, tail.bbox
+        same = head.page_number == tail.page_number
+        if (head.page_number not in (tail.page_number, tail.page_number - 1)
+                or head.role != "text" or head.parent or "/content/" in head.locator or not a or not b
+                or not head.spans or head.spans[-1].kind != "text"
+                or not head.spans[-1].text.rstrip()[-1:].isalpha()
                 or not tail.spans or tail.spans[0].kind != "text"
                 or not tail.spans[0].text.lstrip()[:1].islower()):
             continue
-        if tail.role == "text" and tail.reported_continuation and not tail.parent and "/content/" not in tail.locator:
-            if any(blocks[i].role not in ("figure", "chart", "table", "visual_body", "caption")
-                   for i in entries if i < top):
+        if same and (a[2] > b[0] or a[1] <= b[1] or tail.role != "text"
+                     or any(c.bbox and a[2] <= c.bbox[0] and c.bbox[2] <= b[0]
+                            and c.role not in _MARGIN for c in (blocks[k] for k in current))):
+            continue
+        if not (_edge(blocks, pages[head.page_number], j, end=True, columns=same)
+                and _edge(blocks, current, top, end=False, columns=same)):
+            continue
+        if tail.role == "text":
+            if tail.parent or "/content/" in tail.locator:
                 continue
         elif tail.role == "caption" and tail.parent == blocks[entries[0]].locator:
             # Require an independently labelled caption below the body and
@@ -107,7 +149,7 @@ def page_boundaries(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
                 continue
         else:
             continue
-        pairs[top] = body[-1]
+        pairs[top] = j
     return pairs
 
 
@@ -304,6 +346,8 @@ def prepare_observed_document(
             action = "preserve"
         elif block.role in _GROUPS:
             action = "group"
+        elif block.role == "page_number" and not block.spans:
+            action = "unresolved"
         elif block.role in ("visual_body", "equation", "page_number"):
             action = "preserve"
         else:
@@ -314,6 +358,11 @@ def prepare_observed_document(
             notice = "Revisar prosa recuperada de leyenda en " + evidence.blocks[i].locator
             if notice not in scientific_problems:
                 scientific_problems += (notice,)
+    if any(b.role == "page_number" and any(s.locator == b.locator + "/pdfium" for s in b.spans)
+           for b in evidence.blocks):
+        notice = "Número recuperado de la capa digital. Verificar su función en el original."
+        if notice not in scientific_problems:
+            scientific_problems += (notice,)
     warning = "Código conservado como imagen. Verificar límites del recorte con el original."
     if any(b.role == "code" for b in evidence.blocks) and warning not in scientific_problems:
         scientific_problems += (warning,)

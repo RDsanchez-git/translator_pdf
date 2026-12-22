@@ -442,6 +442,64 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
     return tuple(assets)
 
 
+def _physical_box(visible: Box, box: Box) -> Box:
+    left, low, right, high = visible
+    x, y, r, b = box
+    return (left + x*(right-left), high - b*(high-low),
+            left + r*(right-left), high - y*(high-low))
+
+
+def _recover_numbers(source: bytes, blocks: list[ObservedBlock]) -> None:
+    """One isolated token, inside its own observed region. Never synthesize a sequence."""
+    empty = [i for i, b in enumerate(blocks) if b.role == "page_number" and not b.spans]
+    if not empty:
+        return
+    import pypdfium2 as pdfium
+    with pdfium.PdfDocument(source) as doc:
+        for i in empty:
+            block = blocks[i]
+            box = block.bbox
+            if not box or block.parent or block.reported_continuation:
+                continue
+            if any(b.page_number == block.page_number and b is not block and b.bbox
+                   and b.bbox[0] < box[2] and b.bbox[2] > box[0]
+                   and b.bbox[1] < box[3] and b.bbox[3] > box[1] for b in blocks):
+                continue
+            with closing(doc[block.page_number - 1]) as page, closing(page.get_textpage()) as layer:
+                left, low, right, high = _physical_box(page.get_bbox(), box)
+                token = layer.get_text_bounded(left, low, right, high).strip()
+                # A clipped substring of a longer label is not an isolated number.
+                pad = (high-low) / 2
+                if token != layer.get_text_bounded(left-pad, low, right+pad, high).strip():
+                    continue
+            if token and re.fullmatch(
+                    r"[0-9]{1,9}|M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})",
+                    token, re.ASCII | re.I):
+                span = ObservedSpan(block.locator + "/pdfium", "text", token, (), None, box)
+                blocks[i] = replace(block, spans=(span,))
+
+
+def _gaps(region: Box, excluded: list[Box]) -> list[Box]:
+    """Subtract only the actual rectangles occupied by running matter."""
+    gaps = [region]
+    for x, y, r, b in excluded:
+        remaining: list[Box] = []
+        for l, t, u, v in gaps:
+            if x >= u or r <= l or y >= v or b <= t:
+                remaining.append((l, t, u, v))
+                continue
+            if t < y:
+                remaining.append((l, t, u, y))
+            if b < v:
+                remaining.append((l, b, u, v))
+            if l < x:
+                remaining.append((l, max(t, y), x, min(b, v)))
+            if r < u:
+                remaining.append((r, max(t, y), u, min(b, v)))
+        gaps = remaining
+    return gaps
+
+
 def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[str, ...]:
     """Corroborate both edges from source glyphs, never from generated Markdown."""
     pairs = page_boundaries(blocks)
@@ -452,14 +510,10 @@ def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[s
     def normalized(text: str) -> str:
         return " ".join(unicodedata.normalize("NFKC", text).split())
 
-    # Exclude only observed running matter from the gap between paragraphs.
-    headers: dict[int, float] = {}
-    footers: dict[int, float] = {}
+    margins: dict[int, list[Box]] = {}
     for b in blocks:
-        if b.bbox and b.role == "header":
-            headers[b.page_number] = max(headers.get(b.page_number, 0.), b.bbox[3])
-        if b.bbox and b.role in ("footer", "page_number"):
-            footers[b.page_number] = min(footers.get(b.page_number, 1.), b.bbox[1])
+        if b.bbox and b.role in ("header", "footer", "footnote", "page_number"):
+            margins.setdefault(b.page_number, []).append(b.bbox)
     source_pin = hashlib.sha256(source).hexdigest()
     pins: list[str] = []
     with pdfium.PdfDocument(source) as doc:
@@ -470,13 +524,14 @@ def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[s
                     break
                 x, y, right, bottom = block.bbox
                 with closing(doc[block.page_number - 1]) as page, closing(page.get_textpage()) as layer:
-                    w, h = page.get_size()
-                    physical = normalized(layer.get_text_bounded(x*w, (1-bottom)*h, right*w, (1-y)*h))
-                    start, stop = ((bottom, footers.get(block.page_number, 1.)) if index == j
-                                   else (headers.get(block.page_number, 0.), y))
-                    # Inset two points to avoid glyphs touching a rounded region edge.
-                    if (stop - start)*h > 4 and layer.get_text_bounded(
-                            0, (1-stop)*h + 2, w, (1-start)*h - 2).strip():
+                    visible = page.get_bbox()
+                    raw = layer.get_text_bounded(*_physical_box(visible, block.bbox))
+                    # PDF word-break control between letters, for comparison only.
+                    physical = normalized(re.sub(r"(?<=[^\W\d_])\x02(?=[^\W\d_])", "", raw))
+                    gap = (x, bottom, right, 1.) if index == j else (x, 0., right, y)
+                    if any(layer.get_text_bounded(l, lo+2, r, hi-2).strip()
+                           for rect in _gaps(gap, margins.get(block.page_number, []))
+                           for l, lo, r, hi in [_physical_box(visible, rect)] if hi-lo > 4):
                         break
                 expected = normalized("".join(s.text for s in block.spans))
                 # Interior line wrapping or ligatures need not match away from the join.
@@ -559,6 +614,7 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
     _require(bool(observations), "empty document observations")
     _require({b.locator for b in observations if b.asset_path is not None} == set(refs),
              "unassociated asset references")
+    _recover_numbers(source_pdf, observations)
     materialized += _code_assets(source_pdf, observations)
     return ExtractionEvidence(profile, source, receipt, native, official, pages,
                               tuple(observations), materialized, _pdf_boundaries(source_pdf, tuple(observations)))

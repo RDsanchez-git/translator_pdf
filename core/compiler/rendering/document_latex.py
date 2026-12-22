@@ -564,6 +564,59 @@ def _chapter_label(block: ObservedBlock) -> bool:
     return _CHAPTER_LABEL.match(source) is not None and not re.search(r"(?:\.{3,}|…)\s*\d+$", source)
 
 
+def _numbered_titles(blocks: tuple[ObservedBlock, ...]) -> tuple[dict[int, str], dict[int, int]]:
+    """Resolve detached chapter numerals without changing observations or model input."""
+    def text(block: ObservedBlock) -> str:
+        return " ".join("".join(s.text for s in block.spans).split())
+
+    folios = {(b.page_number, int(text(b))) for b in blocks
+              if b.role == "page_number" and re.fullmatch("[0-9]{1,9}", text(b))}
+    titles: dict[int, str] = {}
+    levels: dict[int, int] = {}
+    for i, title in enumerate(blocks):
+        if not i or title.role != "document_title" or not title.bbox or title.parent:
+            continue
+        marker = blocks[i-1]
+        page = title.page_number
+        if (marker.role != "page_number" or marker.page_number != page or not marker.bbox
+                or marker.parent or marker.bbox[3] > title.bbox[1]
+                or marker.bbox[2] <= title.bbox[0] or marker.bbox[0] >= title.bbox[2]):
+            continue
+        number = text(marker)
+        if (not re.fullmatch("[0-9]{1,9}", number)
+                or any((page+d, int(number)+d) in folios for d in (-1, 1))
+                or not text(title) or _chapter_label(title) or re.match(r"^\d+\b", text(title))):
+            continue
+        sections: set[str] = set()
+        running = False
+        nested: dict[int, int] = {}
+        path = [number]
+        for j in range(i+1, len(blocks)):
+            b = blocks[j]
+            if b.role == "document_title":
+                break
+            if b.role == "header":
+                running |= text(b).casefold() == f"{number}. {text(title)}".casefold()
+            if b.role != "heading":
+                continue
+            match = re.match(r"^([0-9]+(?:\.[0-9]+){1,5})\.?\s+\S", text(b))
+            if not match or not match[1].startswith(number + "."):
+                path = [number]
+                continue
+            parts = match[1].split(".")
+            if len(parts) == 2:
+                sections.add(match[1])
+            if path[:len(parts)-1] == parts[:-1] and b.reported_level in (2, len(parts)):
+                path = parts
+                nested[j] = len(parts)
+            else:
+                path = [number]
+        if running or len(sections) >= 2:
+            titles[i] = number
+            levels.update(nested)
+    return titles, levels
+
+
 # Bibliography is literal, including symbols adjacent to letters or digits.
 _REFERENCE_SYMBOL = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]")
 
@@ -707,10 +760,14 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     group: str | None = None
     footer_page: int | None = None
     bookmark_path: list[int] = []
-    for prepared, block in zip(document.blocks, evidence.blocks, strict=True):
+    titles, levels = _numbered_titles(evidence.blocks)
+    for i, (prepared, block) in enumerate(zip(document.blocks, evidence.blocks, strict=True)):
         if block.parent is None and group is not None:
             lines.append(r"\end{sourcegroup}")
             group = None
+        if i + 1 in titles:
+            lines.append("% source " + block.locator)
+            continue
         # Anchor each consecutive run to its source position, never to an output page number.
         footer = block.role in ("footer", "page_number")
         if footer_page is not None and (not footer or footer_page != block.page_number):
@@ -734,7 +791,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             if block.role in ("heading", "document_title"):
                 level = block.reported_level
                 assert level is not None
-                chapter = document_class == "book" and _chapter_label(block)
+                if i in titles:
+                    body = titles[i] + " " + body
+                if document_class == "book":
+                    level = levels.get(i, level)
+                chapter = document_class == "book" and (i in titles or _chapter_label(block))
                 is_title = block.role == "document_title" and not chapter
                 if is_title:
                     lines.append(r"\begin{center}")

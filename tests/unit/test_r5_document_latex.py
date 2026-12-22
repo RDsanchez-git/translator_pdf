@@ -1541,3 +1541,40 @@ def test_reference_unicode_uses_copyable_symbols_without_parsing_the_title(subje
     bad = replace(entry, spans=(span("/a", "text", "Unsupported ⨀ ⨁ \u2aff"),))
     with pytest.raises(ValueError, match="unsupported mathematical"):
         validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(heading, bad))), 450)
+
+
+@pytest.mark.parametrize("signal", ["sections", "running", "none", "sequence"])
+def test_detached_title_needs_independent_support(subject, signal):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import _numbered_titles
+
+    def row(i, role, text, level=None):
+        return block(i, role, level=level, spans=(span(f"/s{i}", "text", text),))
+
+    blocks = [
+        replace(row(0, "page_number", "7"), bbox=(.7, .1, .8, .14)),
+        replace(row(1, "document_title", "Markets", 1), bbox=(.3, .16, .8, .21)),
+        row(2, "heading", "7.1 Prices", 2),
+        row(3, "heading", "7.1.1 Demand", 2),
+        row(4, "heading", "7.3.1 Orphan", 2)]
+    if signal in ("sections", "sequence"):
+        blocks.append(row(5, "heading", "7.2 Income", 2))
+    if signal == "running":
+        blocks.append(row(5, "header", "7. Markets"))
+    if signal == "sequence":
+        blocks.append(replace(row(6, "page_number", "8"), page_number=2))
+    titles, levels = _numbered_titles(tuple(blocks))
+    if signal in ("none", "sequence"):
+        assert not titles and not levels
+        return
+    assert titles == {1: "7"} and levels[3] == 3 and 4 not in levels
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=tuple(blocks), assets=()))
+    units = doc.require_complete_units()
+    assert all(u.block_locator != blocks[0].locator for u in units)
+    rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", "Mercados"),)) for u in units)
+    for profile in ("article", "book"):
+        tex = render_document(doc, rows, tuple(u.digest for u in units), document_class=profile)
+        assert "Folio de origen: 7" not in tex and "7 Mercados" in tex
+        assert tex.count(r"\chapter*") == int(profile == "book")
+        if profile == "book":
+            assert tex.count(r"\subsection*") == 1
