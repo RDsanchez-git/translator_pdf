@@ -214,7 +214,7 @@ def _quantities(text: str) -> Iterator[_Quantity | str]:
 def _visible(kind: str, text: str) -> str:
     # Include literal quantities together with their external sign. Keep opaque
     # anchors as boundaries so adjacent prose cannot fuse across a formula.
-    if kind == "text" or (kind == "literal" and text[:1].isdigit()):
+    if kind in ("text", "style_open", "style_close") or (kind == "literal" and text[:1].isdigit()):
         return text
     return " \x00 " if kind == "math" else "|"
 
@@ -298,7 +298,7 @@ def _prose(parts: Iterator[tuple[str, str]], joins: frozenset[int] = frozenset()
     for i, (kind, value) in enumerate(parts):
         if i in joins:
             chunks.append(" ")
-        if kind == "text":
+        if kind in ("text", "style_open", "style_close"):
             chunks.append(value)
         else:
             chunks.append(f" \x00{occurrence} ")

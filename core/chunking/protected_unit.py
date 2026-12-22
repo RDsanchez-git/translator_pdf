@@ -44,10 +44,15 @@ class SelectedPiece:
     adjudicated: str
 
 
+PieceKind = Literal["text", "math", "link", "subscript", "superscript", "literal", "style_open", "style_close"]
+TEXT_STYLES = frozenset(("bold", "italic", "emphasis", "underline"))
+STYLE_BOUNDARIES = ("style_open", "style_close")
+
+
 @dataclass(frozen=True, slots=True)
 class UnitPiece:
     selection: SelectedPiece
-    kind: Literal["text", "math", "link", "subscript", "literal"]
+    kind: PieceKind
     raw: str
     occurrence: int | None
 
@@ -110,7 +115,7 @@ def combine_continued_units(units: tuple[ProtectedUnit, ...]) -> ContinuedUnit:
 
 @dataclass(frozen=True, slots=True)
 class RestoredSpan:
-    kind: Literal["text", "math", "link", "subscript", "literal"]
+    kind: PieceKind
     text: str
     locator: str | None = None
     occurrence: int | None = None
@@ -152,7 +157,7 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
 def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha256: str,
                        reference_sha256: str, selection: tuple[SelectedPiece, ...],
                        require_math: bool, allow_literal_links: bool = False,
-                       allow_literal_subscripts: bool = False) -> ProtectedUnit:
+                       allow_literal_subscripts: bool = False, allow_inline_styles: bool = False) -> ProtectedUnit:
     """Shared transformation; caller validates document identity, role and leaf ownership."""
     require(bool(selection), "empty selection")
     locators = {span.locator: i for i, span in enumerate(block.spans)}
@@ -169,7 +174,11 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         span = block.spans[index]
         subscript = (allow_literal_subscripts and span.kind == "text"
                      and span.styles == ("subscript",) and span.link_target is None)
-        require((not span.styles or subscript) and (span.link_target is None or allow_literal_links),
+        superscript = (allow_inline_styles and span.kind == "text"
+                       and span.styles == ("superscript",) and span.link_target is None)
+        styled = (allow_inline_styles and span.kind == "text" and span.link_target is None
+                  and set(span.styles) <= TEXT_STYLES and bool(span.text.strip()))
+        require((not span.styles or subscript or superscript or styled) and (span.link_target is None or allow_literal_links),
                 "unsupported style or link")
         if span.kind not in ("text", "math"):
             raise ProtectedUnitError("[R5-UNIT-001] unsupported span kind")
@@ -180,10 +189,10 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         raw = span.text[piece.start:piece.end]
         validate_text(raw, prose=span.kind == "text")
         validate_text(piece.adjudicated, prose=span.kind == "text")
-        if subscript:
+        if subscript or superscript:
             require(piece.start == 0 and piece.end == len(span.text)
-                    and raw == piece.adjudicated and bool(raw.strip()), "unsupported literal subscript")
-            pieces.append(UnitPiece(piece, "subscript", raw, occurrence))
+                    and raw == piece.adjudicated and bool(raw.strip()), f"unsupported literal {span.styles[0]}")
+            pieces.append(UnitPiece(piece, "subscript" if subscript else "superscript", raw, occurrence))
             occurrence += 1
         elif span.link_target is not None:
             require(span.kind == "text" and piece.start == 0 and piece.end == len(span.text)
@@ -295,12 +304,29 @@ def visual_key(match: re.Match[str]) -> tuple[str, str]:
     return family, match["identifier"]
 
 
+def validate_style_ranges(spans: tuple[RestoredSpan, ...]) -> None:
+    active = None
+    visible = False
+    for span in spans:
+        if span.kind == "style_open":
+            require(active is None and bool(span.locator) and not span.text, "invalid style opening")
+            active = span.locator
+            visible = False
+        elif span.kind == "style_close":
+            require(active is not None and active == span.locator and visible and not span.text,
+                    "empty or mismatched style range")
+            active = None
+        elif span.text.strip():
+            visible = True
+    require(active is None, "unclosed style range")
+
+
 def validate_visual_references(unit: ProtectedUnit, spans: tuple[RestoredSpan, ...]) -> None:
     """Compare explicit references in prose, never infer a target from its number."""
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
-    source = "".join((" " if i in joins else "") + (p.raw if p.kind in ("text", "literal") else "|")
+    source = "".join((" " if i in joins else "") + (p.raw if p.kind in ("text", "literal", *STYLE_BOUNDARIES) else "|")
                      for i, p in enumerate(unit.pieces))
-    target = "".join(s.text if s.kind in ("text", "literal") else "|" for s in spans)
+    target = "".join(s.text if s.kind in ("text", "literal", *STYLE_BOUNDARIES) else "|" for s in spans)
     require([visual_key(m) for m in VISUAL_REFERENCE.finditer(source)]
             == [visual_key(m) for m in VISUAL_REFERENCE.finditer(target)],
             "visual reference mismatch")
@@ -337,7 +363,7 @@ def _unreserved(text: str) -> Iterator[tuple[int, int, bool]]:
     yield from simple(cursor, len(text))
 
 
-def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
+def protect_variables(unit: ProtectedUnit, styled: frozenset[str] = frozenset()) -> ProtectedUnit:
     """Split only exact prose after continuation checks. Retain source offsets."""
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
     boundaries: list[int] = []
@@ -365,6 +391,12 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
             match = next(matches, None)
             offset = 0
         raw = piece.raw
+        source = piece.selection
+        # Zero-width anchors keep style metadata out of the model and the math scanner.
+        if source.locator in styled:
+            left = SelectedPiece(source.locator, source.start, source.start, "")
+            pieces.append(UnitPiece(left, "style_open", "", occurrence))
+            occurrence += 1
         start = 0
         while match is not None:
             pos = match[0] - offset
@@ -384,6 +416,10 @@ def protect_variables(unit: ProtectedUnit) -> ProtectedUnit:
         if start < len(raw):
             require("^" not in raw[start:], "ambiguous mathematical exponent")
             pieces.append(_slice(piece, start, len(raw), None) if start else piece)
+        if source.locator in styled:
+            right = SelectedPiece(source.locator, source.end, source.end, "")
+            pieces.append(UnitPiece(right, "style_close", "", occurrence))
+            occurrence += 1
     require(any(p.kind == "text" and p.raw.strip() for p in pieces), "translated prose required")
     if isinstance(unit, ContinuedUnit):
         return replace(unit, pieces=tuple(pieces), joins=tuple(boundaries))

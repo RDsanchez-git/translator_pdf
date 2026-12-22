@@ -174,7 +174,7 @@ def test_invalid_evidence_or_unsupported_translation(captured, kind):
         first = replace(first, spans=())
     else:
         span = first.spans[0]
-        changes = {"style": {"styles": ("bold",)}, "link": {"link_target": "https://example.org"},
+        changes = {"style": {"styles": ("unknown",)}, "link": {"link_target": "https://example.org"},
                    "code": {"kind": "code"}, "duplicate_span": {"locator": first.spans[1].locator}}
         first = replace(first, spans=(replace(span, **changes[kind]), *first.spans[1:]))
     evidence = replace(evidence, blocks=(first, *rest))
@@ -609,12 +609,13 @@ def test_native_subscript_occurrence_mixed_with_math(captured):
 
 
 @pytest.mark.parametrize("mutation", ["mixed_style", "link", "math", "blank", "correction", "partial"])
-def test_unsupported_subscript(captured, mutation):
+@pytest.mark.parametrize("script", ["subscript", "superscript"])
+def test_unsupported_script(captured, mutation, script):
     document = prepare(captured)
     first = document.evidence.blocks[0]
-    span = replace(first.spans[0], text="UV", styles=("subscript",))
+    span = replace(first.spans[0], text="UV", styles=(script,))
     if mutation == "mixed_style":
-        span = replace(span, styles=("subscript", "bold"))
+        span = replace(span, styles=(script, "bold"))
     elif mutation == "link":
         span = replace(span, link_target="https://example.org")
     elif mutation == "math":
@@ -632,7 +633,8 @@ def test_unsupported_subscript(captured, mutation):
         prepare_block_unit(first, source_sha256=document.evidence.source.sha256,
                            native_sha256=document.evidence.native.sha256,
                            reference_sha256=document.reference_sha256, selection=selection,
-                           require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
+                           require_math=False, allow_literal_links=True, allow_literal_subscripts=True,
+                           allow_inline_styles=True)
 
 
 def _prepare_observed(captured, **changes):
@@ -717,7 +719,7 @@ def test_observed_preparation_keeps_existing_guards(captured, kind):
     evidence = _prepare_observed(captured).evidence
     if kind == "style":
         first, *rest = evidence.blocks
-        span = replace(first.spans[0], styles=("bold",))
+        span = replace(first.spans[0], styles=("unknown",))
         evidence = replace(evidence, blocks=(replace(first, spans=(span, *first.spans[1:])), *rest))
     elif kind == "orphan":
         blocks = list(evidence.blocks)
@@ -2981,3 +2983,32 @@ def test_common_operation_start_reentry_and_uncertainty(
     assert blocked.state == "BLOCKED" and "retained confirmation pin" in blocked.reason
     assert events == expected and destination.read_bytes() == raw_pdf
     assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("styles,expected", [
+    (("italic",), r"\textit{ahorristas}"),
+    (("bold", "italic"), r"\textbf{\textit{ahorristas}}"),
+    (("underline",), r"\underline{ahorristas}"),
+    (("emphasis",), r"\emph{ahorristas}"),
+])
+def test_translated_style_and_repeated_superscript(captured, styles, expected):
+    from core.compiler.rendering.document_latex import _unit
+
+    evidence = _prepare_observed(captured).evidence
+    first, *rest = evidence.blocks
+    base = first.spans[0]
+    word = replace(base, styles=styles, text="savers")
+    mark = replace(base, locator=base.locator + "/a", styles=("superscript",), text="2")
+    other = replace(mark, locator=base.locator + "/b")
+    first = replace(first, spans=(word, mark, first.spans[2], other, first.spans[1]))
+    document = prepare_observed_document(replace(evidence, blocks=(first, *rest)))
+    obj = prep.prepare_document_objectives(document)[0]
+    assert "{v0}savers{v1}{v2} and {v3}{v4}" in obj.user_message
+    reply = "{v0}ahorristas{v1}{v2} y {v3}{v4}"
+    result = restore_objective(obj, reply, obj.digest)
+    tex = _unit(obj.unit, result, obj.digest, {s.locator: s.styles for s in first.spans if s.kind == "text"})
+    assert tex.startswith(expected + r"\textsuperscript{2} y \textsuperscript{2}\(x^2\)")
+    for bad in (reply.replace("ahorristas", ""), reply.replace("{v1}", ""),
+                reply.replace("{v2}", "{v3}"), reply.replace("{v3}", "{v3}{v3}")):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(obj, bad, obj.digest)
