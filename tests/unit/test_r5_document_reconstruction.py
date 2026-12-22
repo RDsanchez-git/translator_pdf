@@ -27,12 +27,14 @@ def encode(value):
 @pytest.fixture
 def confirmed_document(tmp_path, monkeypatch, request):
     reply = getattr(request, "param", "Una base de {v0}.")
+    pieces = (("text", "A basis of "), ("math", "R^2"), ("text", " remains independent."))
+    if isinstance(reply, tuple):
+        source, reply = reply
+        pieces = (("text", source),)
     # Synthetic complete document, not a selected-unit capture or physical evidence.
     locator = "/pages/0/blocks/0"
     spans = tuple(ObservedSpan(f"{locator}/content/{i}", kind, text, (), None)
-                  for i, (kind, text) in enumerate((
-                      ("text", "A basis of "), ("math", "R^2"),
-                      ("text", " remains independent."))))
+                  for i, (kind, text) in enumerate(pieces))
     block = ObservedBlock(locator, None, 1, 0, "text", "text", None, None, False,
                           spans, None, None, None)
     visual = ObservedBlock("/pages/0/blocks/1", None, 1, 1, "equation", "equation",
@@ -197,6 +199,25 @@ def test_prose_and_numeric_review_coexist_without_replay(confirmed_document, mon
         "synthetic source finding", "[R5-NUM-COUNT] /pages/0/blocks/0", "[R5-PROSE-REPEAT] /pages/0/blocks/0")
     assert first == recover_composition(*args)
     monkeypatch.setattr("apps.document_reconstruction.prose_warnings", lambda *_: ())
+    previous = recover_composition(*args)
+    assert previous.scientific_problems == first.scientific_problems[:-1]
+    assert first.confirmed_input_digest == previous.confirmed_input_digest
+    assert first.composition_digest == previous.composition_digest
+    assert first.tex == previous.tex and first.assets == previous.assets
+    assert snapshot(folder) == before and len(calls) == 1
+
+
+@pytest.mark.parametrize("confirmed_document", [
+    ("The effect was not statistically significant.", "El efecto fue estadísticamente significativo.")
+], indirect=True)
+def test_polarity_review_is_read_only_and_reproducible(confirmed_document, monkeypatch):
+    args, folder, calls = confirmed_document
+    before = snapshot(folder)
+    first = recover_composition(*args)
+    assert first.scientific_problems == (
+        "synthetic source finding", "[R5-POLARITY-NEGATION] /pages/0/blocks/0")
+    assert first == recover_composition(*args)
+    monkeypatch.setattr("apps.document_reconstruction.polarity_warnings", lambda *_: ())
     previous = recover_composition(*args)
     assert previous.scientific_problems == first.scientific_problems[:-1]
     assert first.confirmed_input_digest == previous.confirmed_input_digest

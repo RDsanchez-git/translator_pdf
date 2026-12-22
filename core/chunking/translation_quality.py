@@ -22,10 +22,126 @@ _SYMBOL = (r"(?:[qryzafpnuµμmcdhkMGTPEZYRQ]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g|L|l
 _UNIT = re.compile(r" *(?P<unit>%|‰|(?:[Pp]or ciento|[Pp]ercent)\b|"
                    + _SYMBOL + r"(?:/" + _SYMBOL + r")?(?!\w))")
 _GROUPED = re.compile(r"[1-9][0-9]{0,2}(?P<sep>[., ])[0-9]{3}(?:(?P=sep)[0-9]{3})*")
-_RELATION = re.compile(r"(?:<=|>=|<|>|≤|≥|±|≈) *$")
-_RANGE = re.compile(r" *(?:[-–]|to|a) *")
+_RELATION = re.compile(r"(?:<=|>=|!=|<|>|≤|≥|±|≈|=|≠) *$")
+_RANGE = re.compile(r" *(?:[-–]|to|a|al) *")
 _SUPER = str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "+-0123456789")
 _SPACE = str.maketrans({"\u202f": " ", "\u00a0": " ", "−": "-", "μ": "µ"})
+
+
+# Bounded comparison vocabulary, never supplied to the translation model.
+_SYMBOLS = {"<=": "≤", ">=": "≥", "!=": "≠"}
+_BOUNDS = {
+    "≥": ("greater than or equal to", "greater or equal to", "no es menor que", "at least", "no less than", "not less than",
+          "mayor o igual que", "mayor o igual a", "al menos", "como mínimo", "no menos de"),
+    "≤": ("less than or equal to", "less or equal to", "no es mayor que", "at most", "no more than", "not greater than",
+          "menor o igual que", "menor o igual a", "a lo sumo", "como máximo", "no más de"),
+    ">": ("greater than", "more than", "higher than", "más de", "mayor que", "superior a"),
+    "<": ("less than", "fewer than", "lower than", "menos de", "menor que", "inferior a"),
+    "≠": ("not equal to", "different from", "distinto de", "distinta de", "diferente de", "no es igual a"),
+    "=": ("equal to", "igual a"),
+}
+_WORD_OP = {phrase: op for op, phrases in _BOUNDS.items() for phrase in phrases}
+_BOUND = re.compile(r"(?<!\w)(?:" + "|".join(sorted(_WORD_OP, key=len, reverse=True)) + r")$")
+_COPULA = re.compile(r"(?:^| )(?:is|are|was|were|es|son|fue|fueron|era|eran|resultó|resultaron)$")
+# A closed set of comparable subject heads. No inference across modifiers,
+# subordinate clauses, complements, or different groups.
+_HEADS = {
+    "case": "case cases caso casos", "observation": "observation observations observación observaciones",
+    "trial": "trial trials ensayo ensayos", "patient": "patient patients paciente pacientes",
+    "effect": "effect effects efecto efectos", "result": "result results resultado resultados",
+    "test": "test tests prueba pruebas", "estimate": "estimate estimates estimación estimaciones",
+    "coefficient": "coefficient coefficients coeficiente coeficientes",
+    "difference": "difference differences diferencia diferencias",
+    "association": "association associations asociación asociaciones",
+    "variable": "variable variables", "sample": "sample samples muestra muestras",
+    "value": "value values valor valores", "solution": "solution solutions solución soluciones",
+    "sequence": "sequence sequences sucesión sucesiones secuencia secuencias",
+    "series": "series serie", "limit": "limit limits límite límites",
+    "model": "model models modelo modelos", "mean": "mean means media medias",
+    "variance": "variance variances varianza varianzas",
+    "correlation": "correlation correlations correlación correlaciones",
+    "hypothesis": "hypothesis hypotheses hipótesis",
+    "distribution": "distribution distributions distribución distribuciones",
+}
+_HEAD = {word: key for key, words in _HEADS.items() for word in words.split()}
+
+
+def _subject(text: str) -> str | None:
+    text = re.sub(r"^(?:the|an?|el|la|los|las|un|una) ", "", text)
+    if text == "\x00":  # one verified math occurrence, never a link or citation
+        return text
+    if text in ("null hypothesis", "hipótesis nula"):
+        return "null"
+    return _HEAD.get(text)
+
+
+def _normal(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split()).removesuffix(".").rstrip()
+
+
+_ACTION = re.compile(
+    r"(?:(?P<head>.+) )?(?:(?P<require>requires?|required|requiere|requirió|requería)"
+    r"|(?P<contain>contains?|contained|contiene|contenía))"
+)
+
+
+def _bound_subject(before: str, tail: str) -> str | None:
+    # Match the subject and the counted noun, never a complementary outcome
+    # (e.g. failure vs success). Allow an impersonal passive requirement.
+    action = _ACTION.fullmatch(before)
+    verb = ""
+    if before in ("se requerían", "se requieren", "se requiere", "se requería"):
+        before, verb = "", "require"
+    elif action:
+        before = action["head"] or ""
+        verb = "require" if action["require"] else "contain"
+    elif not before and tail.endswith((" were required", " was required")):
+        verb = "require"
+        tail = tail.rsplit(" ", 2)[0]
+    subject = _subject(before) if before else ""
+    counted = _HEAD.get(tail) if tail else ""
+    if subject is None or counted is None:
+        return None
+    return f"{subject}:{verb}:{counted}"
+
+
+def _bound(text: str) -> tuple[str, str | None] | None:
+    """Single bound before a number or second anchor. Never interpret a formula."""
+    text = " ".join(text.translate(_SPACE).split()).removesuffix(".").rstrip()
+    match = _NUMBER.search(text)
+    if match:
+        suffix = _UNIT.match(text, match.end())
+        tail = text[suffix.end() if suffix else match.end():].strip()
+        prefix = text[:match.start()].strip()
+    elif text.endswith("\x00") and text.count("\x00") == 2:
+        prefix, tail = text[:-1].strip(), ""
+    else:
+        return None
+    prefix, tail = _normal(prefix), _normal(tail)
+    symbol = _RELATION.search(prefix)
+    bound = symbol or _BOUND.search(prefix)
+    if not bound:
+        return None
+    op = _SYMBOLS.get(bound[0], bound[0]) if symbol else _WORD_OP[bound[0]]
+    before = _COPULA.sub("", prefix[:bound.start()].strip())
+    if re.search(r"\b(?:not|no|never|nunca|ni|sin|neither|nor)\b", before):
+        return None
+    # Only a matched subject (or an isolated bound) permits a verbal inversion
+    # warning. Equivalent words and symbols may also occur inside longer prose.
+    subject = _bound_subject(before, tail)
+    return op, subject
+
+
+def _bound_change(source: str, target: str) -> bool | None:
+    """Pair verbal and symbolic operators or compare a pair of math anchors."""
+    left, right = _bound(source), _bound(target)
+    if not left or not right:
+        return None
+    if left[0] == right[0]:
+        return False
+    if left[1] is not None and left[1] == right[1]:
+        return True
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +189,7 @@ def _quantities(text: str) -> Iterator[_Quantity | str]:
         gap = text[end:start]
         relation = _RELATION.search(gap.rstrip("+- "))
         op = relation[0].strip() if relation else ""
+        op = _SYMBOLS.get(op, op)
         if end and _RANGE.fullmatch(gap):
             sign, op = "", "range"
         elif end and sign and _RANGE.fullmatch(text[end:match.start()]):
@@ -99,13 +216,16 @@ def _visible(kind: str, text: str) -> str:
     # anchors as boundaries so adjacent prose cannot fuse across a formula.
     if kind == "text" or (kind == "literal" and text[:1].isdigit()):
         return text
-    return "|"
+    return " \x00 " if kind == "math" else "|"
 
 
 def _differences(source: str, target: str) -> tuple[str, ...]:
     left, right = tuple(_quantities(source)), tuple(_quantities(target))
+    bound = None
+    if len(left) == len(right) == 1 or (not left and not right and source.count("\x00") == 2):
+        bound = _bound_change(source, target)
     if left == right:
-        return ()
+        return ("RELATION",) if bound else ()
     if len(left) != len(right):
         return ("COUNT",)
     if Counter(left) == Counter(right):
@@ -121,7 +241,7 @@ def _differences(source: str, target: str) -> tuple[str, ...]:
             changes["SIGN"] = None
         if a.unit != b.unit:
             changes["UNIT"] = None
-        if a.relation != b.relation:
+        if bound is True or (bound is None and a.relation != b.relation):
             changes["RELATION"] = None
         if a.value != b.value or a.place != b.place or a.ambiguity != b.ambiguity:
             if a.ambiguity or b.ambiguity:
@@ -137,13 +257,18 @@ def _location(unit: ProtectedUnit) -> str:
     return ", ".join(unit.members) if isinstance(unit, ContinuedUnit) else unit.block_locator
 
 
-def numeric_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ...]:
-    """Return bounded, ordered review notices, without quoting private prose."""
-    require(unit.digest == restored.unit_digest, "numeric review identity mismatch")
+def _review_text(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, str]:
+    require(unit.digest == restored.unit_digest, "translation review identity mismatch")
     joins = frozenset(unit.joins) if isinstance(unit, ContinuedUnit) else frozenset()
     source = "".join((" " if i in joins else "") + _visible(p.kind, p.selection.adjudicated)
                      for i, p in enumerate(unit.pieces))
     target = "".join(_visible(s.kind, s.text) for s in restored.spans)
+    return source, target
+
+
+def numeric_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ...]:
+    """Return bounded, ordered review notices, without quoting private prose."""
+    source, target = _review_text(unit, restored)
     location = _location(unit)
     return tuple(f"[R5-NUM-{code}] {location}" for code in _differences(source, target))
 
@@ -264,3 +389,58 @@ def prose_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ..
         codes.append("POSSIBLE_ADDITION")
     location = _location(unit)
     return tuple(f"[R5-PROSE-{code}] {location}" for code in codes)
+
+
+# Full-clause matches only. Negation of "positive" does not imply "negative".
+_PREDICATES = {
+    "significance": r"(?:statistically |estadísticamente )?(?:significant|significativ[oa]s?)",
+    "positive": r"positive|positiv[oa]s?", "negative": r"negative|negativ[oa]s?",
+    "independent": r"independent|independientes?", "dependent": r"dependent|dependientes?",
+    "rejected": r"rejected|rechazad[oa]s?",
+}
+_PREDICATE = re.compile(
+    r"(?P<head>.+?) (?P<negated>no )?(?:is|are|was|were|es|son|fue|fueron|era|eran|resultó|resultaron) "
+    r"(?P<not>not )?(?:" + "|".join(f"(?P<{key}>{value})" for key, value in _PREDICATES.items()) + ")"
+)
+_VERB = re.compile(r"(?P<head>.+?) (?P<negated>does not |do not |did not |no )?"
+                   r"(?:(?P<exist>exists?|existed|existen?|existió)|(?P<converge>converges?|converged|convergen?|convergió))")
+_EXISTENCE = re.compile(
+    r"(?:there (?:is|are|was|were) (?P<en>no )?|(?P<es>no )?(?:hay|existe|existen) )(?P<head>.+)"
+)
+_OPPOSITES = ({"positive", "negative"}, {"independent", "dependent"})
+
+
+def _claim(text: str) -> tuple[str, str, bool] | None:
+    text = _normal(text)
+    # Restrict the recognition window, including the subject. Never search
+    # for a matching subclause inside a conditional or reported assertion.
+    if len(text) > 160:
+        return None
+    match = _PREDICATE.fullmatch(text)
+    if match:
+        head = _subject(match["head"])
+        if not head or (match["negated"] and match["not"]):
+            return None
+        return head, str(match.lastgroup), bool(match["negated"] or match["not"])
+    match = _VERB.fullmatch(text)
+    if match and (head := _subject(match["head"])):
+        return head, str(match.lastgroup), bool(match["negated"])
+    match = _EXISTENCE.fullmatch(text)
+    if match and (head := _subject(match["head"])):
+        return head, "exist", bool(match["en"] or match["es"])
+    return None
+
+
+def polarity_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ...]:
+    """Report conflicting assertions only for the same recognized subject."""
+    source, target = _review_text(unit, restored)
+    left, right = _claim(source), _claim(target)
+    if not left or not right or left[0] != right[0]:
+        return ()
+    if left[1] == right[1] and left[2] != right[2]:
+        code = "NEGATION"
+    elif not left[2] and not right[2] and {left[1], right[1]} in _OPPOSITES:
+        code = "OPPOSITE"
+    else:
+        return ()
+    return (f"[R5-POLARITY-{code}] {_location(unit)}",)

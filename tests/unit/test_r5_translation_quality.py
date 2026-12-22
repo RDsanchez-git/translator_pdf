@@ -180,3 +180,134 @@ def test_only_one_notice_per_category_without_private_text():
     sentence = "The private sample was frozen."
     assert prose(sentence, " ".join([sentence] * 20)) == (
         f"[R5-PROSE-COPY] {LOC}", f"[R5-PROSE-REPEAT] {LOC}")
+
+
+def review(source, response):
+    from core.chunking.translation_quality import polarity_warnings
+
+    prepared = protect_variables(unit(source))
+    objective = prepare_objective(prepared)
+    restored = restore_objective(objective, response, objective.digest)
+    return numeric_warnings(prepared, restored) + polarity_warnings(prepared, restored)
+
+
+_OPERATORS = (
+    ("greater than", "mayor que"), ("less than", "menor que"),
+    ("at least", "al menos"), ("at most", "como máximo"),
+    ("equal to", "igual a"), ("not equal to", "distinto de"),
+)
+
+
+@pytest.mark.parametrize("anchor", "αβγδ")
+@pytest.mark.parametrize("english,expected", _OPERATORS)
+@pytest.mark.parametrize("other,spanish", _OPERATORS)
+def test_operator_matrix(anchor, english, expected, other, spanish):
+    warnings = review(f"{anchor} is {english} 0.05.", f"{{v0}} es {spanish} 0,05.")
+    assert warnings == (() if expected == spanish else (f"[R5-NUM-RELATION] {LOC}",))
+
+
+@pytest.mark.parametrize("source,target", [
+    ("At least 30 observations were required.", "Se requerían como máximo 30 observaciones."),
+    ("The sample contained fewer than 30 cases.", "La muestra contenía como máximo 30 casos."),
+    ("The model required at most 50 mg.", "El modelo requirió al menos {v0}."),
+    ("The estimate was less than 0.05.", "La estimación fue mayor que 0,05."),
+    ("The value was greater than 20.", "El valor fue mayor o igual a 20."),
+    ("α is greater than β.", "{v0} es menor que {v1}."),
+    ("The value was at least 20.", "El valor fue > 20."),
+    ("The limit was no more than 50.", "El límite fue al menos 50."),
+    ("The value is not equal to 10.", "El valor es igual a 10."),
+    ("The value was less than or equal to 70.", "El valor fue menor que 70."),
+])
+def test_grounded_bound_disagreement(source, target):
+    assert review(source, target) == (f"[R5-NUM-RELATION] {LOC}",)
+
+
+@pytest.mark.parametrize("source,target", [
+    ("The sample contained at least 30 cases.", "La muestra contenía ≥ 30 casos."),
+    ("The estimate was at most 0.05.", "La estimación fue ≤ 0,05."),
+    ("The risk increased from 2% to 4%.", "El riesgo aumentó del 2 % al 4 %."),
+    ("The sample contained at least 30 cases.", "La muestra contenía >= 30 casos."),
+    ("The coefficient was not equal to 0.", "El coeficiente fue ≠ 0."),
+    ("The value is equal to 30.", "El valor es = 30."),
+    ("The estimate is less than or equal to 0.5.", "La estimación es <= 0,5."),
+    ("The value is greater than or equal to 10.", "El valor no es menor que 10."),
+    ("The value is not greater than 10.", "El valor no es mayor que 10."),
+    ("The value is not equal to 10.", "El valor no es igual a 10."),
+    ("α is at least 10.", "{v0} es como mínimo 10."),
+    ("The loss was no more than 5%.", "La pérdida fue como máximo del 5%."),
+    ("α is greater than β.", "{v0} es superior a {v1}."),
+    ("At least 50% survived.", "Como máximo 50% murieron."),
+    ("The probability of failure is less than 0.5.", "La probabilidad de éxito es mayor que 0,5."),
+    ("The effect was not positive.", "El efecto fue negativo."),
+    ("The effect was not negative.", "El efecto fue positivo."),
+    ("The result was positive.", "El signo opuesto al del resultado fue negativo."),
+    ("The result was not insignificant.", "El resultado fue significativo."),
+    ("The first estimate is positive.", "La segunda estimación es negativa."),
+    ("The test was negative.", "La prueba no fue positiva."),
+    ("The effect may not be significant.", "El efecto podría ser significativo."),
+    ("The sample is independent.", "La variable es dependiente."),
+    ("If the test is positive, repeat it.", "Si la prueba es negativa, repítala."),
+    ("It is false that the test was significant.", "La prueba no fue significativa."),
+    ("The test was positive but the result was negative.", "La prueba fue negativa."),
+    ("The sequence does not converge.", "La sucesión no converge."),
+    ("There is no solution.", "No hay una solución."),
+    ("No patient was excluded.", "Se incluyó a todos los pacientes."),
+    ("Not all results were significant.", "Ningún resultado fue significativo."),
+])
+def test_equivalence_and_deliberate_abstention(source, target):
+    assert review(source, target) == ()
+
+
+@pytest.mark.parametrize("source,target", [
+    ("The effect was not statistically significant.", "El efecto fue estadísticamente significativo."),
+    ("The estimates were not significant.", "Las estimaciones fueron significativas."),
+    ("The result was significant.", "El resultado no fue significativo."),
+    ("The effect is not positive.", "El efecto es positivo."),
+    ("The sample was not independent.", "La muestra fue independiente."),
+    ("The sequence does not converge.", "La sucesión converge."),
+    ("There is no solution.", "Hay una solución."),
+    ("The limit exists.", "El límite no existe."),
+    ("The null hypothesis was not rejected.", "La hipótesis nula fue rechazada."),
+    ("α is not positive.", "{v0} es positivo."),
+])
+def test_predicate_negation(source, target):
+    assert review(source, target) == (f"[R5-POLARITY-NEGATION] {LOC}",)
+
+
+@pytest.mark.parametrize("source,target", [
+    ("The test was positive.", "La prueba fue negativa."),
+    ("The variables were independent.", "Las variables fueron dependientes."),
+    ("The coefficient is negative.", "El coeficiente es positivo."),
+])
+def test_opposing_predicates(source, target):
+    assert review(source, target) == (f"[R5-POLARITY-OPPOSITE] {LOC}",)
+
+
+def test_relation_equivalence_cannot_clear_a_value_error():
+    assert review("The value was at least 50.", "El valor fue ≥ 30.") == (f"[R5-NUM-VALUE] {LOC}",)
+
+
+def test_continued_predicate_identity_and_location():
+    from core.chunking.translation_quality import polarity_warnings
+
+    other = "/pages/1/blocks/0"
+    prepared = combine_continued_units((unit("The effect was not"), unit("significant.", other)))
+    objective = prepare_objective(prepared)
+    restored = restore_objective(objective, "El efecto fue significativo.", objective.digest)
+    assert polarity_warnings(prepared, restored) == (f"[R5-POLARITY-NEGATION] {LOC}, {other}",)
+    with pytest.raises(ValueError, match="identity mismatch"):
+        polarity_warnings(prepared, replace(restored, unit_digest="0" * 64))
+
+
+def test_opaque_formula_does_not_leak_into_relation_review():
+    prepared = protect_variables(unit("We use α > β."))
+    objective = prepare_objective(prepared)
+    result = restore_objective(objective, "Usamos {v0}.", objective.digest)
+    assert numeric_warnings(prepared, result) == ()
+
+
+def test_two_math_occurrences_keep_original_order():
+    prepared = protect_variables(unit("α is less than β."))
+    objective = prepare_objective(prepared)
+    with pytest.raises(ValueError, match="reordered"):
+        restore_objective(objective, "{v1} es mayor que {v0}.", objective.digest)
