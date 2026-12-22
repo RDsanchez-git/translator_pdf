@@ -40,7 +40,7 @@ _ENVIRONMENTS = (*_MATRICES, "cases", "aligned", "array")
 _ENV = "(?:" + "|".join(_ENVIRONMENTS) + ")"
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
                     rf"\\(?:begin\{{array\}} *\{{(?: *[lcr]){{1,10}} *\}}|(?:begin|end)\{{{_ENV}\}}"
-                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&]")
+                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&~]")
 # Only the fixed symbol table is shared. Renderer macros and arbitrary
 # command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
@@ -258,12 +258,12 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
     for i, token in enumerate(tokens):
         if token in ("_", "^"):
             previous = after_script.get(i, "")
-            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\")
+            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", "~")
                     and not tokens[i - 1].startswith(r"\begin{")
                     and token not in previous and i + 1 < len(tokens), "invalid math script")
             arg = tokens[i + 1]
             require(arg not in _ARGUMENTS and arg not in _SINGLE and (arg in _COMMANDS or len(arg) == 1
-                    and arg not in "_^}&"), "invalid math script argument")
+                    and arg not in "_^}&~"), "invalid math script argument")
             end = groups.get(i + 1, i + 1)
             require(arg != "{" or end > i + 2, "empty math script")
             after_script[end + 1] = previous + token
@@ -271,7 +271,7 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
         if token in _SINGLE:
             # Preserve the legacy unbraced single atom (e.g. \pmb x).
             require(j < len(tokens) and (tokens[j] in _SYMBOL_COMMANDS or
-                    len(tokens[j]) == 1 and tokens[j] not in "}&_^")
+                    len(tokens[j]) == 1 and tokens[j] not in "}&_^~")
                     and groups.get(j) != j + 1, "missing or empty math argument")
         if token == r"\sqrt" and tokens[j:j + 1] == ["["]:
             j += 1
@@ -307,7 +307,16 @@ def _math(value: str) -> str:
     while i < len(tokens):
         token = tokens[i]
         require(len(stack) <= 64, "math depth limit exceeded")
-        if token == "{":
+        if token == "~":
+            # A tie is spacing, never an atom or the entire content of a group/cell.
+            previous = tokens[i - 1] if i else ""
+            while i + 1 < len(tokens) and tokens[i + 1] == "~":
+                i += 1
+            following = tokens[i + 1] if i + 1 < len(tokens) else ""
+            require(not ((previous in ("", "{", "&", r"\\") or previous.startswith(r"\begin{"))
+                         and (following in ("", "}", "&", r"\\") or following.startswith(r"\end{"))),
+                    "empty math with spacing")
+        elif token == "{":
             openings.append(i)
             stack.append("}")
         elif token == "}":
@@ -373,7 +382,9 @@ def _math(value: str) -> str:
         following = value[match.end():match.end() + 1]
         return "\\" + name + (" " if following.isascii() and following.isalpha() else "")
 
-    return r"\(" + re.sub(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]", symbol, value) + r"\)"
+    # Fixed math-mode expansion of LaTeX's tie. Never pass active input to TeX.
+    body = re.sub(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]", symbol, value)
+    return r"\(" + body.replace("~", r"\nobreak\ ") + r"\)"
 
 
 def _url(value: str) -> str:

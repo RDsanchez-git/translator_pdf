@@ -1491,6 +1491,9 @@ def test_native_math_from_preparation_through_restore_and_render(subject, formul
 
 
 @pytest.mark.parametrize("formula", [
+    "~", " ~ ~ ", r"\mathrm{~}", r"\frac{~ ~}{x}", r"\frac{x}~{y}", r"\sqrt~[3]{x}",
+    r"\pmb~x", "x^~2", "x~_i", "x_{~}", r"\left~(x\right)", r"\begin{matrix}x&~\end{matrix}",
+    r"\~n", r"\input~{file}", r"\nobreak\ x", "x~^^41", r"\mathcal{A~B}",
     r"\begin{array}x\end{array}", r"\begin{array}{}x\end{array}",
     r"\begin{array}{c|c}x&y\end{array}", r"\begin{array}{cc}x\end{array}",
     r"\begin{array}{c}x&y\end{array}", r"\begin{array}{ccccccccccc}x\end{array}",
@@ -1511,6 +1514,29 @@ def test_native_math_from_preparation_through_restore_and_render(subject, formul
 def test_native_math_keeps_structural_and_command_guards(formula):
     with pytest.raises(ValueError):
         _math(formula)
+
+
+def test_math_tie_preserves_original_until_rendering(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    formula = r"x \mathrm { ~ - ~ } \Delta y"
+    paragraph = block(0, "text", spans=(span("/p", "text", "Given "), span("/m", "math", formula)))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Given {v0}" in obj.user_message and formula not in obj.user_message
+    restored = restore_objective(obj, "Dado {v0}", obj.digest)
+    assert restored.spans[-1].text == formula
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(r"\(x \mathrm { \nobreak\  - \nobreak\  } \Delta y\)") == 1
+    assert formula not in tex
+
+
+def test_math_ties_are_distinct_from_relations_and_accents():
+    assert _math(r"α~∼~\tilde{x}") == r"\(\alpha\nobreak\ \sim\nobreak\ \tilde{x}\)"
+    assert _math("a~~b") == r"\(a\nobreak\ \nobreak\ b\)"
 
 
 def test_reference_unicode_uses_copyable_symbols_without_parsing_the_title(subject):
