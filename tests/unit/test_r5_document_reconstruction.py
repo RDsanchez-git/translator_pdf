@@ -25,7 +25,8 @@ def encode(value):
 
 
 @pytest.fixture
-def confirmed_document(tmp_path, monkeypatch):
+def confirmed_document(tmp_path, monkeypatch, request):
+    reply = getattr(request, "param", "Una base de {v0}.")
     # Synthetic complete document, not a selected-unit capture or physical evidence.
     locator = "/pages/0/blocks/0"
     spans = tuple(ObservedSpan(f"{locator}/content/{i}", kind, text, (), None)
@@ -67,7 +68,7 @@ def confirmed_document(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     (tmp_path / effect.ROOT_NAME).mkdir()
     session = (request, mandate, pin, prompt, objective)
-    reservation, closure, calls = run(session, monkeypatch)
+    reservation, closure, calls = run(session, monkeypatch, reply)
     effect.confirm(*session[:4], closure)
 
     def forbidden(*args):
@@ -167,4 +168,20 @@ def test_composition_uses_common_document_recovery(confirmed_document, monkeypat
 
     assert recover_composition(*args) == expected
     assert invocations == [args]
+    assert snapshot(folder) == before and len(calls) == 1
+
+
+@pytest.mark.parametrize("confirmed_document", ["Una base de {v0} tiene 125 elementos."], indirect=True)
+def test_numeric_review_recomputed_without_changing_authority(confirmed_document, monkeypatch):
+    args, folder, calls = confirmed_document
+    before = snapshot(folder)
+    first = recover_composition(*args)
+    assert first.scientific_problems == ("synthetic source finding", "[R5-NUM-COUNT] /pages/0/blocks/0")
+    assert first == recover_composition(*args)
+    monkeypatch.setattr("apps.document_reconstruction.numeric_warnings", lambda *_: ())
+    previous = recover_composition(*args)
+    assert previous.scientific_problems == args[0].scientific_problems
+    assert first.confirmed_input_digest == previous.confirmed_input_digest
+    assert first.composition_digest == previous.composition_digest
+    assert first.tex == previous.tex and first.assets == previous.assets
     assert snapshot(folder) == before and len(calls) == 1

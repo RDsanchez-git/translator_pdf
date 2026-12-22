@@ -36,6 +36,7 @@ core/chunking/__init__.py
 core/chunking/document_preparation.py
 core/chunking/protected_unit.py
 core/chunking/prose_math.py
+core/chunking/translation_quality.py
 core/compiler/rendering/document_latex.py
 core/compiler/rendering/latex_text.py
 core/extraction/document_evidence.py
