@@ -27,7 +27,7 @@ if __name__ == "__main__":
 from core.extraction.document_evidence import ExtractionEvidence
 from infra.adapters import mineru_host as host
 from infra.adapters.mineru_capture import admit_capture, read_regular
-from infra.adapters.mineru_middle import PROFILE, _physical_pages
+from infra.adapters.mineru_middle import PROFILE, _physical_pages, _webp_png
 from infra.adapters.mineru_native import capture_native
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -77,10 +77,29 @@ def _digest(data: bytes) -> str:
 
 
 def _request(config: MinerUConfiguration, source: bytes) -> dict[str, Any]:
-    return {"profile": PROFILE, "venv": str(config.venv), "model_root": str(config.model_root),
+    return {"profile": PROFILE, "pdf_options": host.PDF_OPTIONS, "venv": str(config.venv), "model_root": str(config.model_root),
             "preventive_seconds": config.preventive_seconds, "source_sha256": _digest(source),
             "source_bytes": len(source), "pages": len(_physical_pages(source)),
             "package_pins": _pins()}
+
+
+def _render_assets(capture: Path) -> None:
+    """Keep the SDK export intact. Only the isolated provider needs a WebP decoder."""
+    seen: set[str] = set()
+    total = 0
+    for path in sorted((capture / "official/images").glob("*.webp")):
+        data = read_regular(path)
+        digest = _digest(data)
+        if digest in seen:
+            continue
+        png = _webp_png(data)
+        total += len(png)
+        host.require(total <= 64 * host.MIB, "rendered asset budget exceeded")
+        folder = capture / "rendered"
+        folder.mkdir(exist_ok=True)
+        with (folder / (digest + ".png")).open("xb") as out:
+            out.write(png)
+        seen.add(digest)
 
 
 def _worker(folder: Path, name: str, mode: str) -> None:
@@ -97,7 +116,8 @@ def _worker(folder: Path, name: str, mode: str) -> None:
     venv = Path(request["venv"])
     model_root = Path(request["model_root"])
     host.require(Path(sys.prefix).resolve() == venv.resolve(), "unexpected worker environment")
-    host.require(request["profile"] == PROFILE and request["package_pins"] == _pins(),
+    host.require(request["profile"] == PROFILE and request["package_pins"] == _pins()
+                 and request["pdf_options"] == host.PDF_OPTIONS,
                  "worker code or profile identity mismatch")
     versions = host.check_versions(venv)
     host.dump(folder / "job_membership.json", proof)
@@ -116,11 +136,18 @@ def _worker(folder: Path, name: str, mode: str) -> None:
     os.environ.update(MINERU_HOME=str(folder / "local_cache/mineru"),
                       MINERU_CONFIG=str(folder / "config.yaml"), MINERU_LLAMA_CPP_BACKEND="cpu",
                       MINERU_INTRA_OP_NUM_THREADS="6", MINERU_INTER_OP_NUM_THREADS="1")
+    os.environ.update({"MINERU_" + key.upper(): str(value).lower()
+                       for key, value in host.PDF_OPTIONS.items()})
     get_config = importlib.import_module("mineru.config").get_config
     parser_type = importlib.import_module("mineru.parser.mineru_parser").MinerUParser
     result_type = importlib.import_module("mineru.parser.base").ParseResult
     ort = importlib.import_module("onnxruntime")
     c = get_config()
+    images = importlib.import_module("mineru.backend.analysis.pdf.images")
+    pagination = importlib.import_module("mineru.parser.pagination")
+    host.require(images.get_load_images_dpi() == host.PDF_OPTIONS["pdf_render_dpi"]
+                 and images.get_load_images_auto_upscale() is True
+                 and pagination.get_pagination_options() is None, "unexpected PDF render configuration")
     host.require(c.model.source == "local" and Path(c.model.base_dir).resolve() == model_root.resolve()
                  and c.model.small_backend == "onnx" and c.model.onnx_device == "cpu",
                  "unexpected effective model config")
@@ -130,7 +157,7 @@ def _worker(folder: Path, name: str, mode: str) -> None:
                  "unexpected LLM-aided config")
     providers = ort.get_available_providers()
     host.require("CPUExecutionProvider" in providers, "CPU ONNX provider unavailable")
-    effective = {"tier": "basic", "effort": "medium", "parse_mode": "txt", "image_analysis": True,
+    effective = {**host.PDF_OPTIONS, "tier": "basic", "effort": "medium", "parse_mode": "txt", "image_analysis": True,
                  "model_source": c.model.source, "model_base_dir": str(model_root),
                  "small_backend": c.model.small_backend, "onnx_device": c.model.onnx_device,
                  "vlm_engine": c.model.vlm.engine, "vlm_server_url": c.model.vlm.server_url,
@@ -153,6 +180,7 @@ def _worker(folder: Path, name: str, mode: str) -> None:
     capture_native(parser=parser, reader=result_type.from_json, source=source,
                    expected_sha256=request["source_sha256"], expected_pages=request["pages"],
                    output=capture)
+    _render_assets(capture)
     native = host.load(capture / "native_middle.json")
     pages = len(native["pages"])
     host.dump(folder / "parse_returned.json", {"case": "document", "pages": pages, "capture_complete": True})

@@ -653,7 +653,8 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         blob = asset.evidence
         suffix = image_suffix(blob.data)
         require(sha256(blob.data).hexdigest() == blob.sha256 and bool(suffix)
-                and (suffix == ".png") == asset.path.startswith("code/"),
+                and (suffix == ".png") == (asset.path.startswith("code/") or
+                    bool(re.fullmatch(r"rendered/[0-9a-f]{64}\.png", asset.path))),
                 "asset identity or image envelope mismatch")
         assets[asset.path] = blob.sha256 + suffix
     visuals: dict[str, tuple[str, str]] = {}

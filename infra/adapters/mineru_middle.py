@@ -11,6 +11,7 @@ import zlib
 from dataclasses import replace
 from collections.abc import Mapping
 
+from infra.adapters import mineru_host as host
 from core.chunking.document_preparation import boundary_pin, page_boundaries
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
@@ -354,7 +355,7 @@ def _rgb_has_variation(width: int, height: int, stride: int, pixels: bytes,
 
 
 def validate_mineru_visuals(evidence: ExtractionEvidence) -> None:
-    """Inspect admitted JPEGs once per digest. Code PNGs are checked at creation."""
+    """Inspect admitted JPEGs once per digest. Derived PNGs are checked at creation."""
     checked: set[str] = set()
     for asset in evidence.assets:
         blob = asset.evidence
@@ -392,6 +393,24 @@ def _rgb_png(width: int, height: int, stride: int, pixels: bytes) -> bytes:
     rows = b"".join(b"\0" + pixels[i * stride:i * stride + width * 3] for i in range(height))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def _webp_png(data: bytes) -> bytes:
+    """Called only in the provider worker. Bound the canvas before decoding."""
+    from PIL import Image
+
+    _require(data[:4] == b"RIFF" and data[8:16] == b"WEBPVP8L" and len(data) >= 25
+             and int.from_bytes(data[4:8], "little") == len(data) - 8 and data[20] == 47,
+             "expected a single lossless WebP")
+    header = int.from_bytes(data[21:25], "little")
+    width, height = (header & 16383) + 1, ((header >> 14) & 16383) + 1
+    _require(width * height <= _MAX_VISUAL_PIXELS, "oversized WebP")
+    with Image.open(io.BytesIO(data), formats=["WEBP"]) as image:
+        _require(image.size == (width, height) and image.mode == "RGB" and getattr(image, "n_frames", 1) == 1,
+                 "unsupported WebP canvas")
+        pixels = image.tobytes()
+    _require(_rgb_has_variation(width, height, width * 3, pixels), "uniform visual asset")
+    return _rgb_png(width, height, width * 3, pixels)
 
 
 def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAsset, ...]:
@@ -564,8 +583,16 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
     _require(all(type(effective.get(k)) is type(v) and effective.get(k) == v
                  for k, v in _EFFECTIVE.items()), "unsupported effective profile")
     versions = _object(report.get("installed_versions"), "/installed_versions")
-    _require(versions.get("mineru") == "4.2.0" and versions.get("docvortex") == "0.6.21",
-             "unsupported reported version")
+    current = versions.get("mineru") == host.PROVIDER_VERSIONS["mineru"]
+    if current:
+        _require(all(versions.get(k) == v for k, v in host.PROVIDER_VERSIONS.items())
+                 and host.version_digest({k: _string(v, k) for k, v in versions.items()}) == host.VERSIONS_SHA256,
+                 "unsupported reported version")
+        _require(all(type(effective.get(k)) is type(v) and effective[k] == v
+                     for k, v in host.PDF_OPTIONS.items()), "unsupported PDF render options")
+    else:
+        _require(versions.get("mineru") == "4.2.0" and versions.get("docvortex") == "0.6.21",
+                 "unsupported reported version")
     _require(report.get("native_schema") == "docvortex.middle" and
              report.get("native_schema_version") == "2.0", "unsupported receipt schema")
     records: dict[str, dict[str, object]] = {}
@@ -582,7 +609,7 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
     meta = _object(doc.get("metadata"), "/metadata")
     producer = _object(meta.get("producer"), "/metadata/producer")
     _require(meta.get("file_suffix") == "pdf" and producer.get("name") == "mineru" and
-             producer.get("version") == "4.2.0", "native producer mismatch")
+             producer.get("version") == versions["mineru"], "native producer mismatch")
     extensions = _object(doc.get("extensions"), "/extensions")
     ext = _object(extensions.get("mineru"), "/extensions/mineru")
     _require(ext.get("tier") == "basic" and ext.get("parse_mode") == "txt", "native profile mismatch")
@@ -598,18 +625,40 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
     _require(len(native_pages) == len(dimensions) == len(pages), "incomplete page coverage")
     refs: dict[str, str] = {}
     _compare(doc, exported, "", refs)
-    _require(set(assets) == set(refs.values()), "asset set differs from materialization")
-    materialized = tuple(DerivedAsset(path, _artifact(records, "official/" + path, assets[path]))
-                         for path in sorted(set(refs.values())))
+    originals = set(refs.values())
+    _require(originals <= assets.keys(), "asset set differs from materialization")
+    rendered: dict[str, EvidenceBlob] = {}
+    paths: dict[str, str] = {}
+    for path in sorted(originals):
+        blob = _artifact(records, "official/" + path, assets[path])
+        target = path
+        if current and path.endswith(".webp"):
+            target = "rendered/" + blob.sha256 + ".png"
+            _require(target in assets, "missing WebP derivative")
+            blob = _artifact(records, target, assets[target])
+            _require(image_suffix(blob.data) == ".png", "invalid WebP derivative")
+        elif current:
+            _require(image_suffix(blob.data) == ".jpg", "unsupported provider image")
+        paths[path] = target
+        rendered[target] = blob
+    _require(set(assets) == originals | set(rendered), "asset set differs from materialization")
+    refs = {key: paths[path] for key, path in refs.items()}
+    materialized = tuple(DerivedAsset(path, blob) for path, blob in rendered.items())
     observations: list[ObservedBlock] = []
     for i, (physical, raw, dims) in enumerate(zip(pages, native_pages, dimensions)):
         row, dim = _object(raw, "/pages"), _object(dims, "/layout/pages")
         _require(row.keys() == {"page_idx", "blocks"} and
                  _integer(row.get("page_idx"), "page_idx") == i and
                  _integer(dim.get("page_idx"), "layout page_idx") == i, "page order mismatch")
-        _require(abs(_number(dim.get("width_pt"), "width") - physical.width_pt) <= 0.01 and
-                 abs(_number(dim.get("height_pt"), "height") - physical.height_pt) <= 0.01,
-                 "native/physical dimensions mismatch")
+        for key, points in (("width_pt", physical.width_pt), ("height_pt", physical.height_pt)):
+            # DocVortex 0.8.13 rounds positive point dimensions half up.
+            # Geometry continues to use PDFium's unrounded physical dimensions.
+            if current:
+                whole = int(points)
+                matches = _integer(dim.get(key), key) == whole + int(points - whole >= .5)
+            else:
+                matches = abs(_number(dim.get(key), key) - points) <= 0.01
+            _require(matches, "native/physical dimensions mismatch")
         observations.extend(_blocks(row["blocks"], f"/pages/{i}/blocks", physical.number, refs))
     _require(bool(observations), "empty document observations")
     _require({b.locator for b in observations if b.asset_path is not None} == set(refs),
