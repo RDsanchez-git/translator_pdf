@@ -38,6 +38,7 @@ class PageGeometry:
     page_number: int
     locations: tuple[CharacterLocation, ...]
     unlocated_blocks: tuple[str, ...]
+    native_sha256: str | None = None
 
     @property
     def has_comparable_text(self) -> bool:
@@ -97,8 +98,14 @@ def _locate(char: PhysicalCharacter, regions: list[tuple[str, Box]],
     return CharacterLocation(char, "missing_region" if incomplete else "unassigned")
 
 
+def is_leaf(block: ObservedBlock) -> bool:
+    """Standalone listings own an asset. A group's visual body owns its region."""
+    return block.role not in ("figure", "chart", "table") and (
+        block.role != "code" or block.asset_path is not None)
+
+
 def locate_page(source_sha256: str, page_number: int, blocks: Iterable[ObservedBlock],
-                characters: Iterable[PhysicalCharacter]) -> PageGeometry:
+                characters: Iterable[PhysicalCharacter], *, native_sha256: str | None = None) -> PageGeometry:
     """One result per physical index. A group and its body never compete."""
     regions: list[tuple[str, Box]] = []
     missing: list[str] = []
@@ -107,8 +114,7 @@ def locate_page(source_sha256: str, page_number: int, blocks: Iterable[ObservedB
         if block.page_number != page_number or block.locator in seen:
             raise ValueError("[R5-GEOM-001] inconsistent page or duplicate locator")
         seen.add(block.locator)
-        if block.role in ("figure", "chart", "table") or (
-                block.role == "code" and block.asset_path is None):
+        if not is_leaf(block):
             continue
         box = block.bbox
         if box is None or not _valid(box) or min(box) < 0 or max(box) > 1:
@@ -120,4 +126,4 @@ def locate_page(source_sha256: str, page_number: int, blocks: Iterable[ObservedB
         if char.index != index:
             raise ValueError("[R5-GEOM-001] inconsistent physical character sequence")
         locations.append(_locate(char, regions, bool(missing)))
-    return PageGeometry(source_sha256, page_number, tuple(locations), tuple(missing))
+    return PageGeometry(source_sha256, page_number, tuple(locations), tuple(missing), native_sha256)

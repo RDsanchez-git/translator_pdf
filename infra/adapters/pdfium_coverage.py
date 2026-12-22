@@ -59,7 +59,8 @@ def inspect_geometry(evidence: ExtractionEvidence) -> Iterator[PageGeometry]:
                     with closing(page.get_textpage()) as layer:
                         blocks = group[1] if group and group[0] == number else ()
                         result = locate_page(source.sha256, number, blocks,
-                                             _characters(layer, page.get_bbox()))
+                                             _characters(layer, page.get_bbox()),
+                                             native_sha256=evidence.native.sha256)
                 if group and group[0] == number:
                     group = next(groups, None)
                 yield result

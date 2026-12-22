@@ -41,6 +41,7 @@ core/compiler/rendering/document_latex.py
 core/compiler/rendering/latex_text.py
 core/extraction/coverage.py
 core/extraction/document_evidence.py
+core/extraction/text_coverage.py
 infra/adapters/__init__.py
 infra/adapters/index_translate_runtime.py
 infra/adapters/index_translate_server.py
