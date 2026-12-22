@@ -2732,7 +2732,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True, "retake"])
+@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2914,7 +2914,25 @@ def test_common_operation_start_reentry_and_uncertainty(
             with pytest.raises(RuntimeError, match="generation volume differs"):
                 run("start", True)
         assert not work.exists() and not (home / effect.ROOT_NAME).exists() and not events
-    first = run("start", True)
+    if interrupted == "coverage":
+        from unittest.mock import patch
+        with patch.object(pipeline, "inspect_capture", side_effect=RuntimeError("private text")):
+            failed = run("start", True)
+            assert (failed.stage, failed.state, failed.coverage.state) == ("capture", "BLOCKED", "FAILED")
+            assert "private text" not in failed.reason
+            assert (work / "capture.confirmed.json").exists()
+            assert not (work / "measurement").exists()
+            assert events == ["preflight", "capture"]
+        ready = run("status")
+        assert (ready.state, ready.stage, ready.coverage.state) == ("READY", "measurement", "OBSERVED")
+        assert events == ["preflight", "capture"]
+        first = run("resume", True)
+        assert ready.coverage == first.coverage
+    else:
+        first = run("start", True)
+    assert first.coverage == pipeline.inspect_capture(document.evidence)
+    assert first.coverage.state == "OBSERVED" and first.coverage.notices
+    assert b"coverage" not in (work / "operation.json").read_bytes()
     expected = ["preflight", "capture", "measurement", "generation"]
     if interrupted == "retake":
         assert first.state == "NOT_STARTED" and not destination.exists(), first
@@ -2933,6 +2951,7 @@ def test_common_operation_start_reentry_and_uncertainty(
         assert events == expected
         status = run("status")
         assert status.state == "UNKNOWN", status
+        assert status.coverage == first.coverage
         assert all(u.first_detected_at == _UNCERTAINTY_TIME and u.escalation_due
                    for u in status.uncertainties)
         assert events == expected
@@ -2946,6 +2965,11 @@ def test_common_operation_start_reentry_and_uncertainty(
     stamp = destination.stat().st_mtime_ns
     assert run("resume", True) == first
     assert run("status") == first
+    if interrupted == "coverage":
+        with patch.object(pipeline, "inspect_capture", side_effect=ValueError("unavailable")):
+            status = run("status")
+            assert status.coverage.state == "FAILED"
+            assert replace(status, coverage=first.coverage) == first
     assert events == expected and destination.stat().st_mtime_ns == stamp
     assert _authority_snapshot() == before
     with pytest.raises(ValueError, match="subject differs"):

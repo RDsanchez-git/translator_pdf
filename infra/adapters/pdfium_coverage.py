@@ -3,7 +3,7 @@ from contextlib import closing
 from hashlib import sha256
 from itertools import groupby
 from math import isfinite
-from typing import Iterator
+from typing import Generator, Iterator
 
 import pypdfium2 as pdfium
 from pypdfium2 import raw
@@ -38,7 +38,7 @@ def _characters(layer: pdfium.PdfTextPage, visible: Box) -> Iterator[PhysicalCha
         yield PhysicalCharacter(index, code, box, bool(generated), bool(error), mode)
 
 
-def inspect_geometry(evidence: ExtractionEvidence) -> Iterator[PageGeometry]:
+def inspect_geometry(evidence: ExtractionEvidence) -> Generator[PageGeometry, None, None]:
     """Consume under closing() if stopping early. Even pages without blocks are inspected."""
     source = evidence.source
     if sha256(source.data).hexdigest() != source.sha256:

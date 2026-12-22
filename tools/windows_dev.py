@@ -24,6 +24,7 @@ apps/bootstrap/provider_factory.py
 apps/bootstrap/translation_config.py
 apps/bootstrap/translation_factory.py
 apps/document_compilation.py
+apps/document_coverage.py
 apps/document_extraction.py
 apps/document_reconstruction.py
 apps/document_translation.py

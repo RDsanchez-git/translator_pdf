@@ -145,14 +145,14 @@ def test_roles_and_recovery_provenance():
 @pytest.mark.parametrize("field", ["source_sha256", "native_sha256", "page_number"])
 def test_binding(field):
     e, pg = fixture("X", block("X"))
-    with pytest.raises(ValueError, match="R5-COV-001"):
+    with pytest.raises(ValueError, match="R5-COV-009"):
         tuple(compare_capture(e, [replace(pg, **{field: "wrong"})]))
 
 
 def test_missing_pages_and_foreign_locators():
     e, pg = fixture("X", block("X"))
     for pages in [[], [pg, pg], [replace(pg, locations=(replace(pg.locations[0], locators=("b",)),))]]:
-        with pytest.raises(ValueError, match="R5-COV-001"):
+        with pytest.raises(ValueError, match="R5-COV-009"):
             tuple(compare_capture(e, pages))
 
 

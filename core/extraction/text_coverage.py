@@ -163,7 +163,7 @@ def _page(native: str, geometry: PageGeometry, blocks: Iterable[ObservedBlock]) 
     for index, item in enumerate(geometry.locations):
         char = item.character
         if char.index != index or any(loc not in leaves for loc in item.locators):
-            raise ValueError("[R5-COV-001] inconsistent index or locator")
+            raise ValueError("[R5-COV-009] inconsistent index or locator")
         value = chr(char.codepoint) if 0 < char.codepoint <= 0x10FFFF else ""
         if (item.disposition in ("space", "generated") and value.isspace()
                 and not char.mapping_error):
@@ -228,11 +228,11 @@ def compare_capture(evidence: ExtractionEvidence, pages: Iterable[PageGeometry])
                 or page.page_number != count
                 or count > len(evidence.pages) or evidence.pages[count-1].number != count
                 or (group and group[0] < count)):
-            raise ValueError("[R5-COV-001] inconsistent capture or page order")
+            raise ValueError("[R5-COV-009] inconsistent capture or page order")
         if group and group[0] == count:
             yield _page(evidence.native.sha256, page, group[1])
             group = next(groups, None)
         else:
             yield _page(evidence.native.sha256, page, ())
     if count != len(evidence.pages) or group is not None or not count:
-        raise ValueError("[R5-COV-001] incomplete geometry")
+        raise ValueError("[R5-COV-009] incomplete geometry")
