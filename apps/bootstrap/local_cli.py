@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Any, NoReturn
 
 from apps.bootstrap import local_api as api
+from apps.document_coverage import CoverageReport
 
 _STATES = {
     "DELIVERED": (0, "PDF entregado. La validación científica sigue pendiente."),
@@ -49,6 +50,67 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+_COVERAGE_LABELS = {
+    "R5-COV-001": "Texto del original sin correspondencia",
+    "R5-COV-002": "Texto adicional en la captura",
+    "R5-COV-003": "Posible duplicación",
+    "R5-COV-004": "Diferencia textual",
+    "R5-COV-005": "Caracteres sin bloque",
+    "R5-COV-006": "Caracteres de atribución incierta",
+    "R5-COV-007": "Página sin texto comparable",
+    "R5-COV-008": "Bloque sin contraste concluyente",
+}
+
+
+def _coverage_view(coverage: CoverageReport) -> dict[str, Any]:
+    if coverage.state == "FAILED":
+        return {"state": "FAILED", "code": "R5-COV-009"}
+    warnings = []
+    for item in coverage.notices:
+        if item.code not in _COVERAGE_LABELS:
+            raise ValueError("unknown coverage notice")
+        row: dict[str, Any] = {"code": item.code, "page": item.page, "count": item.count}
+        # Numeric coordinates only. Never print a provider locator or source text.
+        match = re.fullmatch(r"/pages/([0-9]{1,9})/blocks/([0-9]{1,9})((?:/content/[0-9]{1,9})*)",
+                             item.locator or "")
+        if match and int(match[1])+1 == item.page:
+            row["block"] = int(match[2])+1
+            if match[3]:
+                row["content"] = [int(i)+1 for i in re.findall("[0-9]+", match[3])]
+        if item.first_index is not None:
+            row["first_index"] = item.first_index
+        if item.source is not None:
+            row.update(source_range=item.source, capture_range=item.capture)
+        warnings.append(row)
+    return {"state": "OBSERVED", "pages": coverage.pages, "blocks": dict(coverage.blocks),
+            "warnings": warnings}
+
+
+def _print_coverage(view: dict[str, Any], stream: Any) -> None:
+    if view["state"] == "FAILED":
+        print("[R5-COV-009] No se pudo verificar la cobertura de la captura.", file=stream)
+        return
+    notices = view["warnings"]
+    print(f"Cobertura de captura · {view['pages']} páginas · {len(notices)} avisos", file=stream)
+    blocks = view["blocks"]
+    partial = blocks.get("anchored_prose", 0)
+    preserved = blocks.get("protected", 0) + blocks.get("visual", 0)
+    print(f"Coincidencias textuales: {blocks.get('equal', 0)} · Prosa anclada: {partial} · "
+          f"Protegidos o visuales: {preserved} · Recuperados: {blocks.get('recovered', 0)}",
+          file=stream)
+    for row in notices[:5]:
+        where = f"pág. {row['page']}"
+        if "block" in row:
+            where += f", bloque {row['block']}"
+            for child in row.get("content", ()):
+                where += f".{child}"
+        if "first_index" in row:
+            where += f", índice inicial {row['first_index']}"
+        print(f"[{row['code']}] {where} · {_COVERAGE_LABELS[row['code']]} ({row['count']})", file=stream)
+    if len(notices) > 5:
+        print("Consultá status con --json para ver todos los avisos.", file=stream)
+
+
 def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if args.command in ("profiles", "doctor"):
         report = api.inspect_local(args.config, doctor=args.command == "doctor")
@@ -65,6 +127,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
               "observations": len(result.observations), "has_reason": bool(result.reason)}
     if result.reason:
         report["reason"] = {
+            "[R5-COV-009] capture inspection failed": "COVERAGE_FAILED",
             "generation RAM guard before Job": "LOW_RAM",
             "generation RAM guard not remediated": "LOW_RAM",
             "unresolved translation attempt": "UNRESOLVED_TRANSLATION",
@@ -112,6 +175,12 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         report["scientific_warnings"] = len(result.compiled.scientific_problems)
         if result.state == "DELIVERED":
             report["destination"] = "config.destination" if args.json else str(pdf.pdf)
+    if result.coverage is not None:
+        report["coverage"] = _coverage_view(result.coverage)
+        if result.coverage.state == "FAILED":
+            report["message"] += " Falló la verificación de cobertura."
+        elif result.coverage.notices:
+            report["message"] += " Revisá los avisos de cobertura contra el original."
     return code, report
 
 
@@ -148,7 +217,9 @@ def main(argv: list[str] | None = None) -> int:
         stream = sys.stderr if "error" in report else sys.stdout
         print(report["message"], file=stream)
         for name, value in report.items():
-            if name != "message":
+            if name == "coverage" and isinstance(value, dict):
+                _print_coverage(value, stream)
+            elif name != "message":
                 print(name, json.dumps(value, ensure_ascii=True) if isinstance(value, dict) else value,
                       file=stream)
     return code

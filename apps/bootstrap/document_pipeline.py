@@ -21,6 +21,7 @@ from apps.bootstrap import translation_factory
 from apps.document_compilation import (
     CompiledDocument, compile_document, recover_compiled_document, publish_compiled_document,
 )
+from apps.document_coverage import CoverageReport, inspect_capture
 from apps.document_reconstruction import RecoveredComposition
 from apps.lab.r5_t2_preparation import prepare_capture_document
 from core.chunking.document_preparation import PreparedDocument
@@ -164,18 +165,23 @@ def recover_configured_pdf(
         composition, composition_pin, compilation_workspace, compilation_pin, destination)
 
 
+OperationState = Literal["READY", "UNKNOWN", "BLOCKED", "NOT_STARTED", "DELIVERED"]
+
+
 @dataclass(frozen=True, slots=True)
 class DocumentOperationResult:
     stage: str
-    state: Literal["READY", "UNKNOWN", "BLOCKED", "NOT_STARTED", "DELIVERED"]
+    state: OperationState
     uncertainties: tuple[translation_factory.TranslationUncertainty, ...] = ()
     compiled: CompiledDocument | None = None
     reason: str = ""
     observations: tuple[translation_factory.RecoveredTranslation, ...] = ()
+    coverage: CoverageReport | None = None
 
 
 _STAGES = ("preflight", "capture", "measurement", "generation", "compilation")
 _OPERATION_ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError)
+_COVERAGE_ERRORS = (*_OPERATION_ERRORS, ImportError, AttributeError, OverflowError)
 
 
 def _operation_marker(work: Path, stage: str) -> Path:
@@ -303,6 +309,13 @@ def run_configured_pdf(
     observation_args: tuple[DocumentTranslationConfiguration, PreparedDocument, bytes, Path,
                             str, tuple[tuple[bytes, str], ...]] | None = None
 
+    coverage: CoverageReport | None = None
+
+    def result(state: OperationState, compiled: CompiledDocument | None = None, *,
+               reason: str = "") -> DocumentOperationResult:
+        return DocumentOperationResult(stage, state, uncertainties, compiled, reason, observations,
+                                       coverage=coverage)
+
     def retain(name: str, pins: tuple[str, ...], selection: tuple[str, ...] | None = None) -> None:
         effect._write_receipt(_operation_marker(work, name),
                               _operation_confirmation(binding, name, pins, selection))
@@ -331,7 +344,7 @@ def run_configured_pdf(
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
             if not fresh(stage):
-                return DocumentOperationResult(stage, "READY")
+                return result("READY")
             preflight_pin = preflight_mineru(config.extraction.resources, source, preflight,
                                               digital_layer_declared_reliable=True, offline_confirmed=True)
             require(host.sha(preflight / "r5_native_summary.json") == preflight_pin, "preflight changed")
@@ -347,7 +360,7 @@ def run_configured_pdf(
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
             if not fresh(stage):
-                return DocumentOperationResult(stage, "READY")
+                return result("READY")
             document = prepare_configured_pdf(
                 config, source, invocation=MinerUInvocation(capture, preflight, preflight_pin,
                                                             True, True, True, True),
@@ -363,6 +376,15 @@ def run_configured_pdf(
             document = prepare_capture_document(
                 case, source, aggregate, expected_receipt_sha256=receipt_pin,
                 expected_aggregate_sha256=aggregate_pin, scientific_problems=scientific_problems)
+        # Derived after confirmation on both paths. Never change the plan,
+        # measurement mandate, retained pins or authority when inspecting.
+        try:
+            coverage = inspect_capture(document.evidence)
+        except _COVERAGE_ERRORS as exc:
+            coverage = CoverageReport("FAILED")
+            # A read-only status must still expose existing uncertainty/delivery.
+            if active:
+                raise RuntimeError("[R5-COV-009] capture inspection failed") from exc
         _validate_inputs(config, document)
 
         stage = "measurement"
@@ -370,7 +392,7 @@ def run_configured_pdf(
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
             if not fresh(stage):
-                return DocumentOperationResult(stage, "READY")
+                return result("READY")
             request = translation_factory.supervision.measurement_request(
                 document, vocabulary_json, config.translation.resources)
             mandate = translation_factory.supervision._canonical({
@@ -440,8 +462,7 @@ def run_configured_pdf(
         states = tuple(u.translation.state for u in uncertainties)
         if any(s in ("UNKNOWN", "BLOCKED") for s in states):
             state: Literal["BLOCKED", "UNKNOWN"] = "BLOCKED" if "BLOCKED" in states else "UNKNOWN"
-            return DocumentOperationResult(stage, state, uncertainties,
-                                           reason="unresolved translation attempt")
+            return result(state, reason="unresolved translation attempt")
         retrying = os.path.lexists(no_start)
         if any(s == "NOT_STARTED" for s in states):
             require(retrying and existing is None, "no-start attempt without eligible retained proof")
@@ -449,7 +470,7 @@ def run_configured_pdf(
             require(all(s == ("NOT_STARTED" if i in indices else "RECOVERED")
                         for i, s in enumerate(states)), "no-start selection state differs")
             if not fresh(stage):
-                return DocumentOperationResult(stage, "NOT_STARTED", uncertainties)
+                return result("NOT_STARTED")
         if any(s in ("UNRESERVED", "NOT_STARTED") for s in states):
             require(existing is None, "closed generation has pending objectives")
             if retrying:
@@ -457,7 +478,7 @@ def run_configured_pdf(
                 selection = retry_selection
             else:
                 if not fresh(stage):
-                    return DocumentOperationResult(stage, "READY", uncertainties)
+                    return result("READY")
                 selected = tuple(u.translation.effect_digest for u in uncertainties
                                  if u.translation.state == "UNRESERVED")
                 selection = None if len(selected) == len(states) else selected
@@ -478,7 +499,7 @@ def run_configured_pdf(
                 uncertainties = record()
                 require(all(u.translation.state in ("NOT_STARTED", "RECOVERED") for u in uncertainties),
                         "no-start proof not fully admitted")
-                return DocumentOperationResult(stage, "NOT_STARTED", uncertainties, reason=str(exc))
+                return result("NOT_STARTED", reason=str(exc))
             uncertainties = record()
         require(all(u.translation.state == "RECOVERED" for u in uncertainties),
                 "translation not fully confirmed")
@@ -490,7 +511,7 @@ def run_configured_pdf(
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
             if not fresh(stage):
-                return DocumentOperationResult(stage, "READY", uncertainties)
+                return result("READY")
             compiled = compile_configured_pdf(config, composition, composition.composition_digest,
                                                workspace, execution_authorized=True)
             compilation_pin = host.sha(workspace / "supervision.json")
@@ -506,14 +527,14 @@ def run_configured_pdf(
         if active:
             delivered = publish_compiled_document(composition, composition.composition_digest,
                                                   workspace, compilation_pin, destination)
-            return DocumentOperationResult(stage, "DELIVERED", uncertainties, delivered)
+            return result("DELIVERED", delivered)
         if os.path.lexists(destination):
             raw = effect.read_regular(destination)
             require(prep.sha(raw) == compiled.artifact.sha256 and len(raw) == compiled.artifact.size,
                     "PDF destination differs")
             delivered = replace(compiled, artifact=replace(compiled.artifact, pdf=destination))
-            return DocumentOperationResult(stage, "DELIVERED", uncertainties, delivered)
-        return DocumentOperationResult(stage, "READY", uncertainties, compiled)
+            return result("DELIVERED", delivered)
+        return result("READY", compiled)
     except _OPERATION_ERRORS as exc:
         reason = str(exc)
         if observation_args is not None:
@@ -525,5 +546,4 @@ def run_configured_pdf(
                     observations = translation_factory.recover_native_document(*observation_args)
                 except _OPERATION_ERRORS as recovery_error:
                     reason += "; observation: " + str(recovery_error)
-        return DocumentOperationResult(stage, "BLOCKED", uncertainties,
-                                       reason=reason, observations=observations)
+        return result("BLOCKED", reason=reason)

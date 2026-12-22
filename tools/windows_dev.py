@@ -24,6 +24,7 @@ apps/bootstrap/provider_factory.py
 apps/bootstrap/translation_config.py
 apps/bootstrap/translation_factory.py
 apps/document_compilation.py
+apps/document_coverage.py
 apps/document_extraction.py
 apps/document_reconstruction.py
 apps/document_translation.py
@@ -39,7 +40,9 @@ core/chunking/prose_math.py
 core/chunking/translation_quality.py
 core/compiler/rendering/document_latex.py
 core/compiler/rendering/latex_text.py
+core/extraction/coverage.py
 core/extraction/document_evidence.py
+core/extraction/text_coverage.py
 infra/adapters/__init__.py
 infra/adapters/index_translate_runtime.py
 infra/adapters/index_translate_server.py
@@ -51,6 +54,7 @@ infra/adapters/mineru_execution.py
 infra/adapters/mineru_host.py
 infra/adapters/mineru_middle.py
 infra/adapters/mineru_native.py
+infra/adapters/pdfium_coverage.py
 infra/adapters/r5_t2_transport.py
 """.split()
 LAUNCHER = b'@echo off\r\nsetlocal DisableDelayedExpansion\r\npy -3.11 -I -S -B "%~dp0launch.py" %*\r\nexit /b %errorlevel%\r\n'
