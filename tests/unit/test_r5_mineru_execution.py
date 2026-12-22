@@ -1,6 +1,9 @@
 """Supervised native execution witnesses, with simulated Windows and SDK only."""
 from dataclasses import replace
+import io
 import json
+import os
+from PIL import Image
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +20,15 @@ from tests.unit import test_r5_mineru_middle as fixture
 pytestmark = pytest.mark.unit
 
 
+def webp(uniform=False, lossless=True):
+    image = Image.new("RGB", (16, 10), "white")
+    if not uniform:
+        image.putpixel((4, 2), (56, 17, 182))
+    buf = io.BytesIO()
+    image.save(buf, "WEBP", lossless=lossless)
+    return buf.getvalue()
+
+
 @pytest.fixture
 def simulated(tmp_path, monkeypatch, request):
     """Real supervisor state machine and file admission, fake OS and SDK."""
@@ -29,6 +41,7 @@ def simulated(tmp_path, monkeypatch, request):
     source, middle = fixture._fixture()
     paragraph = middle["pages"][0]["blocks"][0]
     paragraph.pop("continues_prev")
+    paragraph["content"][2]["content"] = r"(\sqrt{n-1}+\sqrt{p})^2"
     # The original adapter fixture has only protected spans, suitable for
     # evidence admission but not a positive linguistic preparation witness.
     if getattr(request, "param", None) != "protected_only":
@@ -37,8 +50,10 @@ def simulated(tmp_path, monkeypatch, request):
             *paragraph["content"],
             {"type": "text", "content": ", proceed."},
         ]
+    middle["metadata"]["producer"]["version"] = "4.4.6"
     expected = fixture._kwargs(source, middle)
-    versions = {"mineru": "4.2.0", "docvortex": "0.6.21"}
+    expected["official_json"] = expected["official_json"].replace(b"figure.jpg", b"figure.webp")
+    versions = dict(host.PROVIDER_VERSIONS)
     state = SimpleNamespace(config=config, source=source, launches=[], imports=[],
                             parses=[], closes=[], jobs=[], failure=None,
                             preflight=root / "preflight", output=root / "attempt")
@@ -61,7 +76,7 @@ def simulated(tmp_path, monkeypatch, request):
             writer.write("middle_json.json", expected["official_json"])
             writer.write("markdown.md", b"synthetic")
             writer.write("structured_content.json", b"[]")
-            writer.write("images/figure.jpg", expected["assets"]["images/figure.jpg"])
+            writer.write("images/figure.webp", webp())
 
     class Parser:
         tier, effort, parse_mode, image_analysis = "basic", "medium", "txt", True
@@ -83,6 +98,11 @@ def simulated(tmp_path, monkeypatch, request):
                             vlm=SimpleNamespace(engine="llama-cpp", server_url="", max_concurrency=1))
     llm = SimpleNamespace(features=SimpleNamespace(title_leveling=False, cross_page_table_cell_merge=False))
     modules = {
+        "mineru.backend.analysis.pdf.images": SimpleNamespace(
+            get_load_images_dpi=lambda: int(os.environ["MINERU_PDF_RENDER_DPI"]),
+            get_load_images_auto_upscale=lambda: os.environ["MINERU_PDF_AUTO_UPSCALE"] == "true"),
+        "mineru.parser.pagination": SimpleNamespace(
+            get_pagination_options=lambda: None if os.environ["MINERU_LONG_PAGE_PAGINATION"] == "off" else {}),
         "mineru.config": SimpleNamespace(get_config=lambda: SimpleNamespace(model=model, llm_aided=llm)),
         "mineru.parser.mineru_parser": SimpleNamespace(MinerUParser=Parser),
         "mineru.parser.base": SimpleNamespace(ParseResult=SimpleNamespace(from_json=lambda text: Result(text.encode()))),
@@ -142,7 +162,8 @@ def simulated(tmp_path, monkeypatch, request):
                 with monkeypatch.context() as m:
                     m.setattr(execution.sys, "prefix", str(venv))
                     # Ensure worker-only environment changes do not leak to the test process.
-                    for key in ("MINERU_HOME", "MINERU_CONFIG", "MINERU_LLAMA_CPP_BACKEND",
+                    for key in ("MINERU_PDF_RENDER_DPI", "MINERU_PDF_AUTO_UPSCALE",
+                                "MINERU_LONG_PAGE_PAGINATION", "MINERU_HOME", "MINERU_CONFIG", "MINERU_LLAMA_CPP_BACKEND",
                                 "MINERU_INTRA_OP_NUM_THREADS", "MINERU_INTER_OP_NUM_THREADS"):
                         m.setenv(key, "test")
                     try:
@@ -198,10 +219,18 @@ def test_configured_capture_uses_supervisor_and_common_preparation(simulated):
             if p.occurrence is not None] == [
         ("subscript", "x", 0),
         ("math", r"\mu_p=", 1),
-        ("math", r"(\sqrt{n-1}+\sqrt p)^2", 2),
+        ("math", r"(\sqrt{n-1}+\sqrt{p})^2", 2),
     ]
     assert objectives[1].user_message.endswith("\n\nCaption")
-    assert document.evidence.assets[0].evidence.data == b"synthetic asset bytes"
+    asset, = document.evidence.assets
+    folder = s.output / "document/capture"
+    original = (folder / "official/images/figure.webp").read_bytes()
+    assert asset.path == "rendered/" + fixture._sha(original) + ".png"
+    assert (folder / asset.path).read_bytes() == asset.evidence.data
+    assert Image.open(io.BytesIO(original)).tobytes() == Image.open(io.BytesIO(asset.evidence.data)).tobytes()
+    effective = host.load(folder / "worker_result.json")["effective"]
+    assert effective["pdf_render_dpi"] == 300 and effective["pdf_auto_upscale"] is True
+    assert effective["long_page_pagination"] == "off"
     aggregate = host.load(s.output / "r5_native_summary.json")
     assert aggregate["status"] == "CASES_COMPLETE_PENDING_REVIEW"
     assert aggregate["preflight_sha256"] == invocation.expected_preflight_sha256
@@ -378,3 +407,119 @@ def test_common_worker_wait_propagates_failure(monkeypatch, failure):
     with pytest.raises(RuntimeError, match=failure):
         host.wait_worker(SimpleNamespace(poll=lambda: None), guard, {})
     assert events == (["guard"] if failure == "guard" else ["guard", "offline"])
+
+
+@pytest.mark.parametrize("bad", ["uniform", "lossy", "oversized", "truncated"])
+def test_reject_invalid_webp_before_materialization(tmp_path, monkeypatch, bad):
+    from infra.adapters import mineru_middle
+
+    data = webp(uniform=bad == "uniform", lossless=bad != "lossy")
+    if bad == "oversized":
+        monkeypatch.setattr(mineru_middle, "_MAX_VISUAL_PIXELS", 159)
+    if bad == "truncated":
+        data = data[:-1]
+    folder = tmp_path / "official/images"
+    folder.mkdir(parents=True)
+    (folder / "a.webp").write_bytes(data)
+    with pytest.raises(EvidenceError):
+        execution._render_assets(tmp_path)
+    assert not (tmp_path / "rendered").exists()
+
+
+def test_webp_derivatives_deduplicate_and_replay(simulated):
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+    from core.compiler.rendering.document_latex import render_document, validate_render_inputs
+    from infra.adapters.index_translate_unit import restore_objective
+
+    s = simulated
+    doc = factory.prepare_configured_document(selected(s), s.source, invocation=probe(s))
+    validate_render_inputs(doc, 450)
+    a, b = prepare_document_objectives(doc)
+    rows = (restore_objective(a, "Dado {v0}{v1}{v2}, continuar.", a.digest),
+            restore_objective(b, "Leyenda", b.digest))
+    tex = render_document(doc, rows, (a.digest, b.digest))
+    assert "assets/" + doc.evidence.assets[0].evidence.sha256 + ".png" in tex
+    assert ".webp" not in tex
+    assert decode_document(*encode_document(doc)) == doc
+    root = s.config.model_root
+    directory = root / "official/images"
+    directory.mkdir(parents=True)
+    for name in ["a.webp", "b.webp"]:
+        (directory / name).write_bytes(webp())
+    execution._render_assets(root)
+    assert len(list((root / "rendered").iterdir())) == 1
+
+
+@pytest.mark.parametrize("fault", ["dpi", "upscale", "pagination", "producer", "inventory",
+                                   "width", "missing", "changed", "extra"])
+def test_current_receipt_requires_exact_profile_and_derivatives(simulated, fault):
+    from infra.adapters.mineru_middle import adapt_mineru_middle
+
+    s = simulated
+    doc = factory.prepare_configured_document(selected(s), s.source, invocation=probe(s))
+    evidence = doc.evidence
+    receipt = json.loads(evidence.receipt.data)
+    assets = {a.path: a.evidence.data for a in evidence.assets}
+    target, = assets
+    assets["images/figure.webp"] = (s.output / "document/capture/official/images/figure.webp").read_bytes()
+    if fault == "dpi":
+        receipt["effective"]["pdf_render_dpi"] = 200
+    if fault == "upscale":
+        receipt["effective"]["pdf_auto_upscale"] = 1
+    if fault == "pagination":
+        receipt["effective"]["long_page_pagination"] = "auto"
+    if fault == "producer":
+        receipt["installed_versions"]["docvortex"] = "0.8.8"
+    if fault == "inventory":
+        receipt["installed_versions"]["extra"] = "1"
+    if fault == "missing":
+        del assets[target]
+    if fault == "changed":
+        assets[target] += b"x"
+    if fault == "extra":
+        assets["rendered/unbound.png"] = assets[target]
+    native, official = evidence.native.data, evidence.materialized.data
+    if fault == "width":
+        def change(data, name):
+            obj = json.loads(data)
+            obj["extensions"]["docvortex_layout"]["pages"][0]["width_pt"] += 1
+            modified = fixture._encode(obj)
+            next(a for a in receipt["artifacts"] if a["path"] == name).update(
+                bytes=len(modified), sha256=fixture._sha(modified))
+            return modified
+        native = change(native, "native_middle.json")
+        official = change(official, "official/middle_json.json")
+    raw = fixture._encode(receipt)
+    with pytest.raises(EvidenceError):
+        adapt_mineru_middle(profile=PROFILE, digital_layer_declared_reliable=True, source_pdf=s.source,
+                            receipt_json=raw, expected_receipt_sha256=fixture._sha(raw),
+                            native_json=native, official_json=official, assets=assets)
+
+
+def test_provider_half_up_does_not_change_physical_geometry(monkeypatch):
+    import fitz
+    from infra.adapters.mineru_middle import adapt_mineru_middle
+
+    _, middle = fixture._fixture()
+    with fitz.open() as pdf:
+        pdf.new_page(width=538.5, height=681.375)
+        source = pdf.tobytes()
+    middle["metadata"]["producer"]["version"] = "4.4.6"
+    dim = middle["extensions"]["docvortex_layout"]["pages"][0]
+    dim.update(width_pt=539, height_pt=681)
+    monkeypatch.setattr(host, "VERSIONS_SHA256", host.version_digest(host.PROVIDER_VERSIONS))
+
+    def current(receipt):
+        receipt["installed_versions"] = dict(host.PROVIDER_VERSIONS)
+        receipt["effective"].update(host.PDF_OPTIONS)
+
+    def adapt():
+        return adapt_mineru_middle(**fixture._kwargs(
+            source, middle, mutate_receipt=current, asset=b"\xff\xd8\xfftest\xff\xd9"))
+
+    page, = adapt().pages
+    assert (page.width_pt, page.height_pt) == (538.5, 681.375)
+    for value in (538, 540, 538.5, True):
+        dim["width_pt"] = value
+        with pytest.raises(EvidenceError):
+            adapt()

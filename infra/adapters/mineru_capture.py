@@ -63,7 +63,7 @@ def admit_capture(case_dir: Path, source: bytes, expected_receipt: str,
     require({"native_middle.json", "official/middle_json.json", "official/markdown.md",
              "official/structured_content.json"} <= files.keys(), "incomplete capture artifacts")
     assets = {path.removeprefix("official/"): data for path, data in files.items()
-              if path.startswith("official/images/")}
+              if path.startswith(("official/images/", "rendered/"))}
     return adapt_mineru_middle(
         profile=PROFILE, digital_layer_declared_reliable=True, source_pdf=source,
         receipt_json=receipt, expected_receipt_sha256=expected_receipt,

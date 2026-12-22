@@ -22,8 +22,11 @@ import uuid
 
 GIB = 1024 ** 3
 MIB = 1024 ** 2
-# Canonical JSON of the exact 119-entry versions_e3_d14.json from PR106.
-VERSIONS_SHA256 = "0c7b2faaca48947b2f7a8ce521f640df9b24afef0cd84aaa4ec5376434fc7e7c"
+# PR106 inventory with exactly these four Windows wheel replacements.
+PROVIDER_VERSIONS = {"mineru": "4.4.6", "docvortex": "0.8.13",
+                     "mineru-llama-cpp": "0.2.1", "mineru-vl-utils": "2.0.9"}
+VERSIONS_SHA256 = "7e650efa067c0c8a2761695a08f3e8dffc3e8be6db8f73fe92ca3395c9e1f6c4"
+PDF_OPTIONS = {"pdf_render_dpi": 300, "pdf_auto_upscale": True, "long_page_pagination": "off"}
 MODEL_PINS = (
     ("Layout/PP-DocLayoutV2/inference.onnx", 213963712, "cd540dc296ff3115fe78efa65b68501e6a8dc74b198acc9834a725ffaa095aac"),
     ("Layout/PP-DocLayoutV2/inference.yml", 1482, "93100e0fb2cd76b9d246a853deea85e191d8333b2cfca7be76e82e4c4ebfa819"),
@@ -97,7 +100,7 @@ def check_versions(venv: Path) -> dict[str, str]:
         require(name not in found, "duplicate distribution: " + name)
         found[name] = distribution.version
     require(len(found) == 119 and version_digest(found) == VERSIONS_SHA256,
-            "historical 119-distribution inventory differs")
+            "MinerU 4.4.6 distribution inventory differs")
     return found
 
 
@@ -356,7 +359,7 @@ def worker_env(folder: Path) -> dict[str, str]:
     cache.mkdir()
     tmp.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith((
-        "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "MINERU_", "PYTHON", "TORCH_", "PADDLE_",
+        "HF_", "HUGGINGFACE_", "TRANSFORMERS_", "MINERU_", "DOCVORTEX_", "PYTHON", "TORCH_", "PADDLE_",
         "PADDLEOCR_", "OMP_", "MKL_", "OPENBLAS_")) and k.upper() not in (
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "CUDA_VISIBLE_DEVICES")}
     env.update(HF_HUB_OFFLINE="1", HUGGINGFACE_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
