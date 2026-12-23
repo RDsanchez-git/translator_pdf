@@ -13,7 +13,7 @@ from core.chunking import prose_math
 from core.chunking.document_preparation import PreparedDocument, prepare_document
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
-    PROSE_EXPONENT, validate_visual_references,
+    PROSE_EXPONENT, STYLE_BOUNDARIES, TEXT_STYLES, validate_style_ranges, validate_visual_references,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -397,7 +397,7 @@ def _url(value: str) -> str:
     return r"\url{" + value + "}"
 
 
-def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: set[str]) -> str:
+def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: dict[str, tuple[str, ...]]) -> str:
     require(re.fullmatch(r"[0-9a-f]{64}", objective) is not None
             and restored.unit_digest == unit.digest and restored.objective_digest == objective
             and restored.scientific_admission == "NOT_EVALUATED", "render identity/admission mismatch")
@@ -413,8 +413,10 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: se
     for span in restored.spans:
         if span.kind == "text":
             require(span.locator is None and span.occurrence is None, "unexpected prose provenance")
+    validate_style_ranges(restored.spans)
     validate_visual_references(unit, restored.spans)
-    return "".join(_fragment(span.kind, span.text, prose_math=span.locator in prose) for span in restored.spans)
+    return "".join(_fragment(span.kind, span.text, prose_math=span.locator in prose,
+                             styles=prose.get(span.locator or "", ())) for span in restored.spans)
 
 
 def _inline_math(text: str) -> str:
@@ -453,7 +455,13 @@ def _inline_math(text: str) -> str:
     return text
 
 
-def _fragment(kind: str, text: str, *, prose_math: bool = False) -> str:
+def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[str, ...] = ()) -> str:
+    if kind in STYLE_BOUNDARIES:
+        require(bool(styles) and set(styles) <= TEXT_STYLES and not text, "invalid style metadata")
+        commands = [cmd for name, cmd in (("bold", r"\textbf"), ("italic", r"\textit"),
+                                          ("emphasis", r"\emph"), ("underline", r"\underline"))
+                    if name in styles]
+        return "".join(cmd + "{" for cmd in commands) if kind == "style_open" else "}" * len(commands)
     if kind == "math":
         # Leave extractor-supplied TeX and the original occurrence untouched.
         rendered = _math(_inline_math(text) if prose_math else text)
@@ -464,8 +472,9 @@ def _fragment(kind: str, text: str, *, prose_math: bool = False) -> str:
     if kind == "link":
         return _url(text)
     validate_text(text, prose=True)
-    if kind == "subscript":
-        return r"\textsubscript{" + LatexEscaper.escape(text) + "}"
+    if kind in ("subscript", "superscript"):
+        command = r"\textsubscript" if kind == "subscript" else r"\textsuperscript"
+        return command + "{" + _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(text)) + "}"
     if kind == "literal":
         return LatexEscaper.escape(text).replace("²", r"\({}^{2}\)").replace("³", r"\({}^{3}\)")
     require(kind == "text", "unsupported restored kind")
@@ -714,8 +723,8 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
     return visuals
 
 
-def _prose_locators(document: PreparedDocument) -> set[str]:
-    return {s.locator for b in document.evidence.blocks for s in b.spans if s.kind == "text"}
+def _prose_locators(document: PreparedDocument) -> dict[str, tuple[str, ...]]:
+    return {s.locator: s.styles for b in document.evidence.blocks for s in b.spans if s.kind == "text"}
 
 
 def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> None:
@@ -725,7 +734,8 @@ def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> 
     for unit in document.require_complete_units():
         for piece in unit.pieces:
             if piece.kind != "text":
-                _fragment(piece.kind, piece.raw, prose_math=piece.selection.locator in prose)
+                _fragment(piece.kind, piece.raw, prose_math=piece.selection.locator in prose,
+                          styles=prose.get(piece.selection.locator, ()))
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],

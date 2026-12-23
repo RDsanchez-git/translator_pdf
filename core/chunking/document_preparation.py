@@ -271,7 +271,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
-                                      require_math=False, allow_literal_links=True, allow_literal_subscripts=True)
+                                      require_math=False, allow_literal_links=True, allow_literal_subscripts=True,
+                                      allow_inline_styles=True)
             if decision.action == "continue":
                 initial = prepared[leader].unit
                 if initial is None:
@@ -281,7 +282,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
         prepared.append(PreparedBlock(decision, unit))
     for index, fragments in continuations.items():
         prepared[index] = replace(prepared[index], unit=combine_continued_units(tuple(fragments)))
-    prepared = [replace(b, unit=protect_variables(b.unit)) if b.unit is not None else b for b in prepared]
+    styled = frozenset(s.locator for block in evidence.blocks for s in block.spans if s.styles)
+    prepared = [replace(b, unit=protect_variables(b.unit, styled)) if b.unit is not None else b for b in prepared]
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
 
 
