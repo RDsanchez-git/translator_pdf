@@ -247,9 +247,21 @@ def running_margins(evidence: ExtractionEvidence) -> set[str]:
             key = b.role, label
             repeats.setdefault(key, set()).add(b.page_number)
             candidates[b.locator] = key
-    return {loc for loc, key in candidates.items()
-            if len(repeats[key]) > 1 or (key[0] == "header" and
-                (key[1] in titles or re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", key[1]) in titles))}
+    # Repetition does not establish semantic redundancy. Preserve the first
+    # occurrence for translation unless the header is already a real title.
+    redundant = {key for key in repeats if key[0] == "header" and
+                 (key[1] in titles or re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", key[1]) in titles)}
+    retained: set[tuple[str, str]] = set()
+    suppressed: set[str] = set()
+    for loc, key in candidates.items():
+        if key in redundant:
+            suppressed.add(loc)
+        elif len(repeats[key]) > 1:
+            if key in retained:
+                suppressed.add(loc)
+            else:
+                retained.add(key)
+    return suppressed
 
 
 def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ...]:
