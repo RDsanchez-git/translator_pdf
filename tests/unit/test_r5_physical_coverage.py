@@ -349,7 +349,7 @@ def test_optional_inline_crop_abstains_without_losing_discrepancy(monkeypatch, f
         source = _blob(doc.tobytes())
     b = replace(_block("body", (.01, .05, .9, .35)), spans=(
         ObservedSpan("p", "text", "Savings ", (), None),
-        ObservedSpan("q", "math", r"x=\\mathcal{Y}-z", (), None),
+        ObservedSpan("q", "math", r"x=\mathcal{Y}-z", (), None),
         ObservedSpan("r", "text", " here", (), None)))
     evidence = replace(_evidence(), source=source, blocks=(b,))
     def broken_crop(page, box, error):
@@ -374,7 +374,7 @@ def test_optional_inline_crop_does_not_swallow_integrity_errors(monkeypatch):
         source = _blob(doc.tobytes())
     b = replace(_block("body", (.01, .05, .9, .35)), spans=(
         ObservedSpan("p", "text", "Savings ", (), None),
-        ObservedSpan("q", "math", r"x=\\mathcal{Y}-z", (), None),
+        ObservedSpan("q", "math", r"x=\mathcal{Y}-z", (), None),
         ObservedSpan("r", "text", " here", (), None)))
     evidence = replace(_evidence(), source=source, blocks=(b,))
     def corrupt_crop(page, box, error):
