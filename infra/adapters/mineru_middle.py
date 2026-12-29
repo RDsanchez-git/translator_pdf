@@ -499,7 +499,18 @@ def _isolated_math(page: "pdfium.PdfPage", geometry: PageGeometry, chars: list[P
         if not c.bbox or (c.bbox[0] < rect[2]+.25/w and c.bbox[2] > rect[0]-.25/w
                           and c.bbox[1] < rect[3]+.25/h and c.bbox[3] > rect[1]-.25/h):
             return None
-    blob = _blob(_crop(page, rect, "inline math crop"))
+    # Only optional rasterization may abstain. A source/geometry custody
+    # failure must continue to propagate from the independent inspection.
+    from pypdfium2 import PdfiumError
+    try:
+        image = _crop(page, rect, "inline math crop")
+    except EvidenceError as exc:
+        if str(exc) != "[R5-EXTRACT-001] inline math crop":
+            raise
+        return None
+    except PdfiumError:
+        return None
+    blob = _blob(image)
     return round(1000*w*(rect[2]-rect[0])), DerivedAsset("rendered/"+blob.sha256+".png", blob)
 
 
