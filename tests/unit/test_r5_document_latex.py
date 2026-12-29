@@ -1721,3 +1721,62 @@ def test_note_position_requires_unique_call(subject, repeat):
     order, members = _note_order(doc, {note.locator: "2. Nota"})
     assert members == {2} and order == ([0, 1, 2] if repeat else [0, 2, 1])
     assert _note_order(doc, {note.locator: "3. Otra"})[0] == [0, 1, 2]
+
+
+def test_repeated_editorial_margin_keeps_unique_content_once(subject):
+    """Only a running header corroborated by an existing title may disappear."""
+    from core.chunking.document_preparation import prepare_observed_document, running_margins
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+
+    ev = subject[0].evidence
+    title = replace(block(0, "document_title", level=1,
+                          spans=(span("/title", "text", "Markets"),)),
+                    bbox=(.1, .12, .9, .18))
+    body = replace(block(1, "text", spans=(span("/body", "text", "Ordinary content"),)),
+                   bbox=(.1, .3, .9, .6))
+    first = replace(block(2, "footer", spans=(
+        span("/f1", "text", "Journal name, volume 17, copyright notice"),)),
+        bbox=(.1, .91, .9, .94))
+    second = replace(block(0, "footer", spans=(
+        span("/f2", "text", "Journal name, volume 17, copyright notice"),)),
+        page_number=2, bbox=(.1, .91, .9, .94))
+    heading = replace(block(1, "header", spans=(span("/h1", "text", "17. Markets"),)),
+                      page_number=2, bbox=(.1, .02, .9, .04))
+    evidence = replace(ev, blocks=(title, body, first, second, heading),
+                       pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)),
+                       assets=(), editorial=())
+    doc = prepare_observed_document(evidence)
+    assert running_margins(evidence) == {second.locator, heading.locator}
+    assert [b.decision.action for b in doc.blocks] == [
+        "translate", "translate", "translate", "preserve", "preserve"]
+    assert decode_document(*encode_document(doc)) == doc
+    units = doc.require_complete_units()
+    assert len(units) == 3
+    rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", value),))
+                 for u, value in zip(
+                     units, ("Mercados", "Contenido", "Revista, volumen 17, aviso legal"),
+                     strict=True))
+    tex = render_document(doc, rows, tuple(u.digest for u in units), document_class="book")
+    assert tex.count("Revista, volumen 17, aviso legal") == 1
+    assert tex.count("Pie de origen:") == 1
+    assert "% running margin " + second.locator in tex
+    assert "% running margin " + heading.locator in tex
+
+
+@pytest.mark.parametrize("role", ("header", "footer"))
+def test_repeated_non_title_margin_keeps_one_translated_occurrence(subject, role):
+    from core.chunking.document_preparation import prepare_observed_document
+    ev = subject[0].evidence
+    prose = replace(block(0, "text", spans=(span("/p", "text", "Body"),)),
+                    bbox=(.1, .2, .9, .8))
+    top = (.02, .05) if role == "header" else (.91, .94)
+    margin1 = replace(block(1, role, spans=(span("/m1", "text", "Unique editorial data"),)),
+                      bbox=(.1, top[0], .9, top[1]))
+    margin2 = replace(block(0, role, spans=(span("/m2", "text", "Unique editorial data"),)),
+                      bbox=(.1, top[0], .9, top[1]), page_number=2)
+    evidence = replace(ev, blocks=(prose, margin1, margin2), assets=(),
+                       pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)),
+                       editorial=())
+    doc = prepare_observed_document(evidence)
+    assert [b.decision.action for b in doc.blocks] == ["translate", "translate", "preserve"]
+    assert len(doc.require_complete_units()) == 2
