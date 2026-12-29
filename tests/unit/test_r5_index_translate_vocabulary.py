@@ -133,3 +133,17 @@ def test_guard_failure_after_load_frees_model(subject):
         with instance:
             pytest.fail("must not enter")
     assert dll.calls == ["init", "load", "free_model", "free_backend"]
+
+
+@pytest.mark.parametrize("size, expected", [(4094, 4096), (4095, 4097), (8192, 8194)])
+def test_bounded_long_probe_capacity(subject, monkeypatch, size, expected):
+    instance, dll, _ = subject
+
+    def tokenize(vocab, prompt, length, out, capacity, special, parse):
+        assert vocab == 20 and length == len(prompt) == size and special is parse is True
+        assert capacity == len(out) == expected
+        return expected
+
+    monkeypatch.setattr(dll, "llama_tokenize", tokenize)
+    with instance:
+        assert len(instance.tokenize(b"x"*size)) == expected

@@ -3057,7 +3057,7 @@ def test_partition_exact_budget_and_recompose(document_measurements):
         prep.recompose(doc, rows, restored[::-1])
     with pytest.raises(ProtectedUnitError):
         prep.recompose(doc, rows, restored[:1])
-    for count in (True, 0, 2048, prep.TOKEN_BUFFER+1):
+    for count in (True, 0, 2048, prep.token_capacity(len(prep._native_prompt(root)))+1):
         data = json.loads(rows[0][1])
         data["partition_v1"][1] = [count]
         raw = json.dumps(data).encode()

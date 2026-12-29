@@ -15,7 +15,7 @@ from infra.adapters.index_translate_unit import PreparedObjective, prepare_objec
 from infra.adapters.index_translate_runtime import MODEL_SHA256, RUNTIME_MANIFEST_SHA256, TEMPLATE_SHA256
 from core.chunking.protected_unit import prepare_unit, RestoredUnit, split_overflow
 from infra.adapters.index_translate_unit import restore_objective
-from infra.adapters.index_translate_vocabulary import MAX_PROMPT_BYTES, TOKEN_BUFFER
+from infra.adapters.index_translate_vocabulary import MAX_PROMPT_BYTES, token_capacity
 from infra.adapters.mineru_capture import admit_capture
 from infra.adapters.mineru_middle import PROFILE
 from apps.document_extraction import extract_and_prepare
@@ -195,7 +195,7 @@ def _admit_tokenization(prompt: bytes, record: dict[str, Any],
     if not isinstance(ids, list):
         raise ValueError("invalid token IDs")
     require(type(record["input_tokens"]) is int and record["input_tokens"] == len(ids)
-            and len(PREFIX) + len(SUFFIX) < len(ids) <= (TOKEN_BUFFER if probe else CONTEXT - RESERVE)
+            and len(PREFIX) + len(SUFFIX) < len(ids) <= (token_capacity(len(prompt)) if probe else CONTEXT - RESERVE)
             and record["fits"] is (len(ids) <= CONTEXT - RESERVE)
             and all(type(x) is int and 0 <= x < n_vocab for x in ids), "IDs or budget mismatch")
     require(tuple(ids[:len(PREFIX)]) == PREFIX and tuple(ids[-len(SUFFIX):]) == SUFFIX,
@@ -315,7 +315,7 @@ def _groups(document: PreparedDocument, measurements: Measurements) -> tuple[tup
                 for count in plan[1]:
                     size = len(_native_prompt(current))
                     require(depth < MAX_DEPTH and type(count) is int and (
-                        count == 0 if size > MAX_PROMPT_BYTES else CONTEXT-RESERVE < count <= TOKEN_BUFFER),
+                        count == 0 if size > MAX_PROMPT_BYTES else CONTEXT-RESERVE < count <= token_capacity(size)),
                         "invalid partition overflow")
                     left, right = split_overflow(current.unit)
                     depth += 1
