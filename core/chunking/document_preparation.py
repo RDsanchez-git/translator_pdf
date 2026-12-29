@@ -7,7 +7,7 @@ from core.chunking.protected_unit import (
     ProtectedUnit, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
     VISUAL_REFERENCE, visual_key,
 )
-from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock
+from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock, ObservedSpan
 
 BlockAction = Literal["translate", "preserve", "group", "unresolved", "continue"]
 _ACTIONS = frozenset(("translate", "preserve", "group", "unresolved", "continue"))
@@ -165,6 +165,142 @@ def _confirmed(evidence: ExtractionEvidence, candidates: dict[int, int]) -> dict
     return pairs
 
 
+def note_groups(blocks: tuple[ObservedBlock, ...]) -> tuple[dict[int, tuple[int, ...]], tuple[str, ...]]:
+    """Only reorder a contiguous note band with unique, numbered column owners."""
+    groups: dict[int, tuple[int, ...]] = {}
+    warnings: list[str] = []
+    start = 0
+    while start < len(blocks):
+        page = blocks[start].page_number
+        end = start
+        while end < len(blocks) and blocks[end].page_number == page:
+            end += 1
+        band = end
+        while band > start and blocks[band-1].role in ("page_number", "footer"):
+            band -= 1
+        finish = band
+        while band > start and not blocks[band-1].parent and blocks[band-1].role in ("footnote", "equation"):
+            band -= 1
+        start = end
+        notes = [i for i in range(band, finish) if blocks[i].role == "footnote"]
+        if not notes:
+            continue
+        labels = {i: int(m[1]) for i in notes
+                  if (m := re.match(r"^\s*(\d{1,6})[.)]\s", "".join(s.text for s in blocks[i].spans)))}
+        boxes = {i: b for i in range(band, finish) if (b := blocks[i].bbox)}
+        if (not labels or len(set(labels.values())) != len(labels) or len(boxes) != finish-band):
+            if len(notes) > 1 or finish-band > len(notes):
+                warnings.append(f"Revisar asociación de notas en página {page}")
+            continue
+        # A preceding body equation above every anchor is outside the band.
+        top = min(boxes[i][1] for i in labels)
+        while band < finish and blocks[band].role == "equation" and boxes[band][3] < top:
+            band += 1
+        runs = {i: [i] for i in labels}
+        for i in range(band, finish):
+            if i in labels:
+                continue
+            x, y, r, bottom = boxes[i]
+            owners = [j for j in labels if boxes[j][0] <= (x+r)/2 <= boxes[j][2]
+                      and boxes[j][1] < y and boxes[j][3] < bottom]
+            if len(owners) != 1:
+                break
+            runs[owners[0]].append(i)
+        else:
+            ordered = sorted(labels, key=labels.__getitem__)
+            flat = tuple(i for j in ordered for i in sorted(runs[j], key=lambda k: boxes[k][1]))
+            # An isolated trailing display might be body content. Require a closing fragment.
+            if (all(blocks[max(v, key=lambda k: boxes[k][1])].role == "footnote" for v in runs.values())
+                    and set(flat) == set(range(band, finish))):
+                groups[band] = flat
+                continue
+        warnings.append(f"Revisar asociación de notas en página {page}")
+    return groups, tuple(warnings)
+
+
+def running_margins(evidence: ExtractionEvidence) -> set[str]:
+    """Keep the original blocks for hierarchy, coverage and replay."""
+    if evidence.editorial is None:
+        return set()
+    titles: set[str] = set()
+    bounds: dict[int, tuple[float, float]] = {}
+    for b in evidence.blocks:
+        if b.role == "text" and b.bbox:
+            top, bottom = bounds.get(b.page_number, (1., 0.))
+            bounds[b.page_number] = min(top, b.bbox[1]), max(bottom, b.bbox[3])
+    repeats: dict[tuple[str, str], set[int]] = {}
+    candidates: dict[str, tuple[str, str]] = {}
+    for b in evidence.blocks:
+        if (b.parent or not b.spans or b.literal is not None or b.asset_path or b.reported_continuation
+                or any(s.kind != "text" or s.link_target for s in b.spans)):
+            continue
+        label = " ".join("".join(s.text for s in b.spans).casefold().split())
+        if not label:
+            continue
+        if b.role in ("document_title", "heading"):
+            titles.add(label)
+        elif b.role in ("header", "footer") and b.bbox:
+            # Never suppress footnotes or infer margins from a fixed page percentage.
+            top, bottom = bounds.get(b.page_number, (1., 0.))
+            if (b.role == "header" and b.bbox[3] > top) or (b.role == "footer" and b.bbox[1] < bottom):
+                continue
+            key = b.role, label
+            repeats.setdefault(key, set()).add(b.page_number)
+            candidates[b.locator] = key
+    return {loc for loc, key in candidates.items()
+            if len(repeats[key]) > 1 or (key[0] == "header" and
+                (key[1] in titles or re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", key[1]) in titles))}
+
+
+def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ...]:
+    """Derive only corroborated runs. Native coverage still sees the unmodified spans."""
+    if not evidence.editorial:
+        return evidence.blocks
+    by_span: dict[str, list[tuple[str, int, str]]] = {}
+    tagged: set[tuple[str, str, int]] = set()
+    for loc, kind, offset, value in evidence.editorial:
+        require(kind in ("italic", "raised", "inline", "between", "review") and bool(value)
+                and type(offset) is int and (loc, kind, offset) not in tagged,
+                "invalid editorial observation")
+        tagged.add((loc, kind, offset))
+        if kind in ("italic", "raised"):
+            by_span.setdefault(loc, []).append((kind, offset, value))
+    result: list[ObservedBlock] = []
+    for b in evidence.blocks:
+        spans: list[ObservedSpan] = []
+        for s in b.spans:
+            runs = by_span.pop(s.locator, [])
+            if not runs:
+                spans.append(s)
+                continue
+            require(not s.styles and s.link_target is None and b.role == "text", "invalid typographic source")
+            if runs[0][0] == "raised":
+                word, mark = runs[0][2].split(":")
+                require(len(runs) == 1 and s.kind == "math" and raised_word(s.text) == (word, mark),
+                        "invalid raised marker")
+                spans.extend((ObservedSpan(s.locator + "/word", "text", word, (), None),
+                              ObservedSpan(s.locator + "/mark", "text", mark, ("superscript",), None)))
+                continue
+            start = 0
+            for tag, offset, value in runs:
+                require(s.kind == "text" and tag == "italic" and start <= offset and bool(value.strip())
+                        and s.text.startswith(value, offset), "invalid typographic range")
+                if start < offset:
+                    spans.append(replace(s, text=s.text[start:offset], locator=f"{s.locator}/run/{start}"))
+                spans.append(replace(s, text=value, styles=("italic",), locator=f"{s.locator}/run/{offset}"))
+                start = offset + len(value)
+            if start < len(s.text):
+                spans.append(replace(s, text=s.text[start:], locator=f"{s.locator}/run/{start}"))
+        result.append(replace(b, spans=tuple(spans)))
+    require(not by_span, "unknown typographic locator")
+    return tuple(result)
+
+
+def raised_word(text: str) -> tuple[str, str] | None:
+    match = re.fullmatch(r"\\(?:mathbf|mathrm|text)\{([a-z]{2,})\}\^\{([0-9]+)\}", "".join(text.split()))
+    return (match[1], match[2]) if match else None
+
+
 def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native_sha256: str,
                      reference_sha256: str, decisions: tuple[BlockDecision, ...],
                      problems: tuple[str, ...], scientific_problems: tuple[str, ...] = ()) -> PreparedDocument:
@@ -184,12 +320,21 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             == tuple(range(1, len(evidence.pages) + 1)), "invalid document pages")
     require(bool(evidence.blocks) and tuple(d.locator for d in decisions)
             == tuple(b.locator for b in evidence.blocks), "block decision coverage/order mismatch")
+    margins = running_margins(evidence)
+    effective = presentation_blocks(evidence)
     seen: dict[str, ObservedBlock] = {}
     locators: set[str] = set()
     children: dict[str, list[ObservedBlock]] = {}
     asset_paths = {a.path for a in evidence.assets}
+    inline = {loc: path for loc, kind, _, path in evidence.editorial or () if kind == "inline"}
+    if inline:
+        mathematical = {s.locator for b in evidence.blocks for s in b.spans if s.kind == "math"}
+        require(inline.keys() <= mathematical and all(
+            a.path == f"rendered/{a.evidence.sha256}.png" for a in evidence.assets if a.path in inline.values())
+            and all(0 < width <= 121000 for _, kind, width, _ in evidence.editorial or () if kind == "inline"),
+            "invalid inline evidence")
     require(len(asset_paths) == len(evidence.assets)
-            and asset_paths == {b.asset_path for b in evidence.blocks if b.asset_path is not None},
+            and asset_paths == set(inline.values()) | {b.asset_path for b in evidence.blocks if b.asset_path is not None},
             "document asset coverage mismatch")
     for block in evidence.blocks:
         require(bool(block.locator) and block.locator not in locators, "duplicate document locator")
@@ -239,7 +384,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             code = (listing and not block.spans
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
-            require(not descendants and (code if listing else visual or folio or reference),
+            require(not descendants and (code if listing else visual or folio or reference or block.locator in margins),
                     "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
@@ -268,6 +413,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                         "invalid continuation predecessor")
                 leader = leaders[previous]
             leaders[index] = leader
+            block = effective[index]
             selection = tuple(SelectedPiece(s.locator, 0, len(s.text), s.text) for s in block.spans)
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
@@ -282,7 +428,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
         prepared.append(PreparedBlock(decision, unit))
     for index, fragments in continuations.items():
         prepared[index] = replace(prepared[index], unit=combine_continued_units(tuple(fragments)))
-    styled = frozenset(s.locator for block in evidence.blocks for s in block.spans if s.styles)
+    styled = frozenset(s.locator for block in effective for s in block.spans if s.styles)
     prepared = [replace(b, unit=protect_variables(b.unit, styled)) if b.unit is not None else b for b in prepared]
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
 
@@ -330,12 +476,13 @@ def prepare_observed_document(
     This is mechanical preparation, not adjudication of the extractor's claims.
     Only corroborated page boundaries authorize automatic joins.
     """
+    margins = running_margins(evidence)
     decisions: list[BlockDecision] = []
     candidates = page_boundaries(evidence.blocks)
     confirmed = _confirmed(evidence, candidates)
     for index, block in enumerate(evidence.blocks):
         action: BlockAction
-        if block.role == "reference":
+        if block.role == "reference" or block.locator in margins:
             # Preserve each fragment in place, even across pages. Never infer a join.
             action = "preserve"
         elif index in confirmed and decisions[confirmed[index]].action in ("translate", "continue"):
@@ -370,7 +517,14 @@ def prepare_observed_document(
         scientific_problems += (warning,)
     existing = set(scientific_problems)
     scientific_problems += tuple(w for w in _relation_warnings(evidence.blocks) if w not in existing)
+    if evidence.editorial is not None:
+        warnings = [f"Revisar {value} en {loc}" for loc, kind, _, value in evidence.editorial if kind == "review"]
+        warnings.extend(note_groups(evidence.blocks)[1])
+        warnings.extend(f"Verificar elemento marginal sin corroboración en {b.locator}" for b in evidence.blocks
+                        if b.role in ("header", "footer") and b.locator not in margins)
+        scientific_problems = tuple(dict.fromkeys((*scientific_problems, *warnings)))
     plan = identity({
+        **({"editorial": evidence.editorial} if evidence.editorial is not None else {}),
         "contract": "r5.observed-preparation.v1",
         "profile": evidence.profile,
         "source": evidence.source.sha256,

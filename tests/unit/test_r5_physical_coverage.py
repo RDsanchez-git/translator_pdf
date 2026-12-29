@@ -270,3 +270,68 @@ def test_annotation_overlap_never_changes_ownership(role):
         assert report["foreign_annotation_overlaps"] == [
             {"annotation": "note", "parent": "A", "visual": "second", "other_parent": "B"}]
         assert note.parent == "A"
+
+
+@pytest.mark.parametrize("raised,number,expected", [(True, "1", True), (False, "1", False), (True, "2", False)])
+def test_pdf_typography_requires_corresponding_note_and_elevation(raised, number, expected):
+    from core.extraction.document_evidence import ObservedSpan
+    from infra.adapters.mineru_middle import _editorial
+
+    with fitz.open() as doc:
+        p = doc.new_page(width=300, height=200)
+        p.insert_text((20, 40), "See")
+        p.insert_text((48, 40), "Journal", fontname="heit")
+        p.insert_text((20, 80), "Equivalent to")
+        p.insert_text((87, 75 if raised else 80), "1", fontsize=7)
+        p.insert_text((20, 178), number + ". End")
+        source = _blob(doc.tobytes())
+    spans = (ObservedSpan("a", "text", "Equivalent ", (), None),
+             ObservedSpan("b", "math", r"\mathbf{to}^{1}", (), None))
+    b = replace(_block("body", (.02, .30, .8, .45)), spans=spans)
+    title = replace(_block("title", (.02, .10, .8, .25)),
+                    spans=(ObservedSpan("j", "text", "See Journal", (), None),))
+    note = replace(_block("note", (.02, .80, .8, .95)), role="footnote",
+                   spans=(ObservedSpan("n", "text", number + ". End", (), None),))
+    e = replace(_evidence(), source=source, blocks=(title, b, note))
+    result = _editorial(e)
+    assert result.blocks == e.blocks
+    assert ("j", "italic", 4, "Journal") in result.editorial
+    assert (("b", "raised", 0, "to:1") in result.editorial) == expected
+
+
+def test_inline_discrepancy_is_visual_only_when_isolated():
+    from core.extraction.document_evidence import ObservedSpan
+    from infra.adapters.mineru_middle import _editorial
+    with fitz.open() as doc:
+        p = doc.new_page(width=300, height=200)
+        p.insert_text((20, 40), "Savings x=y-z here")
+        data = doc.tobytes()
+    spans = (ObservedSpan("p", "text", "Savings ", (), None),
+             ObservedSpan("q", "math", r"x=\mathcal{Y}-z", (), None),
+             ObservedSpan("r", "text", " here", (), None))
+    b = replace(_block("body", (.01, .05, .9, .35)), spans=spans)
+    e = replace(_evidence(), source=_blob(data), blocks=(b,))
+    result = _editorial(e)
+    assert len(result.assets) == 1 and result.assets[0].evidence.data.startswith(b"\x89PNG")
+    assert [event[1] for event in result.editorial] == ["inline", "review"]
+    b = replace(b, spans=(spans[0], replace(spans[1], text="x=y-z"), spans[2]))
+    assert not _editorial(replace(e, blocks=(b,))).assets
+
+
+def test_interleaved_display_requires_blank_strip_and_glyphs_on_both_sides():
+    from core.extraction.coverage import PhysicalCharacter
+    from core.extraction.document_evidence import ObservedSpan
+    from infra.adapters.mineru_middle import _interleaved, _rgb_png
+
+    text = replace(_block("left", (.1, .25, .25, .35)),
+                   spans=(ObservedSpan("s", "text", "so", (), None),))
+    eq = replace(_block("eq", (.3, .1, .7, .5)), role="equation", asset_path="visual")
+    def glyph(i, c, y):
+        return PhysicalCharacter(i, ord(c), (.4, y, .45, y+.01), False, False, 0)
+    streams = {"left": [glyph(1, "s", .29), glyph(2, "o", .29)],
+               "eq": [glyph(0, "a", .15), glyph(3, "b", .43)]}
+    blank = _rgb_png(10, 20, 30, b"\xff"*600)
+    assert _interleaved(text, eq, streams, {"visual": blank}) == 500000
+    assert _interleaved(text, eq, streams, {"visual": _rgb_png(10, 20, 30, bytes(600))}) is None
+    streams["eq"].pop()
+    assert _interleaved(text, eq, streams, {"visual": blank}) is None

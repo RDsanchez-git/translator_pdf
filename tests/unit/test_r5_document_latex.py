@@ -326,7 +326,8 @@ def test_footer_and_folio_share_one_bottom_insertion_in_native_order(subject, fo
     units = doc.require_complete_units()
     rows = tuple(replace(r, unit_digest=u.digest) for r, u in zip(reversed(restored), units, strict=True))
     tex = render_document(doc, rows, objectives[::-1])
-    assert r"\insert\footins" in tex and r"\skip\footins=10pt plus 1fill" in tex
+    assert r"\insert\footins" in tex and r"\skip\footins=10pt plus 2pt minus 2pt" in tex
+    assert r"\skip\footins=10pt plus 1fill" not in tex and r"\vskip 0pt plus 1fill\tradSourceRule" in tex
     assert tex.count(r"\begin{sourcefooter}") == tex.count(r"\end{sourcefooter}") == 1
     before, tail_tex = tex.split(r"\begin{sourcefooter}")
     assert r"\end{sourcegroup}" in before
@@ -1604,3 +1605,119 @@ def test_detached_title_needs_independent_support(subject, signal):
         assert tex.count(r"\chapter*") == int(profile == "book")
         if profile == "book":
             assert tex.count(r"\subsection*") == 1
+
+
+def test_running_margin_retained_for_chapter_only(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+
+    def row(i, role, text, level=None):
+        return replace(block(i, role, level=level, spans=(span(f"/s{i}", "text", text),)),
+                       bbox=(.1, .1, .9, .12))
+
+    blocks = (replace(row(0, "page_number", "17"), bbox=(.7, .03, .8, .05)),
+              row(1, "document_title", "Markets", 1), row(2, "heading", "17.1 Prices", 2),
+              row(3, "header", "17. Markets"), row(4, "header", "Unique information"))
+    evidence = replace(subject[0].evidence, blocks=blocks, assets=(), editorial=())
+    d = prepare_observed_document(evidence)
+    assert decode_document(*encode_document(d)) == d
+    units = d.require_complete_units()
+    assert len(units) == 3 and d.blocks[3].decision.action == "preserve"
+    assert d.scientific_problems and d.blocks[4].decision.action == "translate"
+    rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", t),))
+                 for u, t in zip(units, ("Mercados", "Precios", "Información"), strict=True))
+    tex = render_document(d, rows, tuple(u.digest for u in units), document_class="book")
+    assert "17 Mercados" in tex and tex.count(r"\chapter*") == 1
+    assert tex.count("Cabecera de origen") == 1 and "Información" in tex
+    legacy = prepare_observed_document(replace(evidence, editorial=None))
+    assert len(decode_document(*encode_document(legacy)).require_complete_units()) == 4
+
+
+@pytest.mark.parametrize("left", [.31, .42, .54])
+def test_column_local_note_order_and_ambiguous_abstention(subject, left):
+    from core.chunking.document_preparation import note_groups, prepare_observed_document
+    def note(i, text, box):
+        return replace(block(i, "footnote", spans=(span(f"/n{i}", "text", text),)), bbox=box)
+
+    display = replace(block(0, "equation", asset="image.jpg", literal="x"),
+                      bbox=(left+.08, .81, left+.16, .85))
+    fragments = (display, note(1, "2. Second", (left, .72, .97, .82)),
+                 note(2, "1. First", (.03, .83, left-.02, .88)),
+                 note(3, "continued", (left, .86, .94, .90)))
+    assert note_groups(fragments) == ({0: (2, 1, 0, 3)}, ())
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=fragments, editorial=()))
+    units = doc.require_complete_units()
+    rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", t),))
+                 for u, t in zip(units, ("2. Dos", "1. Uno", "fin"), strict=True))
+    tex = render_document(doc, rows, tuple(u.digest for u in units))
+    assert (tex.index(r"\begin{sourcefooter}") < tex.index("1. Uno") < tex.index("2. Dos")
+            < tex.index(r"\includegraphics") < tex.index("footnotesize fin") < tex.index(r"\end{sourcefooter}"))
+    for bad in (replace(display, bbox=None), replace(display, bbox=(.01, .72, .02, .75))):
+        groups, warnings = note_groups((bad, *fragments[1:]))
+        assert not groups and warnings
+    assert not note_groups(fragments[:-1])[0]
+    assert not note_groups((display, fragments[1], replace(fragments[1], locator="/dup"), fragments[3]))[0]
+
+
+def test_render_only_correlated_punctuation_and_markup(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    from core.chunking.translation_quality import prose_warnings
+    s = (span("/a", "text", "Study"), span("/b", "text", " (including "),
+         span("/c", "math", "c_1 )"), span("/d", "text", " and "),
+         span("/e", "math", "c_0 ;"), span("/f", "text", " then proceed."))
+    b = block(0, "text", spans=s)
+    d = prepare_observed_document(replace(subject[0].evidence, blocks=(b,), assets=(),
+                                          editorial=(("/a", "italic", 0, "Study"),)))
+    u, = d.require_complete_units()
+    obj = prepare_objective(u)
+    r = restore_objective(obj, "{v0}*Estudio*{v1} (incluye {v2}) y {v3}, luego siga.", obj.digest)
+    tex = render_document(d, (r,), (obj.digest,))
+    assert r"\textit{Estudio}" in tex and r"\))" not in tex and r"\)," not in tex
+    assert any("MARKUP" in w for w in prose_warnings(u, r))
+    assert any(s.text == "*Estudio*" for s in r.spans)
+    nested = restore_objective(obj, "{v0}Estudio{v1} ((incluye {v2}) y {v3} luego siga.", obj.digest)
+    assert r"\))" in render_document(d, (nested,), (obj.digest,))
+
+
+def test_physical_inline_asset_and_note_call(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    png = blob(b"\x89PNG\r\n\x1a\n"+b"\0\0\0\0IEND\xaeB\x60\x82")
+    asset = DerivedAsset(f"rendered/{png.sha256}.png", png)
+    b = block(0, "text", spans=(span("/a", "text", "Equivalent "),
+                               span("/b", "math", r"\mathbf{to}^{1}"),
+                               span("/c", "math", r"\mathcal{Y}")))
+    e = replace(subject[0].evidence, blocks=(b,), assets=(asset,),
+                editorial=(("/b", "raised", 0, "to:1"), ("/c", "inline", 32000, asset.path),
+                           ("/c", "review", 0, "math")))
+    d = prepare_observed_document(e)
+    assert d.scientific_problems and decode_document(*encode_document(d)) == d
+    u, = d.require_complete_units()
+    obj = prepare_objective(u)
+    assert "Equivalent to{v0}{v1}" in obj.user_message
+    r = restore_objective(obj, "Equivalente a{v0}{v1}", obj.digest)
+    tex = render_document(d, (r,), (obj.digest,))
+    assert r"\textsuperscript{1}" in tex and "32.000bp" in tex and png.sha256 in tex
+    assert b.spans[2].text == r"\mathcal{Y}"
+    with pytest.raises(ValueError):
+        prepare_observed_document(replace(e, editorial=(("/c", "inline", -1, asset.path),)))
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_note_position_requires_unique_call(subject, repeat):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import _note_order
+
+    def call(i):
+        return block(i, "text", spans=(span(f"/p{i}", "text", "Reference,"),
+                                      span(f"/m{i}", "text", "2", ("superscript",))))
+    other = call(1) if repeat else block(1, "text", spans=(span("/body", "text", "Other text"),))
+    note = replace(block(2, "footnote", spans=(span("/note", "text", "2. Note"),)),
+                   bbox=(.2, .85, .8, .9))
+    doc = prepare_observed_document(replace(subject[0].evidence, blocks=(call(0), other, note),
+                                           editorial=(), assets=()))
+    order, members = _note_order(doc, {note.locator: "2. Nota"})
+    assert members == {2} and order == ([0, 1, 2] if repeat else [0, 2, 1])
+    assert _note_order(doc, {note.locator: "3. Otra"})[0] == [0, 1, 2]

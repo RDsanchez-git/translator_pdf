@@ -81,3 +81,5 @@ class ExtractionEvidence:
     blocks: tuple[ObservedBlock, ...]
     assets: tuple[DerivedAsset, ...]
     pdf_boundaries: tuple[str, ...] = ()
+    # Optional in historical captures. (native locator, observation, offset, value).
+    editorial: tuple[tuple[str, str, int, str], ...] | None = None

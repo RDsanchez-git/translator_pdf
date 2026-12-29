@@ -136,6 +136,7 @@ def encode_document(document: PreparedDocument) -> tuple[bytes, str]:
                  "scientific_problems": document.scientific_problems,
                  "evidence": {"profile": e.profile, "source": _blob(e.source),
                               **({"pdf_boundaries": e.pdf_boundaries} if e.pdf_boundaries else {}),
+                              **({"editorial": e.editorial} if e.editorial is not None else {}),
                               "receipt": _blob(e.receipt), "native": _blob(e.native),
                               "materialized": _blob(e.materialized),
                               "pages": [asdict(p) for p in e.pages],
@@ -166,13 +167,18 @@ def decode_document(raw: bytes, pin: str) -> PreparedDocument:
     names = {f.name for f in fields(ExtractionEvidence)}
     if isinstance(row["evidence"], dict) and "pdf_boundaries" not in row["evidence"]:
         names.remove("pdf_boundaries")
+    if isinstance(row["evidence"], dict) and "editorial" not in row["evidence"]:
+        names.remove("editorial")
     e = _row(row["evidence"], names)
     evidence = ExtractionEvidence(_text(e["profile"]), _read_blob(e["source"]), _read_blob(e["receipt"]),
                                   _read_blob(e["native"]), _read_blob(e["materialized"]),
                                   tuple(_page(p) for p in _array(e["pages"])),
                                   tuple(_block(b) for b in _array(e["blocks"])),
                                   tuple(_asset(a) for a in _array(e["assets"])),
-                                  tuple(_text(p) for p in _array(e.get("pdf_boundaries", []))))
+                                  tuple(_text(p) for p in _array(e.get("pdf_boundaries", []))),
+                                  None if "editorial" not in e else tuple(
+                                      (_text(loc), _text(kind), _integer(offset), _text(value))
+                                      for loc, kind, offset, value in map(_array, _array(e["editorial"]))))
     document = prepare_observed_document(
         evidence, scientific_problems=tuple(_text(p) for p in _array(row["scientific_problems"])))
     require(document.reference_sha256 == row["plan"], "snapshot plan differs")

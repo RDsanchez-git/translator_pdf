@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from core.chunking import prose_math
-from core.chunking.document_preparation import PreparedDocument, prepare_document
+from core.chunking.document_preparation import PreparedDocument, prepare_document, presentation_blocks, note_groups
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
     PROSE_EXPONENT, STYLE_BOUNDARIES, TEXT_STYLES, validate_style_ranges, validate_visual_references,
@@ -206,7 +206,10 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
   {\endlist}
 % Reserve space at the bottom even on a short final page. No note mark or counter.
 % Last-resort break for an unsplittable visual as tall as the page body.
-\skip\footins=10pt plus 1fill
+% Keep infinite stretch OUT of the page builder. Fill only at output time.
+\skip\footins=10pt plus 2pt minus 2pt
+\let\tradSourceRule\footnoterule
+\renewcommand{\footnoterule}{\vskip 0pt plus 1fill\tradSourceRule}
 \newenvironment{sourcefooter}
   {\par\penalty9999\insert\footins\bgroup
     \normalfont\footnotesize\hsize=\columnwidth
@@ -214,6 +217,7 @@ _PREAMBLE = r"""\pdfmapfile{=cm-super-t1.map}
     \splittopskip=\footnotesep\splitmaxdepth=\dp\strutbox
     \floatingpenalty=10000\relax}
   {\par\egroup}
+\newdimen\tradTrim
 \newbox\sourcegroupbox
 \newenvironment{sourcegroup}[1]
   {\par\def\sourcegrouplocator{#1}\setbox\sourcegroupbox=\vbox\bgroup\hsize=\linewidth}
@@ -397,7 +401,38 @@ def _url(value: str) -> str:
     return r"\url{" + value + "}"
 
 
-def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: dict[str, tuple[str, ...]]) -> str:
+def _display_text(unit: ProtectedUnit, restored: RestoredUnit) -> dict[int, str]:
+    """Presentation only. Leave original responses, quality inputs and math untouched."""
+    source = "".join(p.raw for p in unit.pieces)
+    target = "".join(s.text for s in restored.spans)
+    following = {p.occurrence: unit.pieces[i+1].raw.lstrip() if i+1 < len(unit.pieces) else ""
+                 for i, p in enumerate(unit.pieces) if p.kind == "math"}
+    changes: dict[int, str] = {}
+    closings = sum(s.text.startswith(")") and s.kind == "text" for s in restored.spans)
+    for i, s in enumerate(restored.spans):
+        if s.kind != "text" or not i:
+            continue
+        previous = restored.spans[i-1]
+        if (previous.kind == "style_open" and i+1 < len(restored.spans)
+                and restored.spans[i+1].kind == "style_close" and "*" not in source):
+            match = re.fullmatch(r"(\*{1,2})([^*]+)\1", s.text)
+            if match and match[2].strip():
+                changes[i] = match[2]
+        if previous.kind != "math":
+            continue
+        suffix = following[previous.occurrence]
+        if (previous.text.rstrip().endswith(";") and re.match(r"^[,;]\s", s.text)
+                and suffix and suffix[0].isalpha()):
+            changes[i] = s.text[1:]
+        elif (closings == 1 and previous.text.rstrip().endswith(")") and previous.text.count(")") == previous.text.count("(")+1
+              and s.text.startswith(")") and not suffix.startswith(")") and source.count("(") == source.count(")")
+              and target.count(")") == target.count("(")+1):
+            changes[i] = s.text[1:]
+    return changes
+
+
+def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: dict[str, tuple[str, ...]],
+          inline: dict[str, tuple[int, str]] | None = None) -> str:
     require(re.fullmatch(r"[0-9a-f]{64}", objective) is not None
             and restored.unit_digest == unit.digest and restored.objective_digest == objective
             and restored.scientific_admission == "NOT_EVALUATED", "render identity/admission mismatch")
@@ -415,8 +450,19 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: di
             require(span.locator is None and span.occurrence is None, "unexpected prose provenance")
     validate_style_ranges(restored.spans)
     validate_visual_references(unit, restored.spans)
-    return "".join(_fragment(span.kind, span.text, prose_math=span.locator in prose,
-                             styles=prose.get(span.locator or "", ())) for span in restored.spans)
+    parts: list[str] = []
+    changes = _display_text(unit, restored)
+    for i, span in enumerate(restored.spans):
+        if i in changes:
+            parts.append(LatexEscaper.escape(changes[i]))
+        elif inline and span.kind == "math" and span.locator in inline:
+            width, filename = inline[span.locator]
+            parts.append(r"\raisebox{-.2ex}{\includegraphics[width=" + f"{width/1000:.3f}" +
+                         "bp]{assets/" + filename + "}}")
+        else:
+            parts.append(_fragment(span.kind, span.text, prose_math=span.locator in prose,
+                                   styles=prose.get(span.locator or "", ())))
+    return "".join(parts)
 
 
 def _inline_math(text: str) -> str:
@@ -711,6 +757,8 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
             require(type(level) is int and level in _HEADINGS
                     and (block.role != "document_title" or level == 1), "unsupported heading level")
         if prepared.decision.action == "preserve":
+            if block.role in ("header", "footer"):
+                continue
             if block.role == "reference":
                 _reference(block)
             elif block.role == "page_number":
@@ -724,7 +772,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
 
 
 def _prose_locators(document: PreparedDocument) -> dict[str, tuple[str, ...]]:
-    return {s.locator: s.styles for b in document.evidence.blocks for s in b.spans if s.kind == "text"}
+    return {s.locator: s.styles for b in presentation_blocks(document.evidence) for s in b.spans if s.kind == "text"}
 
 
 def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> None:
@@ -736,6 +784,54 @@ def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> 
             if piece.kind != "text":
                 _fragment(piece.kind, piece.raw, prose_math=piece.selection.locator in prose,
                           styles=prose.get(piece.selection.locator, ()))
+
+
+def _note_order(document: PreparedDocument, rendered: dict[str, str]) -> tuple[list[int], set[int]]:
+    blocks = document.evidence.blocks
+    bands = note_groups(blocks)[0] if document.evidence.editorial is not None else {}
+    if not bands:
+        return list(range(len(blocks))), set()
+    calls: dict[tuple[int, str], list[int]] = {}
+    for i, b in enumerate(presentation_blocks(document.evidence)):
+        if b.role != "text" or b.parent or document.blocks[i].decision.action != "translate":
+            continue
+        for j, s in enumerate(b.spans):
+            if s.styles == ("superscript",) and s.text.isdecimal() and j:
+                before = b.spans[j-1]
+                if before.kind == "text" and (before.text.endswith((",", ".", "!", "?", ":", ";"))
+                                              or s.locator.endswith("/mark")):
+                    calls.setdefault((b.page_number, s.text), []).append(i)
+    after: dict[int, list[int]] = {}
+    members: set[int] = set()
+    for start, band in bands.items():
+        members.update(band)
+        owner = -1
+        pairs: list[tuple[int, int]] = []
+        for idx in band:
+            block = blocks[idx]
+            if block.role == "footnote":
+                label = re.match(r"^\s*(\d{1,6})[.)]\s", "".join(s.text for s in block.spans))
+                if label:
+                    candidates = calls.get((block.page_number, label[1]), [])
+                    if (len(candidates) != 1 or not owner <= candidates[0] < start or
+                            not re.match(r"^\s*" + label[1] + r"[.)]\s", rendered.get(block.locator, ""))):
+                        break
+                    owner = candidates[0]
+            if owner < 0:
+                break
+            pairs.append((owner, idx))
+        if len(pairs) == len(band):
+            for owner, idx in pairs:
+                after.setdefault(owner, []).append(idx)
+        else:
+            after[start] = list(band)
+    order: list[int] = []
+    for idx in range(len(blocks)):
+        if idx not in members:
+            order.append(idx)
+        order.extend(after.get(idx, ()))
+    require(len(order) == len(blocks) == len(set(order)), "note coverage differs")
+    return order, members
 
 
 def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ...],
@@ -760,7 +856,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
     prose = _prose_locators(document)
-    rendered = {u.block_locator: _unit(u, r, o, prose)
+    inline = {loc: (width, path.removeprefix("rendered/"))
+              for loc, kind, width, path in evidence.editorial or () if kind == "inline"}
+    rendered = {u.block_locator: _unit(u, r, o, prose, inline)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
     headings = _HEADINGS
@@ -783,7 +881,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     footer_page: int | None = None
     bookmark_path: list[int] = []
     titles, levels = _numbered_titles(evidence.blocks)
-    for i, (prepared, block) in enumerate(zip(document.blocks, evidence.blocks, strict=True)):
+    order, in_notes = _note_order(document, rendered)
+    between = {loc: (cut, target) for loc, kind, cut, target in evidence.editorial or () if kind == "between"}
+    lower: dict[str, str] = {}
+    for i in order:
+        prepared, block = document.blocks[i], evidence.blocks[i]
         if block.parent is None and group is not None:
             lines.append(r"\end{sourcegroup}")
             group = None
@@ -791,7 +893,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             lines.append("% source " + block.locator)
             continue
         # Anchor each consecutive run to its source position, never to an output page number.
-        footer = block.role in ("footer", "page_number")
+        if prepared.decision.action == "preserve" and block.role in ("header", "footer"):
+            lines.append("% running margin " + block.locator)
+            continue
+        note = block.role == "footnote" and block.parent is None and evidence.editorial is not None
+        footer = block.role in ("footer", "page_number") or i in in_notes or note
         if footer_page is not None and (not footer or footer_page != block.page_number):
             lines.append(r"\end{sourcefooter}")
             footer_page = None
@@ -810,6 +916,19 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             lines.append(r"\begin{sourcegroup}{" + block.locator + "}")
         elif action == "translate":
             body = rendered[block.locator]
+            if block.locator in between:
+                cut, target = between[block.locator]
+                require(0 < cut < 1000000 and block.role == "text" and not group
+                        and i+1 < len(evidence.blocks) and evidence.blocks[i+1].locator == target
+                        and evidence.blocks[i+1].role == "equation" and target in assets,
+                        "invalid interleaved display")
+                filename, options = assets[target]
+                image = "{assets/" + filename + "}"
+                lines.append(r"\begingroup\setbox0=\hbox{\includegraphics" + image + "}")
+                lines.append(r"\tradTrim=" + f"{1-cut/1000000:.6f}" + r"\ht0\relax")
+                lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[trim=0 {\the\tradTrim} 0 0,clip,"
+                             + options + "]" + image + r"}\par\endgroup")
+                lower[target] = f"{cut/1000000:.6f}"
             if block.role in ("heading", "document_title"):
                 level = block.reported_level
                 assert level is not None
@@ -866,6 +985,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append("{\\" + caption_size + alignment + r"\itshape " + body + r"\par}")
                 elif block.role == "footer":
                     lines.append(r"{\footnotesize\textit{Pie de origen: }" + body + r"\par}")
+                elif note:
+                    lines.append(r"{\footnotesize " + body + r"\par}")
                 elif block.role == "footnote":
                     if group is None:
                         lines.append(r"\begin{sourceauxiliary}\footnotesize\textit{Nota de origen: }")
@@ -890,8 +1011,14 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
                 filename, options = assets[block.locator]
+                if block.locator in lower:
+                    lines.append(r"\begingroup\setbox0=\hbox{\includegraphics{assets/" + filename + "}}")
+                    lines.append(r"\tradTrim=" + lower[block.locator] + r"\ht0\relax")
+                    options = r"trim=0 0 0 {\the\tradTrim},clip," + options
                 lines.append(r"\noindent\makebox[\linewidth][c]{\includegraphics[" + options + "]{assets/"
                              + filename + r"}}\par")
+                if block.locator in lower:
+                    lines.append(r"\endgroup")
         else:
             raise ValueError("unresolved composition block")
     if group is not None:
