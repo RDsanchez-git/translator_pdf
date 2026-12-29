@@ -1739,9 +1739,9 @@ def test_repeated_editorial_margin_keeps_unique_content_once(subject):
         bbox=(.1, .91, .9, .94))
     second = replace(block(0, "footer", spans=(
         span("/f2", "text", "Journal name, volume 17, copyright notice"),)),
-        page_number=2, bbox=(.1, .91, .9, .94))
+        page_number=2, locator="/pages/1/blocks/0", bbox=(.1, .91, .9, .94))
     heading = replace(block(1, "header", spans=(span("/h1", "text", "17. Markets"),)),
-                      page_number=2, bbox=(.1, .02, .9, .04))
+                      page_number=2, locator="/pages/1/blocks/1", bbox=(.1, .02, .9, .04))
     evidence = replace(ev, blocks=(title, body, first, second, heading),
                        pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)),
                        assets=(), editorial=())
@@ -1773,7 +1773,8 @@ def test_repeated_non_title_margin_keeps_one_translated_occurrence(subject, role
     margin1 = replace(block(1, role, spans=(span("/m1", "text", "Unique editorial data"),)),
                       bbox=(.1, top[0], .9, top[1]))
     margin2 = replace(block(0, role, spans=(span("/m2", "text", "Unique editorial data"),)),
-                      bbox=(.1, top[0], .9, top[1]), page_number=2)
+                      bbox=(.1, top[0], .9, top[1]), page_number=2,
+                      locator="/pages/1/blocks/0")
     evidence = replace(ev, blocks=(prose, margin1, margin2), assets=(),
                        pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)),
                        editorial=())
