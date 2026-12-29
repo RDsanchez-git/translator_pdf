@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from apps.lab.r5_t2_preparation import (
-    PreparedRequest, prepare_document_objectives, prepare_document_requests, sha, profile_digest,
+    PreparedRequest, measured_objectives, recompose, prepare_document_requests, sha, profile_digest,
 )
 from core.chunking.document_preparation import PreparedDocument
 from core.chunking.protected_unit import RestoredUnit, identity, require
@@ -386,7 +386,7 @@ def _admit_selection(
     previous = tuple(_validate(request, mandate, pin, allow_retake=allow_selected_retake or i not in selected)
                      for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)))
     if selection is not None:
-        objectives = prepare_document_objectives(document)
+        objectives = measured_objectives(document, measurements)
         for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)):
             if i in selected:
                 continue
@@ -466,7 +466,7 @@ def confirm_document(
     complete = authority_requests(document, measurements, vocabulary_json)
     indices = _selected_indices(complete, selection)
     requests = tuple(complete[i] for i in indices)
-    objectives = prepare_document_objectives(document)
+    objectives = measured_objectives(document, measurements)
     selected_measurements = tuple(measurements[i] for i in indices)
     _verify_document_reservations(requests, reservations)
     require(len(observed) == len(requests), "document observation coverage mismatch")
@@ -495,9 +495,11 @@ def confirm_document(
     for reservation, receipt_bytes in pending:
         _write_receipt(reservation.directory / "receipt.json", receipt_bytes)
 
-    return tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
+    confirmed = tuple(recover(reservation.request, reservation.mandate, pin, prompt, objective)
                  for (reservation, pin), (prompt, _, _), objective in zip(
                      reservations, selected_measurements, (objectives[i] for i in indices), strict=True))
+    return confirmed if selection is not None else recompose(document, measurements, confirmed)
+
 
 def reserve_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
@@ -541,12 +543,13 @@ def recover_document(
 ) -> tuple[RestoredUnit, ...]:
     """Recover a complete confirmed document, without reservation or dispatch."""
     requests = authority_requests(document, measurements, vocabulary_json, mandates)
-    objectives = prepare_document_objectives(document)
+    objectives = measured_objectives(document, measurements)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     require(len({effect_digest(request) for request in requests}) == len(requests),
             "duplicate document effect")
     for request, (mandate, pin) in zip(requests, mandates, strict=True):
         _validate(request, mandate, pin, allow_retake=True)
-    return tuple(recover(request, mandate, pin, prompt, objective)
+    confirmed = tuple(recover(request, mandate, pin, prompt, objective)
                  for request, (mandate, pin), (prompt, _, _), objective in
                  zip(requests, mandates, measurements, objectives, strict=True))
+    return recompose(document, measurements, confirmed)

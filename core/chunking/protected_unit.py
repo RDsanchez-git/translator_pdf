@@ -432,3 +432,69 @@ def _slice(piece: UnitPiece, start: int, end: int, occurrence: int | None) -> Un
     raw = piece.raw[start:end]
     selected = SelectedPiece(source.locator, source.start + start, source.start + end, raw)
     return UnitPiece(selected, "text" if occurrence is None else "math", raw, occurrence)
+
+
+# A block is already a paragraph-sized objective. Only split overflowing
+# objectives, never coalesce unrelated blocks or infer a new page boundary.
+_BREAK = re.compile(r"(?:(?<=[.!?]) +(?=[A-Z0-9])|(?<=;) +(?=[A-Za-z]))")
+_ABBR = re.compile(r"(?:\b[A-Za-z]|\b(?:e\.g|i\.e|et al|figs?|eqs?|refs?|dr|mr|mrs|prof|vs|no|vol|pp|sec|chap|etc))\.$", re.I)
+
+
+def split_overflow(unit: ProtectedUnit) -> tuple[ProtectedUnit, ProtectedUnit]:
+    """Prefer a balanced sentence cut, then a clause. Keep every source offset."""
+    pieces = unit.pieces
+    total = sum(len(p.selection.adjudicated) if p.kind == "text" else 1 for p in pieces)
+    best: tuple[int, int, int, int] | None = None
+    styled = False
+    offset = 0
+    depth = 0
+    for i, piece in enumerate(pieces):
+        if piece.kind in STYLE_BOUNDARIES:
+            styled = piece.kind == "style_open"
+        if piece.kind != "text":
+            offset += 1
+            continue
+        text = piece.selection.adjudicated
+        cursor = 0
+        # A following text span may start the next sentence. Never cut a
+        # cross-page join or a protected run just because a span ended.
+        following = pieces[i+1] if i+1 < len(pieces) else None
+        lookahead = (following.selection.adjudicated[:1] if following and following.kind == "text"
+                     and not (isinstance(unit, ContinuedUnit) and i+1 in unit.joins) else "")
+        for match in _BREAK.finditer(text + lookahead):
+            end = match.end()
+            for c in text[cursor:end]:
+                depth += int(c in "([{") - int(c in ")]}")
+            cursor = end
+            if (styled or depth or text != piece.raw or _ABBR.search(text[max(0, match.start()-16):match.start()])
+                    or text[max(0, match.start()-2):match.start()] == ".."):
+                continue
+            key = (int(text[match.start()-1] == ";"), abs(total-2*(offset+end)), i, end)
+            if best is None or key < best:
+                best = key
+        for c in text[cursor:]:
+            depth += int(c in "([{") - int(c in ")]}")
+        offset += len(text)
+    if best is None:
+        raise ProtectedUnitError("[R5-UNIT-001] input budget exceeded without safe linguistic boundary")
+    _, _, index, cut = best
+    pivot = pieces[index]
+    left = pieces[:index] + (_slice(pivot, 0, cut, None),)
+    at_edge = cut == len(pivot.raw)
+    right = pieces[index+1:] if at_edge else (_slice(pivot, cut, len(pivot.raw), None),) + pieces[index+1:]
+
+    def segment(part: tuple[UnitPiece, ...], start: int) -> ProtectedUnit:
+        numbers = iter(range(len(part)))
+        local = tuple(p if p.kind == "text" else replace(p, occurrence=next(numbers)) for p in part)
+        require(any(p.kind == "text" and any(c.isalpha() for c in p.raw) for p in local),
+                "input budget split without prose")
+        base = ProtectedUnit(unit.source_sha256, unit.native_sha256, unit.reference_sha256,
+                             unit.block_locator, local)
+        if isinstance(unit, ContinuedUnit):
+            joins = tuple(j-start for j in unit.joins if start < j < start+len(part))
+            first = sum(j <= start for j in unit.joins)
+            if joins:
+                return replace(unit, pieces=local, joins=joins, members=unit.members[first:first+len(joins)+1])
+        return base
+
+    return segment(left, 0), segment(right, index + int(at_edge))

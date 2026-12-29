@@ -43,7 +43,7 @@ def dispatch_verified_document(
         require(model.is_absolute() and ntpath.normcase(str(model)) == ntpath.normcase(effect._model()),
                 "model differs from effect authority")
         requests = effect.authority_requests(document, measurements, vocabulary_json)
-        objectives = prep.prepare_document_objectives(document)
+        objectives = prep.measured_objectives(document, measurements)
         indices = effect._selected_indices(requests, selection)
         effect._verify_document_reservations(tuple(requests[i] for i in indices), reservations)
         for i, index in enumerate(indices, 1):
@@ -78,7 +78,7 @@ def verify_observations(
     require(model.is_absolute() and ntpath.normcase(str(model)) == ntpath.normcase(effect._model()),
             "model differs from effect authority")
     requests = effect.authority_requests(document, measurements, vocabulary_json)
-    objectives = prep.prepare_document_objectives(document)
+    objectives = prep.measured_objectives(document, measurements)
     indices = effect._selected_indices(requests, selection)
     require(len(observations) == len(indices), "observation coverage differs")
     for i, (raw, observation_pin) in zip(indices, observations, strict=True):

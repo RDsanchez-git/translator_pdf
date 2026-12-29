@@ -15,7 +15,7 @@ from core.chunking.protected_unit import require
 
 VOCABULARY_SIZE = 248320
 MAX_PROMPT_BYTES = 8192
-TOKEN_BUFFER = 4096
+TOKEN_BUFFER = MAX_PROMPT_BYTES + 2  # Byte fallback plus automatic special tokens, vocab only.
 
 
 class ModelParams(C.Structure):

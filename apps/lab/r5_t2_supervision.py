@@ -211,9 +211,11 @@ def _measurements(folder: Path, document: PreparedDocument, vocabulary: bytes,
     host.require(result["request"] == request_pin and result["mandate"] == mandate_pin
                  and result["vocab_only"] is True and result["vocabulary_released"] is True,
                  "measurement worker result differs")
-    count = len(prep.prepare_document_objectives(document))
+    roots = len(prep.prepare_document_objectives(document))
     rows = result["rows"]
-    host.require(isinstance(rows, list) and len(rows) == count, "measurement coverage differs")
+    host.require(isinstance(rows, list) and roots <= len(rows) <= roots * prep.MAX_PARTS,
+                 "measurement coverage differs")
+    count = len(rows)
     measured: list[tuple[bytes, bytes, str]] = []
     for i, row in enumerate(rows, 1):
         prefix = f"{i:06d}"
