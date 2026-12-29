@@ -379,6 +379,10 @@ def prose_warnings(unit: ProtectedUnit, restored: RestoredUnit) -> tuple[str, ..
     source = _prose(((p.kind, p.selection.adjudicated) for p in unit.pieces), joins)
     target = _prose((s.kind, s.text) for s in restored.spans)
     codes: list[str] = []
+    if (not any("*" in p.raw for p in unit.pieces)
+            and any(s.kind == "text" and re.search(r"(?<!\*)\*{1,2}[^*\s][^*]*\*{1,2}(?!\*)", s.text)
+                    for s in restored.spans)):
+        codes.append("MARKUP")
     if _copied(source, target):
         codes.append("COPY")
     if any(b > a for a, b in zip(_repeats(source), _repeats(target), strict=True)):

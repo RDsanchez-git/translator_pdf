@@ -9,10 +9,16 @@ import struct
 import unicodedata
 import zlib
 from dataclasses import replace
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from itertools import groupby
+from typing import TYPE_CHECKING
+
+from core.extraction.coverage import PageGeometry, PhysicalCharacter
+if TYPE_CHECKING:
+    import pypdfium2 as pdfium
 
 from infra.adapters import mineru_host as host
-from core.chunking.document_preparation import boundary_pin, page_boundaries
+from core.chunking.document_preparation import boundary_pin, page_boundaries, raised_word
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
@@ -413,6 +419,232 @@ def _webp_png(data: bytes) -> bytes:
     return _rgb_png(width, height, width * 3, pixels)
 
 
+def _crop(page: "pdfium.PdfPage", box: Box, error: str) -> bytes:
+    scale = 4
+    x0, y0, x1, y1 = box
+    w, h = page.get_size()
+    _require(max(w, h) * scale <= 65536, error)
+    # Normalized top-left coordinates to PDFium margins. Round outwards.
+    crop = tuple(math.floor(v * scale) / scale for v in
+                 (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h))
+    width = math.ceil(w * scale) - int((crop[0] + crop[2]) * scale)
+    height = math.ceil(h * scale) - int((crop[1] + crop[3]) * scale)
+    _require(min(width, height) > 1 and width * height <= _MAX_VISUAL_PIXELS, error)
+    bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
+    try:
+        _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)
+        pixels = bytes(bitmap.buffer)
+        _require(_rgb_has_variation(width, height, bitmap.stride, pixels), error)
+        png = _rgb_png(width, height, bitmap.stride, pixels)
+    finally:
+        bitmap.close()
+    return png
+
+
+def _font(layer: "pdfium.PdfTextPage", index: int) -> tuple[bytes, bool] | None:
+    import ctypes
+    from pypdfium2 import raw
+    flags = ctypes.c_int()
+    buf = ctypes.create_string_buffer(512)
+    n = raw.FPDFText_GetFontInfo(layer.raw, index, buf, len(buf), ctypes.byref(flags))
+    if not 1 < n <= len(buf) or not buf.value:
+        return None
+    # Standard PDF faces need not embed a font descriptor with the italic flag.
+    italic = buf.value in (b"Helvetica-Oblique", b"Helvetica-BoldOblique", b"Times-Italic",
+                           b"Times-BoldItalic", b"Courier-Oblique", b"Courier-BoldOblique")
+    return buf.value, italic or bool(flags.value & 64)
+
+
+def _italic_runs(layer: "pdfium.PdfTextPage", text: str, chars: list[PhysicalCharacter]
+                 ) -> Iterator[tuple[int, str]]:
+    # Require exact, whole-span alignment and a change from a known upright face.
+    positions = [i for i, c in enumerate(text) if not c.isspace()]
+    if len(positions) != len(chars) or not positions or "".join(text[i] for i in positions) != "".join(chr(c.codepoint) for c in chars):
+        return
+    fonts = [_font(layer, c.index) for c in chars]
+    if None in fonts or not any(f and not f[1] for f in fonts):
+        return
+    start = 0
+    for italic, group in groupby(fonts, key=lambda f: bool(f and f[1])):
+        end = start + sum(1 for _ in group)
+        if italic:
+            x, y = positions[start], positions[end-1] + 1
+            value = text[x:y]
+            if (sum(c.isalpha() for c in value) >= 2 and not (x and text[x-1].isalnum())
+                    and not (y < len(text) and text[y].isalnum())):
+                yield x, value
+        start = end
+
+
+def _isolated_math(page: "pdfium.PdfPage", geometry: PageGeometry, chars: list[PhysicalCharacter]
+                   ) -> tuple[int, DerivedAsset] | None:
+    # Only a short single line with an exclusive physical rectangle can replace inline TeX.
+    boxes = [c.bbox for c in chars if c.bbox is not None]
+    if not boxes or len(boxes) != len(chars):
+        return None
+    w, h = page.get_size()
+    left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    if ((right-left)*w > 120 or (bottom-top)*h > 24 or
+            any(b[0] < a[0] for a, b in zip(boxes, boxes[1:]))):
+        return None
+    rect = left-.4/w, top-.4/h, right+.4/w, bottom+.4/h
+    if min(rect) <= 0 or max(rect) >= 1:
+        return None
+    own = {c.index for c in chars}
+    for item in geometry.locations:
+        c = item.character
+        if c.index in own or item.disposition in ("space", "generated", "unpainted", "outside"):
+            continue
+        if not c.bbox or (c.bbox[0] < rect[2]+.25/w and c.bbox[2] > rect[0]-.25/w
+                          and c.bbox[1] < rect[3]+.25/h and c.bbox[3] > rect[1]-.25/h):
+            return None
+    # Only optional rasterization may abstain. A source/geometry custody
+    # failure must continue to propagate from the independent inspection.
+    from pypdfium2 import PdfiumError
+    try:
+        image = _crop(page, rect, "inline math crop")
+    except EvidenceError as exc:
+        if str(exc) != "[R5-EXTRACT-001] inline math crop":
+            raise
+        return None
+    except PdfiumError:
+        return None
+    blob = _blob(image)
+    return round(1000*w*(rect[2]-rect[0])), DerivedAsset("rendered/"+blob.sha256+".png", blob)
+
+
+def _interleaved(text: ObservedBlock, equation: ObservedBlock, streams: dict[str, list[PhysicalCharacter]],
+                 images: dict[str, bytes]) -> int | None:
+    """Return a cut in millionths only inside a confirmed blank band of our own RGB derivative."""
+    a, b = text.bbox, equation.bbox
+    if not a or not b or not (b[1] < a[1] < a[3] < b[3] and a[2] <= b[0]):
+        return None
+    if (text.reported_continuation or text.parent or equation.parent or
+            any(s.kind != "text" for s in text.spans) or not equation.asset_path):
+        return None
+    glyphs = streams.get(text.locator, [])
+    if not glyphs or "".join(chr(c.codepoint) for c in glyphs) != "".join(
+            "".join(s.text for s in text.spans).split()):
+        return None
+    boxes = [c.bbox for c in streams.get(equation.locator, []) if c.bbox]
+    if (not any(box[3] < a[1] for box in boxes) or not any(box[1] > a[3] for box in boxes)
+            or any(box[1] < a[3] and box[3] > a[1] for box in boxes)):
+        return None
+    png = images.get(equation.asset_path, b"")
+    if len(png) < 57 or png[37:41] != b"IDAT" or png[24:29] != b"\x08\x02\0\0\0":
+        return None
+    w, h = struct.unpack(">II", png[16:24])
+    if not w or not h or w*h > _MAX_VISUAL_PIXELS or int.from_bytes(png[33:37], "big") != len(png)-57:
+        return None
+    cut = round(1000000 * ((a[1]+a[3])/2-b[1]) / (b[3]-b[1]))
+    line = round(cut*h/1000000)
+    if not 2 <= line <= h-2:
+        return None
+    stride = 1+3*w
+    try:
+        rows = zlib.decompressobj().decompress(png[41:-16], (line+2)*stride)
+    except zlib.error:
+        return None
+    if rows[(line-2)*stride:] != (b"\0"+b"\xff"*(3*w))*4:
+        return None
+    return cut
+
+
+def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
+    from infra.adapters.pdfium_coverage import inspect_geometry
+
+    facts: list[tuple[str, str, int, str]] = []
+    images = {a.path: a.evidence.data for a in evidence.assets if a.path.startswith("rendered/")}
+    extras: dict[str, DerivedAsset] = {}
+    total = 0
+
+    def observe(page: "pdfium.PdfPage", layer: "pdfium.PdfTextPage", geometry: PageGeometry,
+                blocks: tuple[ObservedBlock, ...]) -> None:
+        nonlocal total
+        streams: dict[str, list[PhysicalCharacter]] = {}
+        for item in geometry.locations:
+            if item.disposition == "candidate":
+                streams.setdefault(item.locators[0], []).append(item.character)
+        for text, equation in zip(blocks, blocks[1:]):
+            if text.role == "text" and equation.role == "equation" and text.bbox and equation.bbox:
+                a, b = text.bbox, equation.bbox
+                if b[1] < a[1] < a[3] < b[3] and a[2] <= b[0]:
+                    cut = _interleaved(text, equation, streams, images)
+                    if cut:
+                        facts.append((text.locator, "between", cut, equation.locator))
+                    else:
+                        facts.append((text.locator, "review", 0, "orden de ecuación y prosa"))
+        notes = [m[1] for b in blocks if b.role == "footnote" and not b.parent
+                 if (m := re.match(r"^\s*(\d+)[.)]\s", "".join(s.text for s in b.spans)))]
+        for b in blocks:
+            if b.role != "text" or b.parent:
+                continue
+            chars = streams.get(b.locator, [])
+            physical = "".join(chr(c.codepoint) for c in chars)
+            if len(b.spans) == 1:
+                s = b.spans[0]
+                if s.kind == "text" and not s.styles and not s.link_target:
+                    facts.extend((s.locator, "italic", pos, value) for pos, value in _italic_runs(layer, s.text, chars))
+            for i, s in enumerate(b.spans):
+                if s.kind != "math" or not i or b.spans[i-1].kind != "text":
+                    continue
+                prefix = "".join(b.spans[i-1].text.split())[-24:]
+                suffix = "".join(b.spans[i+1].text.split())[:24] if i+1 < len(b.spans) else ""
+                if len(prefix) < 4 or physical.count(prefix) != 1 or (not suffix and i+1 < len(b.spans)):
+                    continue
+                start = physical.index(prefix) + len(prefix)
+                if suffix and physical.count(suffix, start) != 1:
+                    continue
+                end = physical.index(suffix, start) if suffix else len(chars)
+                if end <= start:
+                    continue
+                part = chars[start:end]
+                raised = raised_word(s.text)
+                if raised:
+                    word, mark = raised
+                    boxes = [c.bbox for c in part]
+                    base, high = boxes[0], boxes[-1]
+                    font = _font(layer, chars[start-1].index)
+                    if (physical[start:end] == word+mark and notes.count(mark) == 1 and font and not font[1]
+                            and b.spans[i-1].text.endswith(" ") and base and high and high[0] > base[0]
+                            and all(_font(layer, c.index) == font for c in part)
+                            and all(box and abs(box[3]-base[3]) < (base[3]-base[1])/3
+                                    for box in boxes[:len(word)])
+                            and all(box and box[3] < (base[1]+base[3])/2 for box in boxes[len(word):])):
+                        facts.append((s.locator, "raised", 0, word+":"+mark))
+                    else:
+                        facts.append((s.locator, "review", 0, "posible llamada dentro de matemática"))
+                    continue
+                # Compare only a closed, flat alphabet. Never rewrite variables from Unicode.
+                simple = re.sub(r"\\(?:mathcal|mathbf|mathrm|mathit)\s*(?=\{)", "", s.text)
+                simple = re.sub(r"[\s{}_]", "", simple)
+                native = physical[start:end].replace("−", "-")
+                owned = {p.index for p in part}
+                if (re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", simple) and
+                        re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", native) and
+                        len(simple) == len(native) and simple != native and
+                        all(c.index in owned or c.generated or chr(c.codepoint).isspace()
+                            for c in (v.character for v in geometry.locations[part[0].index:part[-1].index+1]))):
+                    crop = _isolated_math(page, geometry, part)
+                    if crop:
+                        width, asset = crop
+                        extras[asset.path] = asset
+                        total += len(asset.evidence.data)
+                        _require(total <= 64 * 1024 * 1024, "inline image budget")
+                        facts.append((s.locator, "inline", width, asset.path))
+                    facts.append((s.locator, "review", 0, "discrepancia matemática" +
+                                  (" preservada como imagen" if crop else " sin recorte seguro")))
+
+    if not any(b.role in ("text", "header", "footer", "footnote") for b in evidence.blocks):
+        return evidence
+    for _ in inspect_geometry(evidence, observe=observe):
+        pass
+    if not facts and not any(b.role in ("header", "footer", "footnote") for b in evidence.blocks):
+        return evidence
+    return replace(evidence, editorial=tuple(facts), assets=evidence.assets+tuple(extras.values()))
+
+
 def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAsset, ...]:
     grouped = {b.parent for b in blocks if b.native_kind in _CODE_BODIES.values()}
     if not any(b.role == "code" for b in blocks):
@@ -421,7 +653,6 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
 
     assets: list[DerivedAsset] = []
     total = 0
-    scale = 4  # 288 dpi at original size
     with pdfium.PdfDocument(source) as doc:
         for i, block in enumerate(blocks):
             if block.role != "code" and block.native_kind not in _CODE_BODIES.values():
@@ -431,26 +662,10 @@ def _code_assets(source: bytes, blocks: list[ObservedBlock]) -> tuple[DerivedAss
             box = block.bbox
             if box is None:
                 raise EvidenceError(f"[R5-EXTRACT-001] unsupported code body {block.locator}")
-            x0, y0, x1, y1 = box
             error = f"unsupported code crop {block.locator}"
             page = doc[block.page_number - 1]
             try:
-                w, h = page.get_size()
-                _require(max(w, h) * scale <= 65536, error)
-                # Normalized top-left coordinates to PDFium margins. Round outwards.
-                crop = tuple(math.floor(v * scale) / scale for v in
-                             (x0 * w, (1 - y1) * h, (1 - x1) * w, y0 * h))
-                width = math.ceil(w * scale) - int((crop[0] + crop[2]) * scale)
-                height = math.ceil(h * scale) - int((crop[1] + crop[3]) * scale)
-                _require(min(width, height) > 1 and width * height <= _MAX_VISUAL_PIXELS, error)
-                bitmap = page.render(scale=scale, crop=crop, rev_byteorder=True)
-                try:
-                    _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)
-                    pixels = bytes(bitmap.buffer)
-                    _require(_rgb_has_variation(width, height, bitmap.stride, pixels), error)
-                    png = _rgb_png(width, height, bitmap.stride, pixels)
-                finally:
-                    bitmap.close()
+                png = _crop(page, box, error)
             finally:
                 page.close()
             total += len(png)
@@ -665,5 +880,6 @@ def adapt_mineru_middle(*, profile: str, digital_layer_declared_reliable: bool,
              "unassociated asset references")
     _recover_numbers(source_pdf, observations)
     materialized += _code_assets(source_pdf, observations)
-    return ExtractionEvidence(profile, source, receipt, native, official, pages,
+    evidence = ExtractionEvidence(profile, source, receipt, native, official, pages,
                               tuple(observations), materialized, _pdf_boundaries(source_pdf, tuple(observations)))
+    return _editorial(evidence) if current else evidence

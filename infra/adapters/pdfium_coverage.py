@@ -3,13 +3,13 @@ from contextlib import closing
 from hashlib import sha256
 from itertools import groupby
 from math import isfinite
-from typing import Generator, Iterator
+from typing import Callable, Generator, Iterator
 
 import pypdfium2 as pdfium
 from pypdfium2 import raw
 
 from core.extraction.coverage import PageGeometry, PhysicalCharacter, locate_page
-from core.extraction.document_evidence import Box, ExtractionEvidence
+from core.extraction.document_evidence import Box, ExtractionEvidence, ObservedBlock
 
 
 def _characters(layer: pdfium.PdfTextPage, visible: Box) -> Iterator[PhysicalCharacter]:
@@ -38,7 +38,9 @@ def _characters(layer: pdfium.PdfTextPage, visible: Box) -> Iterator[PhysicalCha
         yield PhysicalCharacter(index, code, box, bool(generated), bool(error), mode)
 
 
-def inspect_geometry(evidence: ExtractionEvidence) -> Generator[PageGeometry, None, None]:
+def inspect_geometry(evidence: ExtractionEvidence, *,
+                     observe: Callable[[pdfium.PdfPage, pdfium.PdfTextPage, PageGeometry,
+                                        tuple[ObservedBlock, ...]], None] | None = None) -> Generator[PageGeometry, None, None]:
     """Consume under closing() if stopping early. Even pages without blocks are inspected."""
     source = evidence.source
     if sha256(source.data).hexdigest() != source.sha256:
@@ -57,10 +59,12 @@ def inspect_geometry(evidence: ExtractionEvidence) -> Generator[PageGeometry, No
                     if page.get_rotation() or page.get_size() != (physical.width_pt, physical.height_pt):
                         raise ValueError(f"[R5-GEOM-001] inconsistent geometry on page {number}")
                     with closing(page.get_textpage()) as layer:
-                        blocks = group[1] if group and group[0] == number else ()
+                        blocks = tuple(group[1]) if group and group[0] == number else ()
                         result = locate_page(source.sha256, number, blocks,
                                              _characters(layer, page.get_bbox()),
                                              native_sha256=evidence.native.sha256)
+                        if observe is not None:
+                            observe(page, layer, result, blocks)
                 if group and group[0] == number:
                     group = next(groups, None)
                 yield result
