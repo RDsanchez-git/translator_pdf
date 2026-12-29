@@ -335,3 +335,50 @@ def test_interleaved_display_requires_blank_strip_and_glyphs_on_both_sides():
     assert _interleaved(text, eq, streams, {"visual": _rgb_png(10, 20, 30, bytes(600))}) is None
     streams["eq"].pop()
     assert _interleaved(text, eq, streams, {"visual": blank}) is None
+
+
+@pytest.mark.parametrize("failure", ("constraint", "pdfium"))
+def test_optional_inline_crop_abstains_without_losing_discrepancy(monkeypatch, failure):
+    from core.extraction.document_evidence import ObservedSpan
+    import infra.adapters.mineru_middle as adapter
+    import pypdfium2 as pdfium
+
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=200)
+        page.insert_text((20, 40), "Savings x=y-z here")
+        source = _blob(doc.tobytes())
+    b = replace(_block("body", (.01, .05, .9, .35)), spans=(
+        ObservedSpan("p", "text", "Savings ", (), None),
+        ObservedSpan("q", "math", r"x=\\mathcal{Y}-z", (), None),
+        ObservedSpan("r", "text", " here", (), None)))
+    evidence = replace(_evidence(), source=source, blocks=(b,))
+    def broken_crop(page, box, error):
+        if failure == "constraint":
+            raise adapter.EvidenceError("[R5-EXTRACT-001] " + error)
+        raise pdfium.PdfiumError("local raster render failed")
+    monkeypatch.setattr(adapter, "_crop", broken_crop)
+    result = adapter._editorial(evidence)
+    assert result.blocks == evidence.blocks
+    assert result.assets == evidence.assets
+    assert ("q", "review", 0, "discrepancia matemática sin recorte seguro") in result.editorial
+    assert not any(kind == "inline" for _, kind, _, _ in result.editorial)
+
+
+def test_optional_inline_crop_does_not_swallow_integrity_errors(monkeypatch):
+    from core.extraction.document_evidence import ObservedSpan
+    import infra.adapters.mineru_middle as adapter
+
+    with fitz.open() as doc:
+        page = doc.new_page(width=300, height=200)
+        page.insert_text((20, 40), "Savings x=y-z here")
+        source = _blob(doc.tobytes())
+    b = replace(_block("body", (.01, .05, .9, .35)), spans=(
+        ObservedSpan("p", "text", "Savings ", (), None),
+        ObservedSpan("q", "math", r"x=\\mathcal{Y}-z", (), None),
+        ObservedSpan("r", "text", " here", (), None)))
+    evidence = replace(_evidence(), source=source, blocks=(b,))
+    def corrupt_crop(page, box, error):
+        raise adapter.EvidenceError("[R5-EXTRACT-001] corrupt custody")
+    monkeypatch.setattr(adapter, "_crop", corrupt_crop)
+    with pytest.raises(adapter.EvidenceError, match="corrupt custody"):
+        adapter._editorial(evidence)
