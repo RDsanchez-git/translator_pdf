@@ -13,7 +13,9 @@ from core.chunking.document_preparation import (
 from core.chunking.protected_unit import SelectedPiece, identity, require
 from infra.adapters.index_translate_unit import PreparedObjective, prepare_objective
 from infra.adapters.index_translate_runtime import MODEL_SHA256, RUNTIME_MANIFEST_SHA256, TEMPLATE_SHA256
-from core.chunking.protected_unit import prepare_unit
+from core.chunking.protected_unit import prepare_unit, RestoredUnit, split_overflow
+from infra.adapters.index_translate_unit import restore_objective
+from infra.adapters.index_translate_vocabulary import MAX_PROMPT_BYTES, token_capacity
 from infra.adapters.mineru_capture import admit_capture
 from infra.adapters.mineru_middle import PROFILE
 from apps.document_extraction import extract_and_prepare
@@ -182,18 +184,19 @@ def admit_tokenization(prompt: bytes, record: dict[str, Any],
 
 
 def _admit_tokenization(prompt: bytes, record: dict[str, Any],
-                        vocabulary: tuple[int, frozenset[int]]) -> tuple[int, ...]:
+                        vocabulary: tuple[int, frozenset[int]], *, probe: bool = False) -> tuple[int, ...]:
     n_vocab, reserved = vocabulary
     require(set(record) == TOKENIZATION_FIELDS and record["prompt_sha256"] == sha(prompt)
             and type(record["context"]) is int and record["context"] == CONTEXT
             and type(record["reserve"]) is int and record["reserve"] == RESERVE
-            and record["fits"] is True and record["add_special"] is True
+            and (record["fits"] is True or (probe and record["fits"] is False)) and record["add_special"] is True
             and record["parse_special"] is True, "tokenization contract mismatch")
     ids = record["token_ids"]
     if not isinstance(ids, list):
         raise ValueError("invalid token IDs")
     require(type(record["input_tokens"]) is int and record["input_tokens"] == len(ids)
-            and len(PREFIX) + len(SUFFIX) < len(ids) <= CONTEXT - RESERVE
+            and len(PREFIX) + len(SUFFIX) < len(ids) <= (token_capacity(len(prompt)) if probe else CONTEXT - RESERVE)
+            and record["fits"] is (len(ids) <= CONTEXT - RESERVE)
             and all(type(x) is int and 0 <= x < n_vocab for x in ids), "IDs or budget mismatch")
     require(tuple(ids[:len(PREFIX)]) == PREFIX and tuple(ids[-len(SUFFIX):]) == SUFFIX,
             "template boundary mismatch")
@@ -233,53 +236,154 @@ def _native_prompt(objective: PreparedObjective) -> bytes:
             + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n").encode("utf-8")
 
 
+Measurements = tuple[tuple[bytes, bytes, str], ...]
+MAX_DEPTH = 16
+MAX_PARTS = 256
+
+
 def measure_document(
     document: PreparedDocument, vocabulary_json: bytes,
     tokenize: Callable[[bytes], list[int]],
     record_measurement: Callable[[int, bytes, bytes, str], None],
-) -> tuple[tuple[bytes, bytes, str], ...]:
-    """Measure each current objective once, preserving only admitted records.
-
-    The trusted caller supplies a supervised tokenizer and a custody sink.
-    Neither a measurement nor a complete batch grants inference authority.
-    An error stops the batch; already recorded measurements are diagnostic.
-    """
+) -> Measurements:
+    """Only admitted leaves reach custody. Never dispatch or retry generation."""
     objectives = prepare_document_objectives(document)
-    require(len({objective.digest for objective in objectives}) == len(objectives),
-            "duplicate document objective")
+    require(len({o.digest for o in objectives}) == len(objectives), "duplicate document objective")
     vocabulary = admitted_vocabulary(vocabulary_json)
-    prompts = tuple(_native_prompt(obj) for obj in objectives)
-    require(all(0 < len(prompt) <= 8192 for prompt in prompts), "native prompt byte bound")
     profile = profile_digest()
-    measurements = []
-    for ordinal, (objective, prompt) in enumerate(zip(objectives, prompts, strict=True), 1):
-        ids = tokenize(prompt)
-        if not isinstance(ids, list):
-            raise ValueError("invalid token IDs")
-        record = {"prompt_sha256": sha(prompt), "input_tokens": len(ids), "token_ids": ids,
-                  "reserve": RESERVE, "context": CONTEXT, "fits": len(ids) <= CONTEXT - RESERVE,
-                  "add_special": True, "parse_special": True, "objective_digest": objective.digest,
-                  "profile_digest": profile, "enable_thinking": False}
-        _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary)
-        raw = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-        pin = sha(raw)
-        record_measurement(ordinal, prompt, raw, pin)
-        measurements.append((prompt, raw, pin))
+    measurements: list[tuple[bytes, bytes, str]] = []
+    seen: set[str] = set()
+    for root in objectives:
+        pending = [(root, 0)]
+        # Preorder overflows leading to the next leaf. Zero means the native byte guard.
+        forks: list[int] = []
+        leaves = 0
+        while pending:
+            objective, depth = pending.pop()
+            prompt = _native_prompt(objective)
+            ids = tokenize(prompt) if len(prompt) <= MAX_PROMPT_BYTES else []
+            if not isinstance(ids, list):
+                raise ValueError("invalid token IDs")
+            record: dict[str, Any] = {
+                "prompt_sha256": sha(prompt), "input_tokens": len(ids), "token_ids": ids,
+                "reserve": RESERVE, "context": CONTEXT, "fits": len(ids) <= CONTEXT - RESERVE,
+                "add_special": True, "parse_special": True, "objective_digest": objective.digest,
+                "profile_digest": profile, "enable_thinking": False}
+            if len(prompt) <= MAX_PROMPT_BYTES:
+                _admit_tokenization(prompt, {k: record[k] for k in TOKENIZATION_FIELDS},
+                                    vocabulary, probe=True)
+            if len(prompt) > MAX_PROMPT_BYTES or not record["fits"]:
+                require(depth < MAX_DEPTH and leaves + len(pending) + 2 <= MAX_PARTS,
+                        "partition bound exceeded")
+                forks.append(len(ids))
+                left, right = split_overflow(objective.unit)
+                pending.extend(((prepare_objective(right), depth+1), (prepare_objective(left), depth+1)))
+                continue
+            require(objective.digest not in seen, "duplicate document objective")
+            seen.add(objective.digest)
+            if depth:
+                record["partition_v1"] = [root.digest, forks]
+            raw = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+            pin = sha(raw)
+            record_measurement(len(measurements)+1, prompt, raw, pin)
+            measurements.append((prompt, raw, pin))
+            forks = []
+            leaves += 1
     return tuple(measurements)
+
+
+def _groups(document: PreparedDocument, measurements: Measurements) -> tuple[tuple[PreparedObjective, ...], ...]:
+    """Rebuild cuts from pinned overflow evidence, never accept caller-provided text or offsets."""
+    roots = prepare_document_objectives(document)
+    if len(measurements) == len(roots):
+        return tuple((root,) for root in roots)
+    require(len(roots) < len(measurements) <= MAX_PARTS*len(roots), "document measurement coverage mismatch")
+    cursor = 0
+    groups = []
+    for root in roots:
+        pending = [(root, 0)]
+        leaves = []
+        while pending:
+            require(cursor < len(measurements) and len(leaves) < MAX_PARTS, "incomplete partition")
+            _, raw, pin = measurements[cursor]
+            row = _read_object(raw, pin)
+            current, depth = pending.pop()
+            if "partition_v1" in row:
+                plan = row["partition_v1"]
+                require(isinstance(plan, list) and len(plan) == 2 and plan[0] == root.digest
+                        and isinstance(plan[1], list) and len(plan[1]) <= MAX_DEPTH, "partition identity mismatch")
+                for count in plan[1]:
+                    size = len(_native_prompt(current))
+                    require(depth < MAX_DEPTH and type(count) is int and (
+                        count == 0 if size > MAX_PROMPT_BYTES else CONTEXT-RESERVE < count <= token_capacity(size)),
+                        "invalid partition overflow")
+                    left, right = split_overflow(current.unit)
+                    depth += 1
+                    pending.append((prepare_objective(right), depth))
+                    current = prepare_objective(left)
+            require(bool(depth) == ("partition_v1" in row) and row.get("objective_digest") == current.digest,
+                    "partition leaf identity mismatch")
+            leaves.append(current)
+            cursor += 1
+        groups.append(tuple(leaves))
+    require(cursor == len(measurements), "document measurement coverage mismatch")
+    return tuple(groups)
+
+
+def measured_objectives(document: PreparedDocument, measurements: Measurements) -> tuple[PreparedObjective, ...]:
+    return tuple(o for group in _groups(document, measurements) for o in group)
+
+
+def recompose(document: PreparedDocument, measurements: Measurements,
+              restored: tuple[RestoredUnit, ...]) -> tuple[RestoredUnit, ...]:
+    """Restore global marker order and apply full-unit checks after individual confirmation."""
+    require(len(restored) == len(measurements), "incomplete confirmed partition")
+    roots = prepare_document_objectives(document)
+    if len(roots) == len(restored):
+        return restored
+    result = []
+    cursor = 0
+    for root, group in zip(roots, _groups(document, measurements), strict=True):
+        parts = []
+        occurrence = 0
+        for leaf in group:
+            item = restored[cursor]
+            cursor += 1
+            require(item.unit_digest == leaf.unit.digest and item.objective_digest == leaf.digest
+                    and item.scientific_admission == "NOT_EVALUATED", "confirmed partition identity differs")
+            if len(group) == 1:
+                result.append(item)
+                continue
+            local = "".join(s.text if s.kind == "text" else "{v"+str(s.occurrence)+"}" for s in item.spans)
+            require(restore_objective(leaf, local, leaf.digest) == item, "partition restitution mismatch")
+            body = []
+            for span in item.spans:
+                if span.kind == "text":
+                    body.append(span.text)
+                else:
+                    body.append("{v" + str(occurrence) + "}")
+                    occurrence += 1
+            parts.append("".join(body).strip())
+        if parts:
+            result.append(restore_objective(root, " ".join(parts), root.digest))
+    return tuple(result)
 
 
 def _prepare_request(objective: PreparedObjective, prompt: bytes, tokenization_json: bytes,
                      expected_tokenization_sha256: str,
-                     vocabulary: Callable[[], tuple[int, frozenset[int]]]) -> PreparedRequest:
+                     vocabulary: Callable[[], tuple[int, frozenset[int]]], *, partitioned: bool = False) -> PreparedRequest:
     require(objective == prepare_objective(objective.unit), "objective content mismatch")
     record = _read_object(tokenization_json, expected_tokenization_sha256)
+    if partitioned:
+        require("partition_v1" in record, "missing partition record")
+        record.pop("partition_v1")
     require(set(record) == TOKENIZATION_FIELDS | {"objective_digest", "profile_digest",
                                                   "enable_thinking"}
             and record["objective_digest"] == objective.digest
             and record["profile_digest"] == profile_digest()
             and record["enable_thinking"] is False, "tokenization binding mismatch")
     expected_prompt = _native_prompt(objective)
-    require(prompt == expected_prompt, "native prompt/ objective mismatch")
+    require(len(prompt) <= MAX_PROMPT_BYTES and prompt == expected_prompt, "native prompt/ objective mismatch")
     ids = _admit_tokenization(prompt, {key: record[key] for key in TOKENIZATION_FIELDS}, vocabulary())
     # Native JSON retains IDs buffered across incomplete UTF-8 characters.
     body = {"prompt": ids, "n_predict": RESERVE, "temperature": 0.0, "seed": 42,
@@ -300,10 +404,10 @@ def prepare_document_requests(
 
     No partial result, tokenization, dispatch or scientific admission.
     """
-    objectives = prepare_document_objectives(document)
-    require(len(measurements) == len(objectives), "document measurement coverage mismatch")
-    require(len({objective.digest for objective in objectives}) == len(objectives),
-            "duplicate document objective")
+    groups = _groups(document, measurements)
+    objectives = tuple(o for group in groups for o in group)
+    require(len({o.digest for o in objectives}) == len(objectives), "duplicate document objective")
     vocabulary = admitted_vocabulary(vocabulary_json)
-    return tuple(_prepare_request(objective, prompt, record, pin, lambda: vocabulary)
-                 for objective, (prompt, record, pin) in zip(objectives, measurements, strict=True))
+    rows = iter(measurements)
+    return tuple(_prepare_request(o, *next(rows), lambda: vocabulary, partitioned=len(group) > 1)
+                 for group in groups for o in group)

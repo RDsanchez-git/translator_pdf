@@ -131,7 +131,7 @@ def _confirmation_subject(patch):
         return text
 
     patch.setattr(effect, "prepare_document_requests", prepare_requests)
-    patch.setattr(effect, "prepare_document_objectives", prepare_objectives)
+    patch.setattr(prep, "prepare_document_objectives", prepare_objectives)
     patch.setattr(effect, "parse_response", parse)
     patch.setattr(effect, "restore_objective", restore)
     return (document, measurements, vocabulary, reservations, observed, closure), responses

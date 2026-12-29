@@ -3012,3 +3012,132 @@ def test_translated_style_and_repeated_superscript(captured, styles, expected):
                 reply.replace("{v2}", "{v3}"), reply.replace("{v3}", "{v3}{v3}")):
         with pytest.raises(ProtectedUnitError):
             restore_objective(obj, bad, obj.digest)
+
+
+def _overflow_document(document, middle):
+    block = next(b for b in document.blocks if b.unit)
+    unit = block.unit
+    first, second, piece, fourth, last = unit.pieces
+    piece = replace(piece, raw=middle, selection=replace(piece.selection, adjudicated=middle,
+                                                         start=0, end=len(middle)))
+    unit = replace(unit, pieces=(first, second, piece, fourth, last))
+    return replace(document, blocks=(replace(block, unit=unit),))
+
+
+def _ids(count):
+    return [*prep.PREFIX, *([123] * (count-len(prep.PREFIX)-len(prep.SUFFIX))), *prep.SUFFIX]
+
+
+def test_partition_exact_budget_and_recompose(document_measurements):
+    doc, _, _, vocab = document_measurements
+    doc = _overflow_document(doc, " is sufficient. Then take ")
+    root, = prep.prepare_document_objectives(doc)
+    rows = prep.measure_document(doc, vocab, lambda _: _ids(2048), lambda *_: None)
+    assert len(rows) == 1 and "partition_v1" not in json.loads(rows[0][1])
+    assert prep.prepare_document_requests(doc, rows, vocab) == (prep.prepare_request(root, *rows[0], vocab),)
+    calls, saved = [], []
+
+    def tokenize(prompt):
+        calls.append(prompt)
+        return _ids(2049 if len(calls) == 1 else 2048)
+
+    rows = prep.measure_document(doc, vocab, tokenize, lambda *args: saved.append(args))
+    assert len(calls) == 3 and len(saved) == 2 and tuple(x[1:] for x in saved) == rows
+    assert len(effect.authority_requests(doc, rows, vocab)) == 2
+    a, b = prep.measured_objectives(doc, rows)
+    assert all("{v0}" in o.user_message and "{v1}" not in o.user_message for o in (a, b))
+    restored = (restore_objective(a, "Dado {v0} es suficiente.", a.digest),
+                restore_objective(b, "Entonces tome {v0}, continúe.", b.digest))
+    result, = prep.recompose(doc, rows, restored)
+    assert result == restore_objective(root, "Dado {v0} es suficiente. Entonces tome {v1}, continúe.", root.digest)
+    for invalid in (rows[:1], rows[::-1], rows*2, (rows[0], rows[0])):
+        with pytest.raises(ProtectedUnitError):
+            prep.prepare_document_requests(doc, invalid, vocab)
+    with pytest.raises(ProtectedUnitError):
+        prep.recompose(doc, rows, restored[::-1])
+    with pytest.raises(ProtectedUnitError):
+        prep.recompose(doc, rows, restored[:1])
+    for count in (True, 0, 2048, prep.token_capacity(len(prep._native_prompt(root)))+1):
+        data = json.loads(rows[0][1])
+        data["partition_v1"][1] = [count]
+        raw = json.dumps(data).encode()
+        with pytest.raises(ProtectedUnitError):
+            prep.prepare_document_requests(doc, ((rows[0][0], raw, prep.sha(raw)), rows[1]), vocab)
+
+
+def test_byte_guard_recursive_partition_and_exact_coverage(document_measurements):
+    doc, _, _, vocab = document_measurements
+    doc = _overflow_document(doc, " abcd. " + "Another complete statement. "*1100 + "Finally ")
+    seen = []
+    rows = prep.measure_document(doc, vocab, lambda p: seen.append(p) or _ids(128), lambda *_: None)
+    assert len(rows) >= 4 and len(rows) == len(seen)
+    assert all(len(p) <= 8192 for p in seen)
+    leaves = prep.measured_objectives(doc, rows)
+    assert len(prep.prepare_document_requests(doc, rows, vocab)) == len(leaves)
+    assert "".join(p.raw for o in leaves for p in o.unit.pieces) == "".join(
+        p.raw for p in doc.require_complete_units()[0].pieces)
+
+
+@pytest.mark.parametrize("middle", [" e.g. Another ", " in Fig. 3 ", " in (London. Then) ", " 3.14 ", " et al. See "])
+def test_no_unsafe_partition(document_measurements, middle):
+    doc, _, _, vocab = document_measurements
+    with pytest.raises(ProtectedUnitError, match="without safe"):
+        prep.measure_document(_overflow_document(doc, middle), vocab, lambda _: _ids(2049),
+                              lambda *_: pytest.fail("no admitted fragment"))
+
+
+def test_overflow_does_not_hide_reserved_token(document_measurements):
+    doc, _, _, vocab = document_measurements
+    ids = _ids(2049)
+    ids[12] = 248319
+    with pytest.raises(ProtectedUnitError, match="reserved token"):
+        prep.measure_document(_overflow_document(doc, " is sufficient. Then take "), vocab,
+                              lambda _: ids, lambda *_: pytest.fail("no admitted fragment"))
+
+
+def test_partition_confirm_and_recover_once(document_measurements, tmp_path, monkeypatch):
+    doc, _, _, vocab = document_measurements
+    doc = _overflow_document(doc, " is sufficient. Then take ")
+    root, = prep.prepare_document_objectives(doc)
+    rows = prep.measure_document(doc, vocab, lambda p: _ids(2049 if p == prep._native_prompt(root) else 45),
+                                 lambda *_: None)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    (tmp_path / effect.ROOT_NAME).mkdir()
+    requests = prep.prepare_document_requests(doc, rows, vocab)
+    mandates = tuple((raw, prep.sha(raw)) for raw in
+                     (json.dumps(effect.mandate_fields(request)).encode() for request in requests))
+    reservations = effect.reserve_document(doc, rows, vocab, mandates)
+    outputs = ("Basta {v0}.", "Entonces tome {v0}, continúe.")
+    streams = iter(effect_fixture.stream((req, raw, pin, prompt, obj), text)
+                   for req, (raw, pin), (prompt, _, _), obj, text in zip(
+                       requests, mandates, rows, prep.measured_objectives(doc, rows), outputs, strict=True))
+
+    def send(port, key, body, target, check, stop):
+        target.write_bytes(next(streams))
+
+    monkeypatch.setattr(effect, "send_once", send)
+    pins = effect.dispatch_document(doc, rows, vocab, reservations, 12345, "synthetic", lambda: None, lambda: None)
+    confirmed = effect.confirm_document(doc, rows, vocab, reservations, pins, _synthetic_closure())
+    assert len(confirmed) == 1 and len(pins) == 2
+    assert confirmed == effect.recover_document(doc, rows, vocab, mandates)
+    assert confirmed[0] == restore_objective(root, "Basta {v0}. Entonces tome {v1}, continúe.", root.digest)
+    with pytest.raises(ProtectedUnitError, match="already entered"):
+        effect.dispatch_document(doc, rows, vocab, reservations, 12345, "synthetic", lambda: None, lambda: None)
+
+
+def test_partition_keeps_continuation_and_style(document_measurements):
+    from core.chunking.protected_unit import combine_continued_units, split_overflow, UnitPiece
+    doc, _, _, _ = document_measurements
+    unit, = _overflow_document(doc, " is sufficient. Then take ").require_complete_units()
+    empty = SelectedPiece("/style", 0, 0, "")
+    styled = replace(unit, pieces=(UnitPiece(empty, "style_open", "", 0), unit.pieces[2],
+                                  UnitPiece(empty, "style_close", "", 1)))
+    with pytest.raises(ProtectedUnitError, match="without safe"):
+        split_overflow(styled)
+    tail = replace(unit, block_locator="/tail", pieces=(replace(
+        unit.pieces[0], selection=replace(unit.pieces[0].selection, locator="/tail/content/0")),))
+    left, right = split_overflow(combine_continued_units((unit, tail)))
+    assert left.pieces[-1].raw.endswith(". ")
+    assert right.members == (unit.block_locator, "/tail")
+    assert right.joins == (len(right.pieces)-1,)
+    assert right.pieces[1].occurrence == 0

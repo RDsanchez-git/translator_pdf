@@ -175,7 +175,7 @@ def _observe_native_document(
     measurements = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
     requests = effect.authority_requests(document, measurements, vocabulary_json, mandates)
-    objectives = prep.prepare_document_objectives(document)
+    objectives = prep.measured_objectives(document, measurements)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
     effects = tuple(effect.effect_digest(request) for request in requests)
     require(len(set(effects)) == len(effects), "duplicate document effect")

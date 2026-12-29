@@ -18,6 +18,12 @@ MAX_PROMPT_BYTES = 8192
 TOKEN_BUFFER = 4096
 
 
+def token_capacity(prompt_bytes: int) -> int:
+    """Keep the usual buffer, allowing byte fallback plus BOS/EOS on long probes."""
+    require(0 < prompt_bytes <= MAX_PROMPT_BYTES, "native prompt byte bound")
+    return max(TOKEN_BUFFER, prompt_bytes + 2)
+
+
 class ModelParams(C.Structure):
     """llama_model_params from the historical pinned llama.h ddf48f85c."""
     _fields_ = [
@@ -122,7 +128,7 @@ class NativeVocabulary:
         require(isinstance(prompt, bytes) and 0 < len(prompt) <= MAX_PROMPT_BYTES,
                 "native prompt byte bound")
         self._check()
-        out = (C.c_int32 * TOKEN_BUFFER)()
+        out = (C.c_int32 * token_capacity(len(prompt)))()
         n = self._dll.llama_tokenize(self._vocab, prompt, len(prompt), out, len(out), True, True)
         self._check()
         require(type(n) is int and 0 < n <= len(out), "native tokenization failed or exceeds buffer")
