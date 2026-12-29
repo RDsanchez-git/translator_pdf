@@ -774,3 +774,47 @@ def test_right_to_left_page_transition_with_different_margins(barrier):
         assert decode_document(*encode_document(doc)) == doc
     else:
         assert doc.blocks[6].decision.action == "unresolved"
+
+
+def test_stacked_math_requires_exclusive_ink(monkeypatch):
+    from dataclasses import replace
+    from core.extraction.coverage import PageGeometry, PhysicalCharacter, CharacterLocation
+    from infra.adapters import mineru_middle as m
+
+    def location(i, box, disposition="candidate"):
+        return CharacterLocation(PhysicalCharacter(i, 65, box, False, disposition == "unmapped", 0),
+                                 disposition)
+
+    class Page:
+        def get_size(self):
+            return 500, 500
+
+    geometry = PageGeometry("a"*64, 1, (
+        location(0, (.1, .11, .12, .12)),
+        location(1, (.125, .107, .14, .124), "unmapped"),
+        location(2, (.145, .103, .155, .112)),
+        location(3, (.144, .116, .165, .126)),
+        location(4, (.17, .11, .18, .12)),
+    ), ())
+    part = [v.character for v in geometry.locations if v.disposition == "candidate"]
+    run = m._bounded_run(geometry, part)
+    assert len(run) == 5
+    monkeypatch.setattr(m, "_crop", lambda *args: b"isolated")
+    assert m._isolated_math(Page(), geometry, run, stacked=True)
+    other = location(5, (.13, .108, .15, .12))
+    assert not m._isolated_math(Page(), replace(geometry, locations=(*geometry.locations, other)),
+                                run, stacked=True)
+    for invalid in (location(1, (.125, .107, .14, .124), "ambiguous"),
+                    location(1, (.125, .107, .24, .124), "unmapped")):
+        assert not m._bounded_run(replace(geometry, locations=(geometry.locations[0], invalid,
+                                                             *geometry.locations[2:])), part)
+
+
+def test_structural_math_risk_does_not_rewrite_notation():
+    from infra.adapters.mineru_middle import _complex_risk, _extra_delimiter
+    for tex in (r"\int_a^b", r"\sum_{i=1}^n", r"\frac{x}{y}", r"\hat{v}", "r_i^j"):
+        assert _complex_risk(tex)
+    assert _extra_delimiter(r"\bar{[x}=y", "x=y")
+    assert not _extra_delimiter("[x]", "x")
+    assert not _extra_delimiter(r"\sqrt[3]{x}", "x")
+    assert not _extra_delimiter("[0,1)", "[0,1)")

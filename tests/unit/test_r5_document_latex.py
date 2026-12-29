@@ -1701,6 +1701,15 @@ def test_physical_inline_asset_and_note_call(subject):
     tex = render_document(d, (r,), (obj.digest,))
     assert r"\textsuperscript{1}" in tex and "32.000bp" in tex and png.sha256 in tex
     assert b.spans[2].text == r"\mathcal{Y}"
+    marked = prepare_observed_document(replace(e, editorial=(*e.editorial, ("/c", "terminal", 0, "."))))
+    assert decode_document(*encode_document(marked)) == marked
+    marked_obj = prepare_objective(marked.require_complete_units()[0])
+    for ending in ("", "."):
+        result = restore_objective(marked_obj, "Equivalente a{v0}{v1}"+ending, marked_obj.digest)
+        rendered = render_document(marked, (result,), (marked_obj.digest,))
+        assert ".png}}." in rendered and ".png}}.." not in rendered
+    with pytest.raises(ValueError):
+        prepare_observed_document(replace(e, editorial=(("/c", "terminal", 0, "."),)))
     with pytest.raises(ValueError):
         prepare_observed_document(replace(e, editorial=(("/c", "inline", -1, asset.path),)))
 
@@ -1781,3 +1790,29 @@ def test_repeated_non_title_margin_keeps_one_translated_occurrence(subject, role
     doc = prepare_observed_document(evidence)
     assert [b.decision.action for b in doc.blocks] == ["translate", "translate", "preserve"]
     assert len(doc.require_complete_units()) == 2
+
+
+def test_connector_only_between_independent_equalities():
+    from core.compiler.rendering.document_latex import _fragment
+    for token, word in (("a n d", "y"), ("or", "o")):
+        join = r"{ \mathrm { ~ " + token + " ~ } }"
+        assert _fragment("math", "x=1 "+join+" y=2") == r"\(x=1\) "+word+r" \(y=2\)"
+        for text in ("x "+join+" y", "x={a "+join+" b}=c", "x=1 "+join+" y"):
+            assert _fragment("math", text).count(r"\(") == 1
+    assert r"\mathrm{and}" in _fragment("math", r"x=\mathrm{and}")
+
+
+@pytest.mark.parametrize("mark", [".", ",", ";"])
+def test_terminal_math_boundary_keeps_one_mark(subject, mark):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    b = block(0, "text", spans=(span("/a", "text", "Dimension "),
+                               span("/b", "math", r"L \times d "+mark)))
+    d = prepare_observed_document(replace(subject[0].evidence, blocks=(b,), assets=(), editorial=()))
+    u, = d.require_complete_units()
+    obj = prepare_objective(u)
+    for tail in (mark, mark+"5", mark*3):
+        r = restore_objective(obj, "Dimensión {v0}"+tail, obj.digest)
+        tex = render_document(d, (r,), (obj.digest,))
+        assert (mark+r"\)"+tail in tex) == (tail != mark)
+        assert r.spans[-1].text == tail

@@ -476,8 +476,45 @@ def _italic_runs(layer: "pdfium.PdfTextPage", text: str, chars: list[PhysicalCha
         start = end
 
 
-def _isolated_math(page: "pdfium.PdfPage", geometry: PageGeometry, chars: list[PhysicalCharacter]
-                   ) -> tuple[int, DerivedAsset] | None:
+def _complex_risk(tex: str) -> bool:
+    return bool(re.search(r"\\(?:sum|prod|int|iint|oint|frac|dfrac|tfrac|sqrt|hat|tilde|bar|vec|overline|widehat|widetilde)\b", tex)
+                or ("_" in tex and "^" in tex))
+
+
+def _extra_delimiter(tex: str, native: str) -> bool:
+    # Compare only literal delimiters, never the Unicode spelling of an operator.
+    # Optional TeX arguments and paired interval notation are not evidence.
+    if any(token in tex for token in (r"\sqrt", r"\begin{aligned}", r"\left", r"\right")):
+        return False
+    return any(tex.count(a) > tex.count(b) and tex.count(a) > native.count(a)
+               and native.count(a) == native.count(b)
+               for a, b in (("[", "]"), ("]", "["), ("(", ")"), (")", "(")))
+
+
+def _bounded_run(geometry: PageGeometry, part: list[PhysicalCharacter]) -> list[PhysicalCharacter]:
+    """Unmapped ink may be internal to the run, never extend its envelope."""
+    boxes = [c.bbox for c in part if c.bbox]
+    if not boxes or len(boxes) != len(part):
+        return []
+    left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    owned = {c.index for c in part}
+    result = []
+    for item in geometry.locations[part[0].index:part[-1].index+1]:
+        c = item.character
+        if item.disposition in ("generated", "space"):
+            continue
+        if c.index not in owned:
+            b = c.bbox
+            if (item.disposition != "unmapped" or not b or
+                    not (left <= b[0] < b[2] <= right and top <= b[1] < b[3] <= bottom)):
+                return []
+        result.append(c)
+    return result
+
+
+def _isolated_math(page: "pdfium.PdfPage", geometry: PageGeometry, chars: list[PhysicalCharacter],
+                   *, stacked: bool = False) -> tuple[int, DerivedAsset] | None:
     # Only a short single line with an exclusive physical rectangle can replace inline TeX.
     boxes = [c.bbox for c in chars if c.bbox is not None]
     if not boxes or len(boxes) != len(chars):
@@ -486,9 +523,11 @@ def _isolated_math(page: "pdfium.PdfPage", geometry: PageGeometry, chars: list[P
     left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
     right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
     if ((right-left)*w > 120 or (bottom-top)*h > 24 or
-            any(b[0] < a[0] for a, b in zip(boxes, boxes[1:]))):
+            any(b[0] < a[0] and (not stacked or b[2] <= a[0] or min(a[3], b[3]) > max(a[1], b[1]))
+                for a, b in zip(boxes, boxes[1:]))):
         return None
-    rect = left-.4/w, top-.4/h, right+.4/w, bottom+.4/h
+    # Tight upper edge for stacked runs in dense leading. _crop rounds outward.
+    rect = left-.4/w, top if stacked else top-.4/h, right+.4/w, bottom+.4/h
     if min(rect) <= 0 or max(rect) >= 1:
         return None
     own = {c.index for c in chars}
@@ -592,9 +631,13 @@ def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
                 prefix = "".join(b.spans[i-1].text.split())[-24:]
                 suffix = "".join(b.spans[i+1].text.split())[:24] if i+1 < len(b.spans) else ""
                 if len(prefix) < 4 or physical.count(prefix) != 1 or (not suffix and i+1 < len(b.spans)):
+                    if _extra_delimiter(s.text, ""):
+                        facts.append((s.locator, "review", 0, "delimitador matemático sin ancla única"))
                     continue
                 start = physical.index(prefix) + len(prefix)
                 if suffix and physical.count(suffix, start) != 1:
+                    if _extra_delimiter(s.text, ""):
+                        facts.append((s.locator, "review", 0, "delimitador matemático sin ancla única"))
                     continue
                 end = physical.index(suffix, start) if suffix else len(chars)
                 if end <= start:
@@ -620,20 +663,41 @@ def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
                 simple = re.sub(r"\\(?:mathcal|mathbf|mathrm|mathit)\s*(?=\{)", "", s.text)
                 simple = re.sub(r"[\s{}_]", "", simple)
                 native = physical[start:end].replace("−", "-")
-                owned = {p.index for p in part}
-                if (re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", simple) and
-                        re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", native) and
-                        len(simple) == len(native) and simple != native and
-                        all(c.index in owned or c.generated or chr(c.codepoint).isspace()
-                            for c in (v.character for v in geometry.locations[part[0].index:part[-1].index+1]))):
-                    crop = _isolated_math(page, geometry, part)
+                flat = bool(re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", simple) and
+                            re.fullmatch(r"[a-zA-Z0-9()+/=<>.-]+", native) and
+                            len(simple) == len(native) and simple != native)
+                uncertain = _complex_risk(s.text) and any(
+                    v.disposition == "unmapped"
+                    for v in geometry.locations[part[0].index:part[-1].index+1])
+                structural = _extra_delimiter(s.text, native) or uncertain
+                if structural or flat:
+                    terminal = ""
+                    if (structural and len(native) > 1 and native[-1] in ".,;:"
+                            and native[-2] in ")]" and not simple.endswith(native[-1])
+                            and suffix and suffix[0].isalpha()):
+                        terminal, part = native[-1], part[:-1]
+                    run = _bounded_run(geometry, part)
+                    # Complex math needs prose on both sides. No position-only match.
+                    literal = re.sub(r"\\[a-zA-Z]+|[\s{}^_]", "", s.text)
+                    # Do not lose unassigned edge ink or absorb intervening prose.
+                    edges = (geometry.locations[chars[start-1].index+1:part[0].index],
+                             geometry.locations[chars[end-1].index+1:chars[end].index] if suffix else ())
+                    safe = bool(run) and (len(run) == len(part) if not structural else (
+                        all(v.disposition in ("space", "generated") for edge in edges for v in edge)
+                        and all(word in literal for word in re.findall(r"[A-Za-z]{4,}", native))
+                        and len(suffix) >= 4 and b.spans[i+1].kind == "text"
+                        and len(native) >= 3 and native[0] in literal and native.rstrip(".,;:")[-1:] in literal))
+                    crop = _isolated_math(page, geometry, run, stacked=structural) if safe else None
                     if crop:
                         width, asset = crop
                         extras[asset.path] = asset
                         total += len(asset.evidence.data)
                         _require(total <= 64 * 1024 * 1024, "inline image budget")
                         facts.append((s.locator, "inline", width, asset.path))
-                    facts.append((s.locator, "review", 0, "discrepancia matemática" +
+                        if terminal:
+                            facts.append((s.locator, "terminal", 0, terminal))
+                    reason = "matemática con glifo sin mapa" if uncertain else "discrepancia matemática"
+                    facts.append((s.locator, "review", 0, reason +
                                   (" preservada como imagen" if crop else " sin recorte seguro")))
 
     if not any(b.role in ("text", "header", "footer", "footnote") for b in evidence.blocks):

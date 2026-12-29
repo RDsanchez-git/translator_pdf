@@ -421,7 +421,13 @@ def _display_text(unit: ProtectedUnit, restored: RestoredUnit) -> dict[int, str]
         if previous.kind != "math":
             continue
         suffix = following[previous.occurrence]
-        if (previous.text.rstrip().endswith(";") and re.match(r"^[,;]\s", s.text)
+        mark = previous.text.rstrip()[-1:]
+        if (mark in (".", ",", ";") and s.text.startswith(mark)
+                and (len(s.text) == 1 or s.text[1].isspace())
+                and not suffix.startswith(mark) and not previous.text.rstrip().endswith(mark*2)
+                and (not suffix or suffix[0].isalpha())):
+            changes[i] = s.text[1:]
+        elif (previous.text.rstrip().endswith(";") and re.match(r"^[,;]\s", s.text)
                 and suffix and suffix[0].isalpha()):
             changes[i] = s.text[1:]
         elif (closings == 1 and previous.text.rstrip().endswith(")") and previous.text.count(")") == previous.text.count("(")+1
@@ -432,7 +438,7 @@ def _display_text(unit: ProtectedUnit, restored: RestoredUnit) -> dict[int, str]
 
 
 def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: dict[str, tuple[str, ...]],
-          inline: dict[str, tuple[int, str]] | None = None) -> str:
+          inline: dict[str, tuple[int, str]] | None = None, terminals: dict[str, str] | None = None) -> str:
     require(re.fullmatch(r"[0-9a-f]{64}", objective) is not None
             and restored.unit_digest == unit.digest and restored.objective_digest == objective
             and restored.scientific_admission == "NOT_EVALUATED", "render identity/admission mismatch")
@@ -459,6 +465,10 @@ def _unit(unit: ProtectedUnit, restored: RestoredUnit, objective: str, prose: di
             width, filename = inline[span.locator]
             parts.append(r"\raisebox{-.2ex}{\includegraphics[width=" + f"{width/1000:.3f}" +
                          "bp]{assets/" + filename + "}}")
+            mark = (terminals or {}).get(span.locator)
+            following = restored.spans[i+1] if i+1 < len(restored.spans) else None
+            if mark and not (following and following.kind == "text" and following.text.startswith(mark)):
+                parts.append(mark)
         else:
             parts.append(_fragment(span.kind, span.text, prose_math=span.locator in prose,
                                    styles=prose.get(span.locator or "", ())))
@@ -501,6 +511,38 @@ def _inline_math(text: str) -> str:
     return text
 
 
+_CONNECTOR = re.compile(r"\{\s*\\mathrm\s*\{\s*~\s*(a\s*n\s*d|o\s*r)\s*~\s*\}\s*\}")
+
+
+def _math_connector(text: str, original: str) -> str:
+    """Only a spaced prose conjunction between two complete top-level equalities."""
+    match = _CONNECTOR.search(text)
+    if not match or _CONNECTOR.search(text, match.end()):
+        return original
+    left, right = text[:match.start()].strip(), text[match.end():].strip()
+    for side in (left, right):
+        if any(t in side for t in (r"\begin", r"\left", r"\right", r"\text", r"\operatorname")):
+            return original
+        depth = equal = 0
+        for c in side:
+            if c in "{([":
+                depth += 1
+            elif c in "})]":
+                depth -= 1
+            elif c == "=" and depth == 0:
+                equal += 1
+            if depth < 0:
+                return original
+        if depth or equal != 1 or side.startswith("=") or side.endswith("="):
+            return original
+    word = " y " if match[1].startswith("a") else " o "
+    from core.chunking.protected_unit import ProtectedUnitError
+    try:
+        return _math(left) + word + _math(right)
+    except ProtectedUnitError:
+        return original
+
+
 def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[str, ...] = ()) -> str:
     if kind in STYLE_BOUNDARIES:
         require(bool(styles) and set(styles) <= TEXT_STYLES and not text, "invalid style metadata")
@@ -509,12 +551,12 @@ def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[s
                     if name in styles]
         return "".join(cmd + "{" for cmd in commands) if kind == "style_open" else "}" * len(commands)
     if kind == "math":
-        # Leave extractor-supplied TeX and the original occurrence untouched.
+        # Validate the full protected occurrence before any presentation-only split.
         rendered = _math(_inline_math(text) if prose_math else text)
         # Preserve the original code point for copying isolated math, never raw TeX.
         if len(text) == 1 and not text.isascii():
             return r"\tradSymbol{" + text.encode("utf-16-be").hex() + "}{" + rendered + "}"
-        return rendered
+        return rendered if prose_math else _math_connector(text, rendered)
     if kind == "link":
         return _url(text)
     validate_text(text, prose=True)
@@ -858,7 +900,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     prose = _prose_locators(document)
     inline = {loc: (width, path.removeprefix("rendered/"))
               for loc, kind, width, path in evidence.editorial or () if kind == "inline"}
-    rendered = {u.block_locator: _unit(u, r, o, prose, inline)
+    terminals = {loc: value for loc, kind, _, value in evidence.editorial or () if kind == "terminal"}
+    rendered = {u.block_locator: _unit(u, r, o, prose, inline, terminals)
                 for u, r, o in zip(units, restored, objectives, strict=True)}
     restorations = {u.block_locator: r for u, r in zip(units, restored, strict=True)}
     headings = _HEADINGS

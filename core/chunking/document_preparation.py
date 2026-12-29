@@ -271,7 +271,7 @@ def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ..
     by_span: dict[str, list[tuple[str, int, str]]] = {}
     tagged: set[tuple[str, str, int]] = set()
     for loc, kind, offset, value in evidence.editorial:
-        require(kind in ("italic", "raised", "inline", "between", "review") and bool(value)
+        require(kind in ("italic", "raised", "inline", "between", "review", "terminal") and bool(value)
                 and type(offset) is int and (loc, kind, offset) not in tagged,
                 "invalid editorial observation")
         tagged.add((loc, kind, offset))
@@ -339,6 +339,9 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     children: dict[str, list[ObservedBlock]] = {}
     asset_paths = {a.path for a in evidence.assets}
     inline = {loc: path for loc, kind, _, path in evidence.editorial or () if kind == "inline"}
+    require(all(loc in inline and offset == 0 and value in (".", ",", ";", ":")
+                for loc, kind, offset, value in evidence.editorial or () if kind == "terminal"),
+            "invalid inline punctuation")
     if inline:
         mathematical = {s.locator for b in evidence.blocks for s in b.spans if s.kind == "math"}
         require(inline.keys() <= mathematical and all(
