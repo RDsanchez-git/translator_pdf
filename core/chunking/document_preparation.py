@@ -1,4 +1,5 @@
 """Document preparation over admitted evidence, without scientific adjudication or I/O."""
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
 import re
 from typing import Literal
@@ -264,14 +265,55 @@ def running_margins(evidence: ExtractionEvidence) -> set[str]:
     return suppressed
 
 
+def run_in_candidates(
+    blocks: tuple[ObservedBlock, ...],
+) -> Iterator[tuple[ObservedBlock, ObservedBlock, ObservedBlock]]:
+    """Propose a trailing paragraph only. A shared caption can also span several panels."""
+    peers: list[ObservedBlock] = []
+    for i, b in enumerate(blocks):
+        if i and blocks[i-1].page_number != b.page_number:
+            peers.clear()
+        if (b.role not in ("text", "caption") or not b.bbox or not b.spans
+                or b.reported_anchor or b.reported_continuation or b.spans[0].kind != "text"
+                or not RUN_IN.match(b.spans[0].text, 0, 128)):
+            continue
+        if b.role == "text" and b.parent is None:
+            peers = [*peers[-1:], b]
+            continue
+        if (b.role != "caption" or i < 2 or len(peers) != 2
+                or i+1 < len(blocks) and blocks[i+1].parent == b.parent):
+            continue
+        group, body = blocks[i-2:i]
+        if (group.role not in _GROUPS or group.locator != b.parent or body.parent != b.parent
+                or body.role != "visual_body" or not body.bbox):
+            continue
+        left, top, right, _ = b.bbox
+        x, body_top, end, bottom = body.bbox
+        # Normalized edges tolerate 2% detector jitter. Reject same-column captions.
+        if (top <= bottom or right - left < 1.5 * (end - x) or left > x + .02 or right < end - .02):
+            continue
+        if all(p.bbox and p.bbox[3] <= body_top and abs(p.bbox[0]-left) <= .02
+               and abs(p.bbox[2]-right) <= .02 for p in peers):
+            yield b, peers[0], peers[1]
+
+
+# A short alphabetic run-in heading, then prose. Exclude labels and panel identifiers.
+RUN_IN = re.compile(r"(?!(?i:fig(?:ure)?|table|chart|algorithm|listing|plate|panel|scheme|note)\b)"
+                    r"([A-Z][A-Za-z-]*(?: [A-Za-z][A-Za-z-]*){0,5}\.\s+)"
+                    r"(?:[A-Z]{2,}\s+)?[A-Za-z][a-z]+\b", re.ASCII)
+
+
 def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ...]:
     """Derive only corroborated runs. Native coverage still sees the unmodified spans."""
     if not evidence.editorial:
         return evidence.blocks
     by_span: dict[str, list[tuple[str, int, str]]] = {}
     tagged: set[tuple[str, str, int]] = set()
+    corroborated = {b.locator: a.locator + " " + c.locator for b, a, c in run_in_candidates(evidence.blocks)}
     for loc, kind, offset, value in evidence.editorial:
-        require(kind in ("italic", "raised", "inline", "between", "review", "terminal") and bool(value)
+        if kind == "run_in":
+            require(offset == 0 and corroborated.get(loc) == value, "invalid run-in evidence")
+        require(kind in ("italic", "raised", "inline", "between", "review", "terminal", "run_in") and bool(value)
                 and type(offset) is int and (loc, kind, offset) not in tagged,
                 "invalid editorial observation")
         tagged.add((loc, kind, offset))
@@ -534,6 +576,8 @@ def prepare_observed_document(
     scientific_problems += tuple(w for w in _relation_warnings(evidence.blocks) if w not in existing)
     if evidence.editorial is not None:
         warnings = [f"Revisar {value} en {loc}" for loc, kind, _, value in evidence.editorial if kind == "review"]
+        warnings.extend(f"Revisar leyenda compuesta como prosa en {loc}"
+                        for loc, kind, _, _ in evidence.editorial if kind == "run_in")
         warnings.extend(note_groups(evidence.blocks)[1])
         warnings.extend(f"Verificar elemento marginal sin corroboración en {b.locator}" for b in evidence.blocks
                         if b.role in ("header", "footer") and b.locator not in margins)

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     import pypdfium2 as pdfium
 
 from infra.adapters import mineru_host as host
-from core.chunking.document_preparation import boundary_pin, page_boundaries, raised_word
+from core.chunking.document_preparation import RUN_IN, boundary_pin, page_boundaries, raised_word, run_in_candidates
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
@@ -590,6 +590,27 @@ def _interleaved(text: ObservedBlock, equation: ObservedBlock, streams: dict[str
     return cut
 
 
+def _run_in_faces(layer: "pdfium.PdfTextPage", block: ObservedBlock,
+                  chars: list[PhysicalCharacter]) -> tuple[bytes, bytes] | None:
+    """Match the opening exactly, including a possible acronym in the heading face."""
+    match = RUN_IN.match(block.spans[0].text, 0, 128)
+    if not match:
+        return None
+    prefix = "".join(match[0].split())
+    if prefix != "".join(chr(c.codepoint) for c in chars[:len(prefix)]):
+        return None
+    faces = [_font(layer, c.index) for c in chars[:len(prefix)]]
+    first, last = faces[0], faces[-1]
+    if not first or not last or first[0] == last[0] or last[1]:
+        return None
+    split = len("".join(match[1].split()))
+    word = len(match[0].split()[-1])
+    if (faces[:split] != [first] * split or faces[-word:] != [last] * word
+            or [face for face, _ in groupby(faces)] != [first, last]):
+        return None
+    return first[0], last[0]
+
+
 def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
     from infra.adapters.pdfium_coverage import inspect_geometry
 
@@ -605,6 +626,10 @@ def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
         for item in geometry.locations:
             if item.disposition == "candidate":
                 streams.setdefault(item.locators[0], []).append(item.character)
+        for caption, a, b in run_in_candidates(blocks):
+            faces = _run_in_faces(layer, caption, streams.get(caption.locator, []))
+            if faces and all(_run_in_faces(layer, p, streams.get(p.locator, [])) == faces for p in (a, b)):
+                facts.append((caption.locator, "run_in", 0, a.locator + " " + b.locator))
         for text, equation in zip(blocks, blocks[1:]):
             if text.role == "text" and equation.role == "equation" and text.bbox and equation.bbox:
                 a, b = text.bbox, equation.bbox

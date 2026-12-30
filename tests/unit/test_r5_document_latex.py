@@ -1816,3 +1816,66 @@ def test_terminal_math_boundary_keeps_one_mark(subject, mark):
         tex = render_document(d, (r,), (obj.digest,))
         assert (mark+r"\)"+tail in tex) == (tail != mark)
         assert r.spans[-1].text == tail
+
+
+@pytest.mark.parametrize("case", [
+    "figure", "code", "table", "chart", "label", "panel", "same_width", "above",
+    "one_peer", "other_lane", "same_font", "other_font", "mismatch", "second_caption",
+])
+def test_run_in_prose_after_visual(subject, case):
+    import fitz
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.mineru_middle import _editorial
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    positives = ("figure", "code", "table", "chart")
+    group = block(2, case if case in positives else "figure")
+    visual = replace(block(0, "visual_body", parent=group.locator, literal="", asset="image.jpg"),
+                     bbox=(.1 if case == "same_width" else .55, .35, .9, .8 if case == "above" else .55))
+    title = {"label": "Figure 3.", "panel": "(a) Results."}.get(case, "Future work.")
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        def paragraph(index, y, head, parent=None):
+            face = "hebo"
+            if parent:
+                face = {"same_font": "helv", "other_font": "tibo"}.get(case, face)
+            page.insert_text((75, y), head, fontname=face)
+            page.insert_text((200, y), "We propose new methods.")
+            if parent and case == "mismatch":
+                head = "Other work."
+            return replace(block(index, "caption" if parent else "text", parent=parent,
+                                 spans=(span(f"/s{y}", "text", head + " We propose new methods."),)),
+                           bbox=(.1, (y-22)/800, .8 if case == "other_lane" and not parent else .9, (y+12)/800))
+        a = paragraph(0, 85, "Overview.")
+        b = paragraph(1, 185, "Methods.")
+        caption = paragraph(1, 510, title, group.locator)
+        source = blob(pdf.tobytes())
+    blocks = (b,) if case == "one_peer" else (a, b)
+    assets = subject[0].evidence.assets
+    if case == "code":
+        visual = replace(visual, literal=None, asset_path="code/3.png")
+        png = blob(b"\x89PNG\r\n\x1a\nfixture\0\0\0\0IEND\xaeB\x60\x82")
+        assets = (DerivedAsset("code/3.png", png),)
+    blocks += (group, visual, caption)
+    if case == "second_caption":
+        blocks += (block(2, "caption", parent=group.locator, spans=(span("/extra", "text", "Details"),)),)
+    old = replace(subject[0].evidence, source=source, blocks=blocks, assets=assets)
+    observed = _editorial(old)
+    if case not in positives:
+        assert observed == old
+        return
+    assert observed.editorial == ((caption.locator, "run_in", 0, a.locator + " " + b.locator),)
+    assert observed.blocks == old.blocks
+    doc = prepare_observed_document(observed)
+    assert decode_document(*encode_document(doc)) == doc
+    assert doc.scientific_problems.count(f"Revisar leyenda compuesta como prosa en {caption.locator}") == 1
+    objs = tuple(prepare_objective(u) for u in doc.require_complete_units())
+    replies = ("Resumen.", "Métodos.", "Trabajo futuro.")
+    restored = tuple(restore_objective(o, t, o.digest) for o, t in zip(objs, replies, strict=True))
+    tex = render_document(doc, restored, tuple(o.digest for o in objs), caption_alignment="center")
+    assert tex.count("Trabajo futuro.") == 1
+    assert tex.index(r"\end{sourcegroup}") < tex.index("Trabajo futuro.")
+    assert "\nTrabajo futuro.\\par" in tex
+    with pytest.raises(ValueError, match="invalid run-in evidence"):
+        prepare_observed_document(replace(observed, editorial=((caption.locator, "run_in", 0, "wrong"),)))
