@@ -40,7 +40,7 @@ _ENVIRONMENTS = (*_MATRICES, "cases", "aligned", "array")
 _ENV = "(?:" + "|".join(_ENVIRONMENTS) + ")"
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
                     rf"\\(?:begin\{{array\}} *\{{(?: *[lcr]){{1,10}} *\}}|(?:begin|end)\{{{_ENV}\}}"
-                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()+/\-=.,;<>\[\]|&~]")
+                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()*+/\-=.,;<>\[\]|&~]")
 # Only the fixed symbol table is shared. Renderer macros and arbitrary
 # command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
@@ -508,7 +508,7 @@ def _inline_math(text: str) -> str:
                     edits.append((i, i + 1, "&" if ch == "," else r"\\"))
     for start, end, value in sorted(edits, reverse=True):
         text = text[:start] + value + text[end:]
-    return text
+    return text.replace("·", r"\cdot ").replace("|", r"\mid ")
 
 
 _CONNECTOR = re.compile(r"\{\s*\\mathrm\s*\{\s*~\s*(a\s*n\s*d|o\s*r)\s*~\s*\}\s*\}")

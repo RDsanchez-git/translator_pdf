@@ -255,6 +255,13 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":
             report["message"] = "El compilador informó caracteres ausentes. Conservá el expediente."
+        ambiguity = re.fullmatch(
+            r"\[R5-UNIT-001\] ambiguous mathematical (?:expression|boundary|symbol|relation|exponent) "
+            r"at /pages/([0-9]{1,9})/blocks/([0-9]{1,9})(?:/content/[0-9]{1,9})*", result.reason)
+        if ambiguity:
+            report["reason"] = "AMBIGUOUS_MATH"
+            report["message"] = (f"Matemática ambigua en la unidad que empieza en página {int(ambiguity[1])+1}, "
+                                 f"bloque {int(ambiguity[2])+1}. Conservá el expediente. No repitas el trabajo.")
         # Expose only controlled categories and numeric coordinates, never native text.
         match = re.fullmatch(
             r"\[R5-EXTRACT-001\] (unsupported block type [a-z_]+ at|unsupported code (?:body|group|crop)) "

@@ -1929,3 +1929,35 @@ def test_single_math_note_stays_in_place_without_translation(subject):
         unsafe = replace(note, spans=(span("/b", "math", value),))
         with pytest.raises(ValueError):
             validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(paragraph, unsafe))), 400)
+
+
+@pytest.mark.parametrize(("value", "tex"), [
+    ("G(A | θ)", r"G(A \mid  \theta)"),
+    ("I(·)", r"I(\cdot )"),
+    ("sqrt(a·b)", r"\sqrt{a\cdot b}"),
+])
+def test_prose_function_round_trip(subject, value, tex):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value}."),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Compare {v0}." in obj.user_message
+    restored = restore_objective(obj, "Compare {v0}.", obj.digest)
+    assert tex in render_document(doc, (restored,), (obj.digest,))
+
+
+def test_parenthetical_prose_keeps_word_outside_marker(subject):
+    from core.compiler.rendering.document_latex import _math
+    from infra.adapters.index_translate_unit import prepare_objective
+
+    assert _math("A^{*}") == r"\(A^{*}\)"
+    paragraph = block(0, "text", spans=(span("/p", "text", "Thus (θ decreases)."),))
+    evidence = replace(subject[0].evidence, blocks=(paragraph,), assets=())
+    unit, = prepare(evidence, ("translate",)).require_complete_units()
+    assert "Thus ({v0} decreases)." in prepare_objective(unit).user_message
+    for raw in ("x(θ decreases)", "sqrt(·)", "F(A|)", "F(A|B|C)", "F(·", "F(A | B"):
+        bad = replace(paragraph, spans=(span("/p", "text", f"Compare {raw}."),))
+        with pytest.raises(ValueError, match="ambiguous mathematical expression at "):
+            prepare(replace(evidence, blocks=(bad,)), ("translate",))

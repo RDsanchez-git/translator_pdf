@@ -21,7 +21,8 @@ sup: "^" arg
 ?arg: INT | VAR | group
 ?atom: INT | DEC | VAR | group | call | matrix | BIG | QUANT VAR
 group: "(" relation ")"
-call: FUNC "(" relation ("," relation)* ")"
+call: FUNC "(" relation ("," relation)* ")" | FUNC "(" special ")"
+special: "·" | relation "|" relation
 matrix: "[" row (";" row)+ "]"
 row: relation ("," relation)*
 FUNC.3: /(?:FUNCTIONS|[a-zA-Z])(?=\()/
@@ -52,6 +53,10 @@ def parse(value: str) -> Tree:
         tree = _parser().parse(value)
     except UnexpectedInput:
         raise ValueError("ambiguous mathematical expression") from None
+    for call in tree.find_data("call"):
+        if len(str(call.children[0])) > 1 and any(isinstance(c, Tree) and c.data == "special"
+                                                  for c in call.children[1:]):
+            raise ValueError("ambiguous function arguments")
     for scripts in tree.find_data("scripts"):
         if len(scripts.children) > 32:
             raise ValueError("ambiguous mathematical index chain")
@@ -66,6 +71,7 @@ def parse(value: str) -> Tree:
 # arguments or matrices belong to the candidate. Slash alone is insufficient.
 _LEX = re.compile(rf"(?:{_FUNCTIONS})(?=\()|[A-Za-z]+|[0-9]++(?:\.[0-9]++)?| +|.")
 _SYMBOLS = GREEK_VARIABLES + "α-ωΑ-Ωℝℕℚℂℤ∞⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ₀₁₂₃₄₅₆₇₈₉ᵢⱼ=<>≤≥≠≈∈∉⊂⊆→⇒+±−×÷*/·∑∏∫∬∭∂∇∀∃()^_\\[\\],; -"
+_INCIDENTAL = re.compile(r"[A-Za-z]{2,}+(?: ++[A-Za-z]{2,}+)*+\)")
 _ALLOWED = re.compile(rf"[{_SYMBOLS}]|[A-Za-z]|[0-9]+(?:\.[0-9]+)?|d[xy]|{_FUNCTIONS}")
 _STRONG = re.compile(r"[∑∏∫∬∭∂∇∀∃]|[A-Za-z]\(|\[[^][;]*+;|[+^=≤≥<>/−×÷_]|[α-ωΑ-Ω]")
 _COMPLEX = re.compile(r"[∑∏∫∬∭∂∇∀∃(^\[]|_[A-Za-z0-9]+ *[=≤≥+]|[=≤≥] *[A-Za-z]_")
@@ -154,6 +160,8 @@ def candidates(text: str) -> Iterator[tuple[int, int]]:
             allowed = (text.startswith("(", token.end()) and bool(_ALLOWED.fullmatch(word))
                        or text[token.start() - 1:token.start()] == "_"
                        and text.startswith(("^", "_"), token.end()))
+        if word == "|" and depth:
+            allowed = True
         if allowed:
             depth = max(0, depth + int(word in "([") - int(word in ")]"))
             continue
@@ -161,6 +169,11 @@ def candidates(text: str) -> Iterator[tuple[int, int]]:
         value = raw.strip()
         left = start + len(raw) - len(raw.lstrip())
         start, depth = token.end(), 0
+        # An isolated Greek variable can introduce parenthetical prose.
+        # Do not consume the opening punctuation or accept an unclosed call.
+        if (re.fullmatch(rf"\([{GREEK_VARIABLES}]", value) and raw.endswith(" ")
+                and _INCIDENTAL.match(text, token.start())):
+            continue
         if value.endswith(" (") and word.isalpha() and len(word) > 1:
             value = value[:-2].rstrip()
         if value.startswith(("a ", "A ", "I ")) and re.match(r" +[\w(]", value[1:]):

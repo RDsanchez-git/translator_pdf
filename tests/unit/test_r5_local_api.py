@@ -353,6 +353,20 @@ class LocalApiTest(TestCase):
             self.assertEqual((row["exit_code"], row["reason"]), (5, reason))
             self.assertNotIn("private", str(row))
 
+    def test_math_location_is_closed_and_one_based(self):
+        detail = "[R5-UNIT-001] ambiguous mathematical expression at /pages/6/blocks/14"
+        for suffix in ("", "/content/2", " private", "/content/private"):
+            result = api.pipeline.DocumentOperationResult("capture", "BLOCKED", reason=detail + suffix)
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual(row["exit_code"], 5)
+            self.assertNotIn("private", str(row))
+            if "private" in suffix:
+                self.assertEqual(row["reason"], "SEE_LOCAL_EVIDENCE")
+            else:
+                self.assertEqual(row["reason"], "AMBIGUOUS_MATH")
+                self.assertIn("página 7, bloque 15", row["message"])
+
     def test_cli_block_location_without_native_payload(self):
         for kind, reason in (("code", "UNSUPPORTED_CODE_BLOCK"), ("private", "UNSUPPORTED_BLOCK")):
             result = api.pipeline.DocumentOperationResult(

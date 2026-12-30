@@ -5,7 +5,7 @@ import re
 from typing import Literal
 
 from core.chunking.protected_unit import (
-    ProtectedUnit, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
+    ProtectedUnit, ProtectedUnitError, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
     VISUAL_REFERENCE, visual_key,
 )
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock, ObservedSpan
@@ -494,7 +494,14 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     for index, fragments in continuations.items():
         prepared[index] = replace(prepared[index], unit=combine_continued_units(tuple(fragments)))
     styled = frozenset(s.locator for block in effective for s in block.spans if s.styles)
-    prepared = [replace(b, unit=protect_variables(b.unit, styled)) if b.unit is not None else b for b in prepared]
+    for index, item in enumerate(prepared):
+        if item.unit is None:
+            continue
+        try:
+            protected = protect_variables(item.unit, styled)
+        except ProtectedUnitError as exc:
+            raise ProtectedUnitError(f"{exc} at {item.decision.locator}") from exc
+        prepared[index] = replace(item, unit=protected)
     return PreparedDocument(evidence, reference_sha256, tuple(prepared), problems, scientific_problems)
 
 
