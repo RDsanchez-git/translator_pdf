@@ -199,18 +199,18 @@ class LocalApiTest(TestCase):
         from apps.lab import r5_t2_supervision as sup
 
         def fail(*args):
-            sup._require_memory(0, 512 * sup.host.MIB)
+            sup._require_memory("generation", 0, 512 * sup.host.MIB)
 
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
             sup._run_worker(fail, SimpleNamespace(folder=self.home, job="", request_pin="", mandate_pin=""))
         minimum = 6 * sup.host.GIB + 128 * sup.host.MIB
-        sup._require_memory(minimum, 512 * sup.host.MIB)
+        sup._require_memory("generation", minimum, 512 * sup.host.MIB)
         with self.assertRaisesRegex(RuntimeError, "commit guard"):
-            sup._require_memory(minimum, 512 * sup.host.MIB - 1)
+            sup._require_memory("generation", minimum, 512 * sup.host.MIB - 1)
         with self.assertRaisesRegex(RuntimeError, "RAM reserve guard"):
-            sup._require_memory(minimum - 1, 512 * sup.host.MIB)
+            sup._require_memory("generation", minimum - 1, 512 * sup.host.MIB)
         for code, active, mode, reason, category in (
-                (stop.exception.code, 0, "generation", "RAM reserve guard", "LOW_RAM"),
+                (stop.exception.code, 0, "generation", "generation RAM reserve guard", "LOW_RAM"),
                 (1, 0, "generation", "generation abnormal return", "WORKER_FAILED"),
                 (None, 0, "probe", "measurement abnormal return", "WORKER_FAILED"),
                 (0, 1, "generation", "generation descendants active", "WORKER_ACTIVE")):

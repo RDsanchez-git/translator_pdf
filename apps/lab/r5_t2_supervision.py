@@ -118,9 +118,9 @@ def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str) -> None:
     }), "measurement mandate differs")
 
 
-def _require_memory(ram: int, commit: int) -> None:
-    host.require(ram >= 6 * host.GIB + 128 * host.MIB, "RAM reserve guard")
-    host.require(commit >= 512 * host.MIB, "commit guard")
+def _require_memory(stage: str, ram: int, commit: int) -> None:
+    host.require(ram >= 6 * host.GIB + 128 * host.MIB, stage + " RAM reserve guard")
+    host.require(commit >= 512 * host.MIB, stage + " commit guard")
 
 
 def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start: float) -> None:
@@ -139,7 +139,7 @@ def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start:
             used += info.st_size
     total = request["snapshot_bytes"] + request["vocabulary_bytes"] + OUTPUT_BYTES
     host.require(used <= total, "measurement workspace guard")
-    _require_memory(ram, commit)
+    _require_memory("measurement", ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + total - used + SUMMARY_BYTES,
                  "measurement disk guard")
     host.require(time.monotonic() - start < LIMIT, "measurement preventive deadline")
@@ -271,13 +271,15 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
 # Private subprocess protocol. A code only explains a failure, never proves
 # whether an effect started. Retain the original traceback in the local log.
 _WORKER_ERRORS = {
-    19001: "RAM reserve guard", 19002: "initial memory guard",
-    19003: "commit guard", 19004: "measurement disk guard",
+    19001: "generation RAM reserve guard", 19002: "initial memory guard",
+    19003: "generation commit guard", 19004: "measurement disk guard",
     19005: "generation disk guard", 19006: "measurement workspace guard",
     19007: "generation workspace guard", 19008: "measurement preventive deadline",
     19009: "generation preventive deadline", 19010: "external network active or unknown",
     19011: "other identifiable inference engine running",
     19012: "initial vocabulary RAM guard",
+    19013: "measurement RAM reserve guard", 19014: "measurement commit guard",
+    19015: "RAM reserve guard", 19016: "commit guard",
 }
 
 
@@ -418,7 +420,7 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
     ram, commit = host.memory()
     disk = shutil.disk_usage(folder).free
     host.require(used <= limit - SUMMARY_BYTES, "generation workspace guard")
-    _require_memory(ram, commit)
+    _require_memory("generation", ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + limit - used + SUMMARY_BYTES,
                  "generation disk guard")
     host.require(time.monotonic() - start < 21600, "generation preventive deadline")

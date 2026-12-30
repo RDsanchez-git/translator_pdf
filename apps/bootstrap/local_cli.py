@@ -83,7 +83,8 @@ _GUARDS = {
     "external network active or unknown": "NETWORK_UNVERIFIED",
     "other identifiable inference engine running": "OTHER_ENGINE",
     **{stage + " " + suffix: code for stage in ("measurement", "generation", "compilation")
-       for suffix, code in (("memory guard", "MEMORY_LIMIT"), ("disk guard", "LOW_DISK"),
+       for suffix, code in (("RAM reserve guard", "LOW_RAM"), ("commit guard", "LOW_COMMIT"),
+                            ("memory guard", "MEMORY_LIMIT"), ("disk guard", "LOW_DISK"),
                             ("workspace guard", "WORKSPACE_LIMIT"), ("preventive deadline", "DEADLINE"),
                             ("abnormal return", "WORKER_FAILED"), ("descendants active", "WORKER_ACTIVE"))},
 }
