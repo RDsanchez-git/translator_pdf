@@ -59,7 +59,7 @@ def simulated(tmp_path, monkeypatch, request):
                             preflight=root / "preflight", output=root / "attempt")
     monkeypatch.setattr(host, "require_host", lambda: None)
     monkeypatch.setattr(host, "sample", lambda *a: None)
-    monkeypatch.setattr(host, "offline", lambda *a: None)
+    monkeypatch.setattr(host, "offline", lambda *a: pytest.fail("unexpected network check"))
     monkeypatch.setattr(host, "check_versions", lambda p: versions)
     monkeypatch.setattr(host, "verify_models", lambda p, check: [])
     monkeypatch.setattr(host, "VERSIONS_SHA256", host.version_digest(versions))
@@ -192,7 +192,7 @@ def simulated(tmp_path, monkeypatch, request):
 
 def probe(s):
     pin = execution.preflight_mineru(s.config, s.source, s.preflight,
-                                    digital_layer_declared_reliable=True, offline_confirmed=True)
+                                    digital_layer_declared_reliable=True, offline_confirmed=False)
     assert s.launches == ["probe"] and s.imports == s.parses == []
     assert s.jobs[-1].closed
     return execution.MinerUInvocation(s.output, s.preflight, pin, True, True, True, True)
@@ -271,7 +271,7 @@ def test_configured_selection_rejects_unsupported(simulated, provider, profile):
     assert not s.launches and not s.output.exists()
 
 
-@pytest.mark.parametrize("flag", ["digital_layer_declared_reliable", "offline_confirmed",
+@pytest.mark.parametrize("flag", ["digital_layer_declared_reliable",
                                    "personal_use_license_confirmed", "execution_authorized"])
 def test_capture_requires_explicit_authority(simulated, flag):
     s = simulated
@@ -326,7 +326,7 @@ def test_preflight_refuses_rotated_pdf_before_launch(simulated):
     source, _ = fixture._fixture(rotation=90)
     with pytest.raises(EvidenceError, match="rotated"):
         execution.preflight_mineru(s.config, source, s.preflight,
-                                  digital_layer_declared_reliable=True, offline_confirmed=True)
+                                  digital_layer_declared_reliable=True, offline_confirmed=False)
     assert not s.launches and not s.preflight.exists()
 
 
@@ -377,6 +377,15 @@ def test_common_worker_wait_samples_guard_and_network(monkeypatch):
     host.wait_worker(SimpleNamespace(poll=lambda: next(results)),
                      lambda: events.append("guard"), network)
     assert events == ["guard", ("sleep", .5), "guard", "offline", ("sleep", .5)]
+
+
+def test_common_worker_wait_without_network_inventory(monkeypatch):
+    events = []
+    results = iter((None, None, 0))
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: events.append(seconds))
+    monkeypatch.setattr(host, "offline", lambda _: pytest.fail("unexpected network check"))
+    host.wait_worker(SimpleNamespace(poll=lambda: next(results)), lambda: events.append("guard"))
+    assert events == ["guard", .5, "guard", .5]
 
 
 def test_common_worker_wait_does_not_sample_after_return(monkeypatch):

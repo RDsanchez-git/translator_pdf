@@ -25,7 +25,7 @@ from infra.adapters.mineru_middle import PROFILE
 
 _TRANSLATION = "index-translate-9b-q8"
 _SERIAL = threading.Lock()
-_DECLARATIONS = {"digital_layer_declared_reliable", "offline_confirmed", "personal_use_license_confirmed"}
+_DECLARATIONS = {"digital_layer_declared_reliable", "personal_use_license_confirmed"}
 _RENDERING = {"document_class", "paper", "orientation", "font_size", "margin_mm", "navigation", "binding_mm",
               "two_sided", "page_style", "page_numbering", "caption_alignment", "caption_size"}
 
@@ -169,7 +169,8 @@ def inspect_local(config_file: str | Path | None = None, *, doctor: bool = False
                 capacity[role] = None
                 checks[role + "_space"] = "UNAVAILABLE"
         report["available_bytes"] = capacity
-        report["network_policy"] = "DISCONNECTED_REQUIRED"
+        report["recommended_available_ram_bytes"] = 15 * 2**30
+        report["network_policy"] = "LOCAL_PROCESSING"
         for name, path in (("source", source), ("vocabulary", vocab)):
             try:
                 if not host.plain(path).is_file():
@@ -218,7 +219,10 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
         raise InputError("unsupported schema_version")
     if not isinstance(problems, list) or not all(isinstance(p, str) for p in problems):
         raise InputError("scientific_problems: expected array of strings")
-    declarations = _table(data["declarations"], "declarations", _DECLARATIONS)
+    declarations = _table(data["declarations"], "declarations", _DECLARATIONS | {"offline_confirmed"}, optional=True).copy()
+    legacy = declarations.pop("offline_confirmed", False)
+    if type(legacy) is not bool or declarations.keys() != _DECLARATIONS:
+        raise InputError("explicit declarations required")
     if not all(value is True for value in declarations.values()):
         raise InputError("explicit declarations required")
     ex = _table(data["extraction"], "extraction", {"profile", "venv", "model_root", "preventive_seconds"})
@@ -282,7 +286,6 @@ def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume
                 config, pdf, vocabulary, work, destination, mode=mode,
                 execution_authorized=execution_authorized, scientific_problems=problems,
                 digital_layer_declared_reliable=declarations["digital_layer_declared_reliable"],
-                offline_confirmed=declarations["offline_confirmed"],
                 personal_use_license_confirmed=declarations["personal_use_license_confirmed"], **options)
     finally:
         _SERIAL.release()

@@ -91,7 +91,7 @@ class LocalApiTest(TestCase):
                 self.assertEqual(config.compiler, self.home / "tex/pdflatex.exe")
                 self.assertEqual(operation.call_args.kwargs, dict(
                     mode=mode, execution_authorized=mode != "status", digital_layer_declared_reliable=True,
-                    offline_confirmed=True, personal_use_license_confirmed=True,
+                    personal_use_license_confirmed=True,
                     scientific_problems=("second", "first")))
 
     def test_invalid_requests_never_dispatch(self):
@@ -102,7 +102,7 @@ class LocalApiTest(TestCase):
                                   ("font_size = 12", 'document_class = "report"'),
                                   ("font_size", "font_sizes"), ("2610", "true"),
                                   ("index-translate-9b-q8", "other"), ("mineru-basic-medium-txt", "other"),
-                                  ("offline_confirmed = true", ""), ("offline_confirmed = true", "offline_confirmed = 1"),
+                                  ("personal_use_license_confirmed = true", ""), ("offline_confirmed = true", "offline_confirmed = 1"),
                                   ("in.pdf", "../in.pdf"), ("work = \"work\"", 'work = "venv"'),
                                   ("out.pdf", "work/out.pdf"), ("out.pdf", "in.pdf"),
                                   ("manifest.json", "missing"), ("vocab.json", "absent"),
@@ -181,7 +181,7 @@ class LocalApiTest(TestCase):
         self.assertEqual(resolved[0].extraction.resources.venv, nested / "venv")
         for bad, data in ((machine, shared[0]+"\n"+job), ('resources = "x"\n'+machine, job),
                           (machine.replace("version = 1", "version = true"), job),
-                          (machine, job.replace("offline_confirmed = true", "offline_confirmed = false"))):
+                          (machine, job.replace("personal_use_license_confirmed = true", "personal_use_license_confirmed = false"))):
             inventory.write_text(bad)
             self.file.write_text(data)
             with self.assertRaises(api.InputError):
@@ -192,8 +192,39 @@ class LocalApiTest(TestCase):
                 patch.object(api.shutil, "disk_usage", side_effect=[SimpleNamespace(free=30), OSError()]):
             report = self.invoke("doctor", "--config", str(self.file))
         self.assertEqual(report["available_bytes"], dict(ram=100, commit_headroom=20, work=30, destination=None))
-        self.assertEqual(report["network_policy"], "DISCONNECTED_REQUIRED")
+        self.assertEqual(report["network_policy"], "LOCAL_PROCESSING")
         self.assertEqual(report["eligibility"], "UNVERIFIED")
+        self.assertEqual(report["recommended_available_ram_bytes"], 15 * 2**30)
+
+    def test_optional_legacy_declaration_and_informative_ram(self):
+        for declaration in ("", "offline_confirmed = false", "offline_confirmed = true"):
+            self.file.write_text(JOB.replace("offline_confirmed = true", declaration), encoding="utf-8")
+            with patch.object(api.pipeline, "run_configured_pdf") as operation:
+                api.run_pdf(self.file, mode="start", execution_authorized=True)
+                operation.assert_called_once()
+                self.assertNotIn("offline_confirmed", operation.call_args.kwargs)
+            with patch.object(api.host, "memory", return_value=(10 * 2**30, 2**30)), \
+                    patch.object(api.prep, "admitted_vocabulary"):
+                report = self.invoke("doctor", "--config", str(self.file))
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["recommended_available_ram_bytes"], 15 * 2**30)
+            self.assertEqual(report["available_bytes"]["ram"], 10 * 2**30)
+
+    def test_measurement_mandate_legacy_is_read_only(self):
+        from apps.lab import r5_t2_supervision as sup
+        request = {"synthetic": True}
+        common = {"request": api.prep.sha(sup._canonical(request)), "personal_use_license_confirmed": True,
+                  "vocabulary_only_authorized": True, "generation_authorized": False}
+        legacy = sup._canonical({**common, "contract": "r5.t2.measurement-mandate.v1",
+                                 "offline_confirmed": True})
+        with self.assertRaisesRegex(RuntimeError, "mandate differs"):
+            sup._admit_mandate(request, legacy, api.prep.sha(legacy))
+        sup._admit_mandate(request, legacy, api.prep.sha(legacy), closed=True)
+        current = sup._canonical({**common, "contract": "r5.t2.measurement-mandate.v2",
+                                  "local_processing": True})
+        sup._admit_mandate(request, current, api.prep.sha(current))
+        with self.assertRaisesRegex(RuntimeError, "mandate differs"):
+            sup._admit_mandate(request, current, api.prep.sha(legacy))
 
     def test_worker_failure_controlled(self):
         from apps.lab import r5_t2_supervision as sup

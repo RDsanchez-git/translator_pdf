@@ -95,7 +95,7 @@ _ADVICE = {
     "LOW_DISK": "Espacio insuficiente en el volumen de trabajo. Consultá doctor.",
     "WORKSPACE_LIMIT": "El expediente alcanzó el límite de almacenamiento de la etapa.",
     "DEADLINE": "Se alcanzó el límite preventivo de tiempo de la etapa.",
-    "NETWORK_UNVERIFIED": "Red externa activa o sin verificar. Esta versión exige desconexión.",
+    "NETWORK_UNVERIFIED": "Un expediente anterior registró un problema de conectividad. Revisá su versión.",
     "OTHER_ENGINE": "Se detectó otro motor de inferencia activo.",
     "WORKER_FAILED": "El proceso terminó con error. Revisá el registro local de la etapa.",
     "WORKER_ACTIVE": "El proceso dejó descendientes activos. Verificá el cierre local.",
@@ -199,7 +199,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         ok = all(v in ("PRESENT", "COMPATIBLE", "EXISTS", "ABSENT", "UNCHECKED")
                  for v in report["checks"].values())
         return (0 if ok else 1), {**report, "message": (
-            "Inventario local. Elegibilidad, integridad completa y desconexión sin verificar."
+            "Inventario local. Elegibilidad e integridad completa sin verificar."
             if ok else "Revisá los recursos indicados. Elegibilidad sin verificar.")}
     started = time.monotonic()
     result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
@@ -321,13 +321,15 @@ def main(argv: list[str] | None = None) -> int:
                 for stage, seconds in value.items():
                     print(f"  {_STAGE_NAMES.get(stage, stage)} {seconds:.3f} s", file=stream)
             elif name == "network_policy":
-                print("Esta versión requiere desconexión de la red externa.", file=stream)
+                print("Procesamiento local con o sin Internet.", file=stream)
             elif name == "translation_states" and isinstance(value, dict):
                 print(f"Efectos de traducción confirmados {value.get('RECOVERED', 0)}/{sum(value.values())}",
                       file=stream)
                 for state, count in value.items():
                     if state != "RECOVERED":
                         print(f"  {state} {count}", file=stream)
+            elif name == "recommended_available_ram_bytes":
+                print("RAM disponible recomendada (orientativa): 15 GiB. Las guardas de admisión siguen vigentes.", file=stream)
             elif name == "available_bytes" and isinstance(value, dict):
                 for key, label in (("ram", "RAM"), ("commit_headroom", "Margen de compromiso"),
                                    ("work", "Disco de trabajo"), ("destination", "Disco de destino")):

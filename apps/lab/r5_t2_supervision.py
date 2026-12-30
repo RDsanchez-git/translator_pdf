@@ -110,12 +110,15 @@ def measurement_request(document: PreparedDocument, vocabulary: bytes,
             "python": str(Path(sys.executable).absolute()), "code": _pins()}
 
 
-def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str) -> None:
-    host.require(prep.sha(mandate) == pin and mandate == _canonical({
-        "contract": "r5.t2.measurement-mandate.v1", "request": prep.sha(_canonical(request)),
-        "offline_confirmed": True, "personal_use_license_confirmed": True,
-        "vocabulary_only_authorized": True, "generation_authorized": False,
-    }), "measurement mandate differs")
+def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str, *, closed: bool = False) -> None:
+    common = {"request": prep.sha(_canonical(request)), "personal_use_license_confirmed": True,
+              "vocabulary_only_authorized": True, "generation_authorized": False}
+    current = _canonical({**common, "contract": "r5.t2.measurement-mandate.v2",
+                          "local_processing": True})
+    legacy = _canonical({**common, "contract": "r5.t2.measurement-mandate.v1",
+                         "offline_confirmed": True})
+    host.require(prep.sha(mandate) == pin and (mandate == current or (closed and mandate == legacy)),
+                 "measurement mandate differs")
 
 
 def _require_memory(stage: str, ram: int, commit: int) -> None:
@@ -177,15 +180,10 @@ def _worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> 
     document, vocabulary = _inputs(folder, request)
     resources = _resources(request)
     report: dict[str, Any] = {}
-    last_net = 0.0
 
     def check() -> None:
-        nonlocal last_net
         host.require(host.in_exact_job(job_name), "measurement lost Job")
         _guard(folder, request, report, tick)
-        if time.monotonic() - last_net >= 15:
-            host.offline(report)
-            last_net = time.monotonic()
 
     check()
     runtime.verify_resources(resources, check)
@@ -315,7 +313,6 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
     normal = False
     try:
         guard(report["guard"], start)
-        host.offline(report["guard"])
         request_raw = _canonical(request)
         request_pin = prep.sha(request_raw)
         for name, data in inputs:
@@ -336,7 +333,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
                     "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
-            host.wait_worker(proc, lambda: guard(report["guard"], start), report["guard"])
+            host.wait_worker(proc, lambda: guard(report["guard"], start))
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             _require_worker_closed(proc.returncode, report["active_processes_at_return"], mode)
@@ -347,7 +344,6 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
         host.require(request["code"] == _pins(), "supervision code changed")
         result = validate(request_pin, mandate_pin)
         guard(report["guard"], start)
-        host.offline(report["guard"])
         guard(report["guard"], start)
         report["log_sha256"] = host.sha(folder / "worker.log")
         report["result_sha256"] = host.sha(folder / "worker_result.json")
@@ -389,7 +385,7 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     request = _closed_request(request_raw, measurement_request(document, vocabulary, resources))
     mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
     mandate_pin = prep.sha(mandate)
-    _admit_mandate(request, mandate, mandate_pin)
+    _admit_mandate(request, mandate, mandate_pin, closed=True)
     gate = host.load(folder / "job_assigned.json")
     host.require(gate["mode"] == "probe" and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
                  "measurement gate differs")

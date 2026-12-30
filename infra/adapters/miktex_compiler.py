@@ -491,7 +491,6 @@ def materialize(confirmed: str, composition: str, tex: bytes,
     evidence: dict[str, dict[str, Any]] = {}
     try:
         _guard(root, start, report["guard"], active=False)
-        host.offline(report["guard"])
         work = root / "work"
         work.mkdir()
         (work / "assets").mkdir()
@@ -513,8 +512,7 @@ def materialize(confirmed: str, composition: str, tex: bytes,
                     "helper_sha256": request["code"]["miktex_compiler.py"], "mode": "capture"}
             _write(root / "gate.tmp", _json(gate))
             (root / "gate.tmp").rename(root / "job_assigned.json")
-            host.wait_worker(proc, lambda: _guard(root, start, report["guard"], active=True),
-                             report["guard"])
+            host.wait_worker(proc, lambda: _guard(root, start, report["guard"], active=True))
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
@@ -532,7 +530,6 @@ def materialize(confirmed: str, composition: str, tex: bytes,
                  *(f"pass_{n}/confirmed.json" for n in range(1, artifact.passes + 1)))
         evidence = {name: _record(root / name) for name in names}
         _binaries(compiler)
-        host.offline(report["guard"])
         _guard(root, start, report["guard"], active=False)
     except BaseException as exc:
         error = exc

@@ -249,7 +249,7 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
                               "input_sha256": request["source_sha256"], "guard": {}}
     report["cases"].append(record)
     started = time.monotonic()
-    last_sample = last_net = 0.0
+    last_sample = 0.0
     guard: dict[str, Any] = {}
     report["preflight_guard"] = guard
     job: host.Job | None = None
@@ -260,15 +260,11 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
     normal = False
 
     def precheck(force: bool = False) -> None:
-        nonlocal last_sample, last_net
+        nonlocal last_sample
         now = time.monotonic()
         if force or now - last_sample >= .5:
             host.sample(output, guard, started, 270)
             last_sample = now
-        if force or now - last_net >= 15:
-            host.offline(guard)
-            last_net = time.monotonic()
-            host.sample(output, guard, started, 270)
 
     try:
         precheck(True)
@@ -276,7 +272,7 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
         # Record the scope of the authorized attempt before any worker launch.
         if mode == "capture":
             host.dump(output / "invocation.json", {"request": request, "preflight_sha256": preflight_pin,
-                      "digital_layer_declared_reliable": True, "offline_confirmed": True,
+                      "digital_layer_declared_reliable": True, "local_processing": True,
                       "personal_use_license_confirmed": True, "execution_authorized": True})
         with (output / "source.pdf").open("xb") as stream:
             stream.write(source)
@@ -295,7 +291,6 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
             host.sample(output, record["guard"], tick, limit)
 
         check_case()
-        host.offline(record["guard"])
         check_case()
         with (folder / "worker.log").open("xb") as log:
             env = host.worker_env(folder)
@@ -311,13 +306,12 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
                     "helper_sha256": report["helper_sha256"], "mode": mode}
             host.dump(folder / "job_gate.tmp", gate)
             (folder / "job_gate.tmp").rename(folder / "job_assigned.json")
-            host.wait_worker(proc, check_case, record["guard"])
+            host.wait_worker(proc, check_case)
             record["returncode"] = proc.returncode
             record["active_processes_at_return"] = job.active()
             host.require(record["active_processes_at_return"] == 0, "worker left active descendants")
             normal = True
         check_case()
-        host.offline(record["guard"])
         check_case()
         host.require(proc.returncode == 0, "worker returned nonzero")
         receipt_pin = _check_worker_result(folder, request, record, gate, mode)
@@ -376,10 +370,10 @@ def _run(config: MinerUConfiguration, request: dict[str, Any], source: bytes, ou
 
 
 def preflight_mineru(config: MinerUConfiguration, source: bytes, output: Path, *,
-                     digital_layer_declared_reliable: bool, offline_confirmed: bool) -> str:
+                     digital_layer_declared_reliable: bool, offline_confirmed: bool = False) -> str:
     """No SDK initialization or parse; the returned digest must be retained by the caller."""
-    host.require(digital_layer_declared_reliable is True and offline_confirmed is True,
-                 "explicit eligible digital profile and offline declaration required")
+    host.require(digital_layer_declared_reliable is True and type(offline_confirmed) is bool,
+                 "explicit eligible digital profile required")
     host.require_host()
     pin, receipt = _run(config, _request(config, source), source, output, "probe")
     host.require(receipt is None, "unexpected preflight receipt")
@@ -423,9 +417,9 @@ def extract_mineru(config: MinerUConfiguration, invocation: MinerUInvocation,
     No durable retry or recovery authority is created by this function.
     An uncertain/failed attempt must be preserved and reviewed by its caller.
     """
-    host.require(invocation.digital_layer_declared_reliable is True and invocation.offline_confirmed is True
+    host.require(invocation.digital_layer_declared_reliable is True and type(invocation.offline_confirmed) is bool
                  and invocation.personal_use_license_confirmed is True and invocation.execution_authorized is True,
-                 "explicit digital eligibility, offline, license and execution authorization required")
+                 "explicit digital eligibility, license and execution authorization required")
     host.require_host()
     request = _request(config, source)
     host.require(not invocation.output.is_relative_to(invocation.preflight)

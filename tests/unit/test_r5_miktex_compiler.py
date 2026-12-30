@@ -177,26 +177,6 @@ def test_exclusive_workspace(tmp_path, monkeypatch):
     assert marker.read_bytes() == b"preserve"
 
 
-def test_offline_rejection_before_worker(tmp_path, monkeypatch):
-    root = tmp_path / "new"
-    python = tmp_path / "python.exe"
-    python.write_bytes(b"synthetic interpreter")
-    monkeypatch.setattr(c.sys, "executable", str(python))
-    monkeypatch.setattr(c.host, "require_host", lambda: None)
-    monkeypatch.setattr(c, "_binaries", lambda path: None)
-    monkeypatch.setattr(c, "_guard", lambda *a, **k: None)
-
-    def reject(report):
-        raise RuntimeError("external network active")
-
-    monkeypatch.setattr(c.host, "offline", reject)
-    monkeypatch.setattr(c.host, "Job", lambda: pytest.fail("Job created"))
-    with pytest.raises(RuntimeError, match="network"):
-        c.materialize(*subject(), root, tmp_path / "pdflatex.exe")
-    assert json.loads((root / "supervision.json").read_bytes())["status"] == "STOPPED"
-    assert not (root / "work").exists()
-
-
 @pytest.mark.parametrize("fault", [None, "assign", "proof", "active", "close", "changed"])
 def test_supervised_materialization_closure(tmp_path, monkeypatch, fault):
     """Exercise the actual parent and pass shell with synthetic OS operations."""
@@ -211,7 +191,7 @@ def test_supervised_materialization_closure(tmp_path, monkeypatch, fault):
     monkeypatch.setattr(c, "_binaries", lambda path: None)
     monkeypatch.setattr(c, "_verify_resources", lambda path, required: None)
     monkeypatch.setattr(c, "_guard", lambda *a, **k: None)
-    monkeypatch.setattr(c.host, "offline", lambda report: None)
+    monkeypatch.setattr(c.host, "offline", lambda report: pytest.fail("unexpected network check"))
     events = []
     native_calls = []
     name = "Local\\R5-extraction-" + "a" * 32

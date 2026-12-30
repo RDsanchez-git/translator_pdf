@@ -221,12 +221,12 @@ def _operation_manifest(config: DocumentPipelineConfiguration, source: bytes, vo
     # Retain the byte identity of pre-selector article manifests.
     if config.document_class == "article":
         configuration.pop("document_class")
-    return json.dumps({"contract": "r5.document-operation.v1", "source": prep.sha(source),
+    return json.dumps({"contract": "r5.document-operation.v2", "source": prep.sha(source),
                        "configuration": configuration, "vocabulary": prep.sha(vocabulary),
                        "work": str(work), "destination": str(destination),
                        "scientific_problems": scientific_problems,
                        "scope": list(_STAGES) + ["delivery"],
-                       "digital_layer_declared_reliable": True, "offline_confirmed": True,
+                       "digital_layer_declared_reliable": True, "local_processing": True,
                        "personal_use_license_confirmed": True},
                       default=str, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
 
@@ -267,7 +267,7 @@ def run_configured_pdf(
     mode: Literal["start", "resume", "status"],
     execution_authorized: bool = False,
     digital_layer_declared_reliable: bool,
-    offline_confirmed: bool,
+    offline_confirmed: bool = False,
     personal_use_license_confirmed: bool,
     scientific_problems: tuple[str, ...] = (),
     observed_at: datetime | None = None,
@@ -283,7 +283,7 @@ def run_configured_pdf(
     _admit_configuration(config)
     require(mode in ("start", "resume", "status"), "invalid operation mode")
     require(mode == "status" or execution_authorized is True, "operation authorization required")
-    require(digital_layer_declared_reliable is True and offline_confirmed is True
+    require(digital_layer_declared_reliable is True and type(offline_confirmed) is bool
             and personal_use_license_confirmed is True, "operation eligibility declarations required")
     now = datetime.now(timezone.utc) if observed_at is None else observed_at
     require(isinstance(now, datetime) and now.utcoffset() == timedelta(0)
@@ -371,7 +371,7 @@ def run_configured_pdf(
             if not fresh(stage):
                 return result("READY")
             preflight_pin = preflight_mineru(config.extraction.resources, source, preflight,
-                                              digital_layer_declared_reliable=True, offline_confirmed=True)
+                                              digital_layer_declared_reliable=True)
             require(host.sha(preflight / "r5_native_summary.json") == preflight_pin, "preflight changed")
             retain(stage, (preflight_pin,))
         else:
@@ -389,7 +389,7 @@ def run_configured_pdf(
                 return result("READY")
             document = prepare_configured_pdf(
                 config, source, invocation=MinerUInvocation(capture, preflight, preflight_pin,
-                                                            True, True, True, True),
+                                                            True, False, True, True),
                 scientific_problems=scientific_problems)
             receipt_pin, aggregate_pin = document.evidence.receipt.sha256, host.sha(aggregate)
             require(prepare_capture_document(
@@ -423,9 +423,9 @@ def run_configured_pdf(
             request = translation_factory.supervision.measurement_request(
                 document, vocabulary_json, config.translation.resources)
             mandate = translation_factory.supervision._canonical({
-                "contract": "r5.t2.measurement-mandate.v1",
+                "contract": "r5.t2.measurement-mandate.v2",
                 "request": prep.sha(translation_factory.supervision._canonical(request)),
-                "offline_confirmed": True, "personal_use_license_confirmed": True,
+                "local_processing": True, "personal_use_license_confirmed": True,
                 "vocabulary_only_authorized": True, "generation_authorized": False})
             # This invocation already validated the immutable capture above, before the mandate.
             measured = translation_factory.measure_native_document(

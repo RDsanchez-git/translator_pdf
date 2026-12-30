@@ -1236,15 +1236,15 @@ def test_native_measurement_parent_requires_normal_closure(
     interpreter.touch()
     monkeypatch.setattr(sup.sys, "executable", str(interpreter))
     monkeypatch.setattr(sup.host, "require_host", lambda: None)
-    monkeypatch.setattr(sup.host, "offline", lambda report: None)
+    monkeypatch.setattr(sup.host, "offline", lambda report: pytest.fail("unexpected network check"))
     monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
     monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(free=50 * sup.host.GIB))
     monkeypatch.setattr(sup, "_pins", lambda: {"apps/lab/r5_t2_supervision.py": "a" * 64})
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     request = sup.measurement_request(document, vocabulary, resources)
     request_pin = prep.sha(sup._canonical(request))
-    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v1",
-                              "request": request_pin, "offline_confirmed": True,
+    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v2",
+                              "request": request_pin, "local_processing": True,
                               "personal_use_license_confirmed": True,
                               "vocabulary_only_authorized": True, "generation_authorized": False})
     mandate_pin = prep.sha(mandate)
@@ -1447,7 +1447,7 @@ def test_native_translation_integral_supervision(captured, document_measurements
     measurement, generation = tmp_path / "measure", tmp_path / "generate"
     monkeypatch.setattr(sup.sys, "executable", str(interpreter))
     monkeypatch.setattr(sup.host, "require_host", lambda: None)
-    monkeypatch.setattr(sup.host, "offline", lambda report: None)
+    monkeypatch.setattr(sup.host, "offline", lambda report: pytest.fail("unexpected network check"))
     monkeypatch.setattr(sup.host, "memory", lambda: (32 * sup.host.GIB, 16 * sup.host.GIB))
     monkeypatch.setattr(sup.shutil, "disk_usage", lambda p: SimpleNamespace(free=50 * sup.host.GIB))
     monkeypatch.setenv("SystemRoot", str(tmp_path))
@@ -1600,9 +1600,9 @@ def test_native_translation_integral_supervision(captured, document_measurements
 
     monkeypatch.setattr(sup.subprocess, "Popen", launch)
     request = sup.measurement_request(document, vocabulary, resources)
-    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v1",
+    mandate = sup._canonical({"contract": "r5.t2.measurement-mandate.v2",
                               "request": prep.sha(sup._canonical(request)),
-                              "offline_confirmed": True, "personal_use_license_confirmed": True,
+                              "local_processing": True, "personal_use_license_confirmed": True,
                               "vocabulary_only_authorized": True, "generation_authorized": False})
     measured = measure_native_document(config, document, vocabulary, measurement,
                                        mandate, prep.sha(mandate))
@@ -2880,7 +2880,7 @@ def test_common_operation_start_reentry_and_uncertainty(
     monkeypatch.setattr(factory, "reconcile_native_document", reconcile)
     monkeypatch.setattr(compiler, "materialize", materialize)
     monkeypatch.setattr(compiler, "readmit", readmit)
-    kwargs = dict(digital_layer_declared_reliable=True, offline_confirmed=True,
+    kwargs = dict(digital_layer_declared_reliable=True, offline_confirmed=False,
                   personal_use_license_confirmed=True, scientific_problems=document.scientific_problems,
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
