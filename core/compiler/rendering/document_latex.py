@@ -262,7 +262,7 @@ def _check_arguments(tokens: list[str], groups: dict[int, int]) -> None:
     for i, token in enumerate(tokens):
         if token in ("_", "^"):
             previous = after_script.get(i, "")
-            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", "~")
+            require(i > 0 and tokens[i - 1] not in ("{", "&", r"\\", "~", r"\quad")
                     and not tokens[i - 1].startswith(r"\begin{")
                     and token not in previous and i + 1 < len(tokens), "invalid math script")
             arg = tokens[i + 1]
@@ -311,10 +311,10 @@ def _math(value: str) -> str:
     while i < len(tokens):
         token = tokens[i]
         require(len(stack) <= 64, "math depth limit exceeded")
-        if token == "~":
-            # A tie is spacing, never an atom or the entire content of a group/cell.
+        if token in ("~", r"\quad"):
+            # A spacing token is whitespace, never an atom or the entire content of a group/cell.
             previous = tokens[i - 1] if i else ""
-            while i + 1 < len(tokens) and tokens[i + 1] == "~":
+            while i + 1 < len(tokens) and tokens[i + 1] in ("~", r"\quad"):
                 i += 1
             following = tokens[i + 1] if i + 1 < len(tokens) else ""
             require(not ((previous in ("", "{", "&", r"\\") or previous.startswith(r"\begin{"))
@@ -559,6 +559,8 @@ def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[s
         return rendered if prose_math else _math_connector(text, rendered)
     if kind == "link":
         return _url(text)
+    if kind == "literal" and text in ("{", "}"):
+        return LatexEscaper.escape(text)
     validate_text(text, prose=True)
     if kind in ("subscript", "superscript"):
         command = r"\textsubscript" if kind == "subscript" else r"\textsuperscript"
@@ -801,7 +803,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         if prepared.decision.action == "preserve":
             if block.role in ("header", "footer"):
                 continue
-            if block.role == "reference":
+            if block.role in ("reference", "footnote"):
                 _reference(block)
             elif block.role == "page_number":
                 validate_text("".join(s.text for s in block.spans), prose=True)
@@ -1045,7 +1047,9 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "reference":
+            if block.role == "footnote":
+                lines.append(r"{\footnotesize " + _reference(block) + r"\par}")
+            elif block.role == "reference":
                 lines.append(r"{\raggedright\noindent " + _reference(block) + r"\par}")
             elif block.role == "page_number":
                 literal = "".join(s.text for s in block.spans)

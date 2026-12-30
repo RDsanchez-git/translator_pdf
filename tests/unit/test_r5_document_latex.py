@@ -1879,3 +1879,53 @@ def test_run_in_prose_after_visual(subject, case):
     assert "\nTrabajo futuro.\\par" in tex
     with pytest.raises(ValueError, match="invalid run-in evidence"):
         prepare_observed_document(replace(observed, editorial=((caption.locator, "run_in", 0, "wrong"),)))
+
+
+def test_source_braces_are_protected_by_occurrence(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/a", "text", "Take {red} or "),
+                                        span("/b", "math", r"\{ x"),
+                                        span("/c", "text", " if blue}.")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    protected = [(p.kind, p.raw, p.selection.locator, p.selection.start, p.occurrence)
+                 for p in unit.pieces if p.kind != "text"]
+    assert protected == [("literal", "{", "/a", 5, 0), ("literal", "}", "/a", 9, 1),
+                         ("math", r"\{ x", "/b", 0, 2), ("literal", "}", "/c", 8, 3)]
+    obj = prepare_objective(unit)
+    assert "Take {v0}red{v1} or {v2} if blue{v3}." in obj.user_message
+    reply = "Tome {v0}rojo{v1} o {v2} si azul{v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    assert r"Tome \{rojo\} o \(\{ x\) si azul\}." in render_document(doc, (restored,), (obj.digest,))
+    for bad in (reply + "}", reply + "{v4}", reply.replace("{v1}", ""), reply.replace("{v0}", "{v1}")):
+        with pytest.raises(ValueError):
+            restore_objective(obj, bad, obj.digest)
+
+
+def test_single_math_note_stays_in_place_without_translation(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/a", "text", "Read."),))
+    formula = r"x < y \quad z > w"
+    note = block(1, "footnote", spans=(span("/b", "math", formula),))
+    evidence = replace(subject[0].evidence, blocks=(paragraph, note), assets=())
+    doc = prepare_observed_document(evidence)
+    assert doc.blocks[1].decision.action == "preserve"
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    restored = restore_objective(obj, "Lea.", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(formula) == 1 and tex.index("Lea.") < tex.index(formula)
+    mixed = replace(note, spans=(span("/c", "text", "See "), *note.spans))
+    with pytest.raises(ValueError, match="unsupported preserve"):
+        prepare(replace(evidence, blocks=(paragraph, mixed)), ("translate", "preserve"))
+    for value in (r"\input{x}", r"\quad", r"x^{\quad}", r"\quadruple x"):
+        unsafe = replace(note, spans=(span("/b", "math", value),))
+        with pytest.raises(ValueError):
+            validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(paragraph, unsafe))), 400)

@@ -355,6 +355,13 @@ def raised_word(text: str) -> tuple[str, str] | None:
     return (match[1], match[2]) if match else None
 
 
+def _math_note(block: ObservedBlock) -> bool:
+    return (block.role == "footnote" and block.parent is None and block.reported_continuation is not True
+            and block.asset_path is None and block.literal is None and len(block.spans) == 1
+            and block.spans[0].kind == "math" and not block.spans[0].styles
+            and block.spans[0].link_target is None and bool(block.spans[0].text.strip()))
+
+
 def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native_sha256: str,
                      reference_sha256: str, decisions: tuple[BlockDecision, ...],
                      problems: tuple[str, ...], scientific_problems: tuple[str, ...] = ()) -> PreparedDocument:
@@ -441,7 +448,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             code = (listing and not block.spans
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
-            require(not descendants and (code if listing else visual or folio or reference or block.locator in margins),
+            require(not descendants and (code if listing else visual or folio or reference
+                                         or _math_note(block) or block.locator in margins),
                     "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
@@ -475,7 +483,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             unit = prepare_block_unit(block, source_sha256=source_sha256, native_sha256=native_sha256,
                                       reference_sha256=reference_sha256, selection=selection,
                                       require_math=False, allow_literal_links=True, allow_literal_subscripts=True,
-                                      allow_inline_styles=True)
+                                      allow_inline_styles=True, protect_braces=True)
             if decision.action == "continue":
                 initial = prepared[leader].unit
                 if initial is None:
@@ -546,6 +554,8 @@ def prepare_observed_document(
             action = "continue"
         elif block.reported_continuation is True or index in candidates:
             action = "unresolved"
+        elif _math_note(block):
+            action = "preserve"
         elif block.role in _LINGUISTIC:
             action = "translate"
         elif block.role == "code" and block.asset_path is not None:
