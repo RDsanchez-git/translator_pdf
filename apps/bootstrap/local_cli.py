@@ -43,7 +43,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         sub.add_argument("--json", action="store_true", help="Salida JSON v1.")
         if name in ("start", "resume"):
             sub.add_argument("--one-batch", action="store_true",
-                             help="Procesar una tanda de hasta 64 efectos. Si quedan pendientes, continuar con resume.")
+                             help="Procesar una tanda de hasta 3060 tokens de entrada acumulados y 64 efectos. Continuar con resume.")
             sub.add_argument("--authorize", required=True, action="store_true",
                              help="Autorizar efectos locales de esta invocación.")
     args = parser.parse_args(argv)
@@ -246,7 +246,11 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
         if report["reason"] in _ADVICE:
-            report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
+            if result.stage == "generation" and result.state in ("READY", "NOT_STARTED"):
+                report["message"] = (_ADVICE[report["reason"]] +
+                    " Pausa antes de iniciar la tanda. Cuando haya recursos, continuá con resume.")
+            else:
+                report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
         elif report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":

@@ -301,6 +301,17 @@ class LocalApiTest(TestCase):
                 api.run_pdf(self.file, mode="status", one_batch=True)
             operation.assert_not_called()
 
+    def test_generation_pause_advice(self):
+        for reason, code in (("generation RAM reserve guard", "LOW_RAM"),
+                             ("generation commit guard", "LOW_COMMIT"),
+                             ("generation disk guard", "LOW_DISK")):
+            paused = api.pipeline.DocumentOperationResult("generation", "READY", reason=reason)
+            with patch.object(api.pipeline, "run_configured_pdf", return_value=paused):
+                report = self.invoke("resume", "--config", str(self.file), "--authorize")
+                self.assertEqual((report["exit_code"], report["reason"]), (3, code))
+                self.assertIn("resume", report["message"])
+                self.assertNotIn("No repitas", report["message"])
+
     def test_cli_parity_states_and_redaction(self):
         for mode, state, code in (("start", "DELIVERED", 0), ("status", "READY", 3),
                                   ("resume", "NOT_STARTED", 4), ("status", "BLOCKED", 5),

@@ -2734,7 +2734,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned"])
+@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned", "pressure"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2751,9 +2751,10 @@ def test_common_operation_start_reentry_and_uncertainty(
     measured = factory.supervision.admit_measurement(
         inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
     # Keep the original confirmed fixture separate from this fresh operation.
-    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned")
+    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned", "pressure")
     if batched:
-        monkeypatch.setattr(pipeline, "_BATCH_SIZE", 1)
+        # Exercise real token planning even for a two-request test document.
+        monkeypatch.setattr(pipeline, "_BATCH_TOKENS", max(json.loads(r[1])["input_tokens"] for r in measured))
     home = tmp_path / "operation-home"
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -2776,7 +2777,10 @@ def test_common_operation_start_reentry_and_uncertainty(
     reserved = []
     compiled = []
     real_confirm = effect.confirm_document
-    ram = [factory.host.GIB if interrupted == "retake" else 32 * factory.host.GIB]
+    from types import SimpleNamespace
+    ram = [32 * factory.host.GIB]
+    monkeypatch.setattr(factory.supervision.shutil, "disk_usage",
+                        lambda path: SimpleNamespace(free=50 * factory.host.GIB))
     monkeypatch.setattr(factory.host, "require_host", lambda: None)
     monkeypatch.setattr(factory.host, "memory", lambda: (ram[0], 16 * factory.host.GIB))
 
@@ -2816,6 +2820,10 @@ def test_common_operation_start_reentry_and_uncertainty(
         return measured
 
     def validate(folder, measurement, resources_arg, candidates):
+        # Simulate RAM dropping after successful admission but before Job creation.
+        if ((interrupted == "retake" and not (work / "generation.not-started.json").exists())
+                or (interrupted == "low" and reserved and not (work / "generation.000001.not-started.json").exists())):
+            ram[0] = factory.host.GIB
         assert folder == work / ("generation.000001" if reserved else "generation")
         assert measurement == work / "measurement"
         assert resources_arg == config.translation.resources and len(candidates) == len(objectives)
@@ -2841,6 +2849,8 @@ def test_common_operation_start_reentry_and_uncertainty(
         assert len(calls) == len(reservations)
         observed.extend(transports)
         reserved.extend(reservations)
+        if interrupted == "pressure" and len(reserved) == 1:
+            ram[0] = factory.supervision.server.RAM_INITIAL - 1
         if interrupted == "lost" and len(reserved) == 2:
             raise OSError("lost worker before closure")
         (folder / "supervision.json").write_bytes(generation_report)
@@ -2908,7 +2918,7 @@ def test_common_operation_start_reentry_and_uncertainty(
         with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
             result = pipeline.run_configured_pdf(
                 config, source, vocab, work, destination, mode=mode, execution_authorized=authorized,
-                progress=observe, one_batch=batched and interrupted != "serial" and mode != "status", **kwargs)
+                progress=observe, one_batch=batched and interrupted not in ("serial", "pressure") and mode != "status", **kwargs)
         assert progress[0] == ("preflight", 0, 0)
         assert result.progress_failed == (mode == "status")
         assert all(0 <= count <= total for _, count, total in progress)
@@ -2970,14 +2980,27 @@ def test_common_operation_start_reentry_and_uncertainty(
             assert [u.translation.state for u in first.uncertainties] == ["RECOVERED", "UNRESERVED"]
             assert events == expected
             before = _authority_snapshot()
-            assert run("status") == first and _authority_snapshot() == before
+            # status reports durable progress, not the transient reason for stopping.
+            assert run("status") == replace(first, reason="") and _authority_snapshot() == before
+            if interrupted == "pause":
+                with monkeypatch.context() as changed:
+                    changed.setattr(pipeline, "_BATCH_TOKENS", 3060)
+                    with pytest.raises(ValueError, match="subject differs"):
+                        run("resume", True)
+                assert events == expected and _authority_snapshot() == before
             if interrupted == "tamper":
                 (work / "generation/supervision.json").write_bytes(b"changed")
                 assert run("resume", True).state == "BLOCKED"
                 assert events == expected and _authority_snapshot() == before
                 return
+            if interrupted == "pressure":
+                assert first.reason == "generation RAM reserve guard"
+                paused = run("resume", True)
+                assert paused.state == "READY" and paused.reason == "generation RAM reserve guard"
+                assert events == expected and _authority_snapshot() == before
+                assert not any(work.glob("generation.000001*")) and run("status") == replace(first, reason="")
+                ram[0] = 32 * factory.host.GIB
             if interrupted == "low":
-                ram[0] = factory.host.GIB
                 assert run("resume", True).state == "NOT_STARTED"
                 assert run("status").state == "NOT_STARTED" and events == expected
                 ram[0] = 32 * factory.host.GIB
@@ -3222,3 +3245,36 @@ def test_batch_cannot_skip_or_replace_authority(configured_translation, case):
     with pytest.raises((ProtectedUnitError, FileNotFoundError)):
         effect.reserve_document(doc, measurements, vocab, mandates, selection=selected, batch=batch)
     assert _authority_snapshot() == before
+
+
+@pytest.mark.parametrize("costs,headings,ends", [
+    ([(2048,), (1012,)], (), [2]),
+    ([(2048,), (1013,)], (), [1, 2]),
+    ([(1800,), (900, 900)], (), [1, 3]),
+    ([(1700, 1700), (100,)], (), [1, 3]),
+    ([(34,)] * 65, (), [64, 65]),
+    ([(1400,), (1100,), (100,), (800,)], (2,), [2, 4]),
+    ([(1400,), (1000,), (100,), (800,)], (2,), [3, 4]),
+    ([(1400,), (1100,), (100,)], (2,), [3]),
+])
+def test_generation_budget_windows(costs, headings, ends):
+    from apps.bootstrap import document_pipeline as pipeline
+    plan = pipeline._generation_windows(tuple((cost, i in headings) for i, cost in enumerate(costs)))
+    flat = [n for unit in costs for n in unit]
+    assert [r.stop for r in plan] == ends
+    assert [i for r in plan for i in r] == list(range(len(flat)))
+    assert all(len(r) <= 64 and sum(flat[i] for i in r) <= 3060 for r in plan)
+
+
+@pytest.mark.parametrize("shortage", ["ram", "commit", "disk", "none"])
+def test_pause_before_reservation(tmp_path, monkeypatch, shortage):
+    from types import SimpleNamespace
+    from apps.lab import r5_t2_supervision as sup
+    (tmp_path / "record").write_bytes(b"abc")
+    monkeypatch.setattr(sup.host, "memory", lambda: (
+        sup.server.RAM_INITIAL - int(shortage == "ram"), 512 * sup.host.MIB - int(shortage == "commit")))
+    free = 11 * sup.host.GIB + 128 * sup.host.MIB + sup.SUMMARY_BYTES - 3 - int(shortage == "disk")
+    monkeypatch.setattr(sup.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
+    assert sup.generation_pause(tmp_path) == {
+        "ram": "generation RAM reserve guard", "commit": "generation commit guard",
+        "disk": "generation disk guard", "none": ""}[shortage]
