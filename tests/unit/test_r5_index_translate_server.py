@@ -38,7 +38,7 @@ def residence(tmp_path, monkeypatch):
     monkeypatch.setattr(server.host, "require_host", lambda: None)
     monkeypatch.setattr(server.host, "in_exact_job", lambda name: name == "job")
     monkeypatch.setattr(server.host, "memory", lambda: (server.RAM_INITIAL, 512 * server.host.MIB))
-    monkeypatch.setattr(server.host, "offline", lambda report: calls.append("offline"))
+    monkeypatch.setattr(server.host, "offline", lambda report: pytest.fail("unexpected network check"))
     monkeypatch.setattr(server, "no_other_engines", lambda report: calls.append("engines"))
     monkeypatch.setattr(runtime, "verify_resources", lambda r, check: (calls.append("pins"), check()))
     monkeypatch.setattr(server, "_port", lambda: 12345)
@@ -79,7 +79,7 @@ def test_one_residence_intentional_stop_and_redacted_command(residence, monkeypa
 
     args = (resources, folder, "job", report, lambda: None, consume)
     assert server.run_server(*args) == ("transport",)
-    assert calls == ["offline", "engines", "pins", "offline", "engines", "launch", "offline", "consume"]
+    assert calls == ["engines", "pins", "engines", "launch", "consume"]
     assert proc.terminated == proc.waited == 1
     assert report["server_stopped"] is report["intentional_server_termination"] is True
     assert report["server_returncode"] == 1

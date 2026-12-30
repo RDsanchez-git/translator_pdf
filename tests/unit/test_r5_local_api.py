@@ -91,7 +91,7 @@ class LocalApiTest(TestCase):
                 self.assertEqual(config.compiler, self.home / "tex/pdflatex.exe")
                 self.assertEqual(operation.call_args.kwargs, dict(
                     mode=mode, execution_authorized=mode != "status", digital_layer_declared_reliable=True,
-                    offline_confirmed=True, personal_use_license_confirmed=True,
+                    personal_use_license_confirmed=True,
                     scientific_problems=("second", "first")))
 
     def test_invalid_requests_never_dispatch(self):
@@ -102,7 +102,7 @@ class LocalApiTest(TestCase):
                                   ("font_size = 12", 'document_class = "report"'),
                                   ("font_size", "font_sizes"), ("2610", "true"),
                                   ("index-translate-9b-q8", "other"), ("mineru-basic-medium-txt", "other"),
-                                  ("offline_confirmed = true", ""), ("offline_confirmed = true", "offline_confirmed = 1"),
+                                  ("personal_use_license_confirmed = true", ""), ("offline_confirmed = true", "offline_confirmed = 1"),
                                   ("in.pdf", "../in.pdf"), ("work = \"work\"", 'work = "venv"'),
                                   ("out.pdf", "work/out.pdf"), ("out.pdf", "in.pdf"),
                                   ("manifest.json", "missing"), ("vocab.json", "absent"),
@@ -159,6 +159,122 @@ class LocalApiTest(TestCase):
                 item.write_bytes(original)
             launch.assert_not_called()
             self.assertEqual((work / "operation.json").read_bytes(), raw)
+
+    def test_split_resources(self):
+        before, after = JOB.split("[extraction]")
+        shared = [s for s in before.splitlines() if s.startswith(("compiler", "vocabulary"))]
+        machine = 'schema_version = 1\n' + "\n".join(shared) + "\n[extraction]" + after.split("[rendering]")[0]
+        job = 'resources = "machine.toml"\n' + "\n".join(
+            s for s in before.splitlines() if s not in shared) + "\n[rendering]" + after.split("[rendering]")[1]
+        expected = api._resolve(self.file, None)
+        inventory = self.home / "machine.toml"
+        inventory.write_text(machine)
+        self.file.write_text(job)
+        self.assertEqual(api._resolve(self.file, None), expected)
+        nested = self.home / "local"
+        nested.mkdir()
+        (nested / inventory.name).write_text(machine.replace('model = "', 'model = "' + self.home.as_posix() + "/"))
+        self.file.write_text(job.replace("machine.toml", "local/machine.toml"))
+        resolved = api._resolve(self.file, None)
+        self.assertEqual(resolved[2], nested / "vocab.json")
+        self.assertEqual(resolved[1], self.home / "in.pdf")
+        self.assertEqual(resolved[0].extraction.resources.venv, nested / "venv")
+        for bad, data in ((machine, shared[0]+"\n"+job), ('resources = "x"\n'+machine, job),
+                          (machine.replace("version = 1", "version = true"), job),
+                          (machine, job.replace("personal_use_license_confirmed = true", "personal_use_license_confirmed = false"))):
+            inventory.write_text(bad)
+            self.file.write_text(data)
+            with self.assertRaises(api.InputError):
+                api._resolve(self.file, None)
+
+    def test_resource_snapshot(self):
+        with patch.object(api.host, "require_host"), patch.object(api.host, "memory", return_value=(100, 20)), \
+                patch.object(api.shutil, "disk_usage", side_effect=[SimpleNamespace(free=30), OSError()]):
+            report = self.invoke("doctor", "--config", str(self.file))
+        self.assertEqual(report["available_bytes"], dict(ram=100, commit_headroom=20, work=30, destination=None))
+        self.assertEqual(report["network_policy"], "LOCAL_PROCESSING")
+        self.assertEqual(report["eligibility"], "UNVERIFIED")
+        self.assertEqual(report["recommended_available_ram_bytes"], 15 * 2**30)
+
+    def test_optional_legacy_declaration_and_informative_ram(self):
+        for declaration in ("", "offline_confirmed = false", "offline_confirmed = true"):
+            self.file.write_text(JOB.replace("offline_confirmed = true", declaration), encoding="utf-8")
+            with patch.object(api.pipeline, "run_configured_pdf") as operation:
+                api.run_pdf(self.file, mode="start", execution_authorized=True)
+                operation.assert_called_once()
+                self.assertNotIn("offline_confirmed", operation.call_args.kwargs)
+            with patch.object(api.host, "memory", return_value=(10 * 2**30, 2**30)), \
+                    patch.object(api.prep, "admitted_vocabulary"):
+                report = self.invoke("doctor", "--config", str(self.file))
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["recommended_available_ram_bytes"], 15 * 2**30)
+            self.assertEqual(report["available_bytes"]["ram"], 10 * 2**30)
+
+    def test_measurement_mandate_legacy_is_read_only(self):
+        from apps.lab import r5_t2_supervision as sup
+        request = {"synthetic": True}
+        common = {"request": api.prep.sha(sup._canonical(request)), "personal_use_license_confirmed": True,
+                  "vocabulary_only_authorized": True, "generation_authorized": False}
+        legacy = sup._canonical({**common, "contract": "r5.t2.measurement-mandate.v1",
+                                 "offline_confirmed": True})
+        with self.assertRaisesRegex(RuntimeError, "mandate differs"):
+            sup._admit_mandate(request, legacy, api.prep.sha(legacy))
+        sup._admit_mandate(request, legacy, api.prep.sha(legacy), closed=True)
+        current = sup._canonical({**common, "contract": "r5.t2.measurement-mandate.v2",
+                                  "local_processing": True})
+        sup._admit_mandate(request, current, api.prep.sha(current))
+        with self.assertRaisesRegex(RuntimeError, "mandate differs"):
+            sup._admit_mandate(request, current, api.prep.sha(legacy))
+
+    def test_worker_failure_controlled(self):
+        from apps.lab import r5_t2_supervision as sup
+
+        def fail(*args):
+            sup._require_memory("generation", 0, 512 * sup.host.MIB)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            sup._run_worker(fail, SimpleNamespace(folder=self.home, job="", request_pin="", mandate_pin=""))
+        minimum = 6 * sup.host.GIB + 128 * sup.host.MIB
+        sup._require_memory("generation", minimum, 512 * sup.host.MIB)
+        with self.assertRaisesRegex(RuntimeError, "commit guard"):
+            sup._require_memory("generation", minimum, 512 * sup.host.MIB - 1)
+        with self.assertRaisesRegex(RuntimeError, "RAM reserve guard"):
+            sup._require_memory("generation", minimum - 1, 512 * sup.host.MIB)
+        for code, active, mode, reason, category in (
+                (stop.exception.code, 0, "generation", "generation RAM reserve guard", "LOW_RAM"),
+                (1, 0, "generation", "generation abnormal return", "WORKER_FAILED"),
+                (None, 0, "probe", "measurement abnormal return", "WORKER_FAILED"),
+                (0, 1, "generation", "generation descendants active", "WORKER_ACTIVE")):
+            with self.assertRaisesRegex(RuntimeError, reason):
+                sup._require_worker_closed(code, active, mode)
+            result = api.pipeline.DocumentOperationResult("generation", "BLOCKED", reason=reason)
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual((row["exit_code"], row["reason"]), (5, category))
+            self.assertGreaterEqual(row["invocation_seconds"], 0)
+
+    def test_human_report(self):
+        out, err = io.StringIO(), io.StringIO()
+        artifact = SimpleNamespace(sha256="a"*64, size=123, pages_reported=1,
+                                   layout_warnings=(), pdf=self.home / "out.pdf")
+        compiled = SimpleNamespace(artifact=artifact, scientific_problems=(
+            "[R5-NUM-VALUE] /pages/2/blocks/9", "private"))
+        row = SimpleNamespace(translation=SimpleNamespace(state="RECOVERED"))
+        result = api.pipeline.DocumentOperationResult(
+            "delivery", "DELIVERED", (row,), compiled, stage_seconds=(("generation", 2.5),))
+        with redirect_stdout(out), redirect_stderr(err), patch.object(api, "run_pdf", return_value=result):
+            self.assertEqual(cli.main(["status", "--config", str(self.file)]), 0)
+        self.assertEqual(err.getvalue(), "")
+        for label in ("Traducción 2.500 s", "confirmados 1/1", "pág. 3, bloque 10", "LOCAL_REVIEW"):
+            self.assertIn(label, out.getvalue())
+        self.assertNotIn("private", out.getvalue())
+
+    def test_review_coordinates(self):
+        for prefix in ("[R5-NUM-VALUE] ", "Revisar leyenda compuesta como prosa en "):
+            warning = prefix + "/pages/2/blocks/9/content/1, /pages/3/blocks/0"
+            self.assertEqual(cli._scientific_view(warning)["locations"], [
+                dict(page=3, block=10, content=[2]), dict(page=4, block=1, content=[])])
+            self.assertEqual(cli._scientific_view(warning+" private"), {"code": "LOCAL_REVIEW"})
 
     def invoke(self, *args):
         out, err = io.StringIO(), io.StringIO()

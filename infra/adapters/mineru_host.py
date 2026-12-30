@@ -173,12 +173,12 @@ def offline(report: dict[str, Any]) -> None:
 
 
 def wait_worker(proc: subprocess.Popen[bytes], guard: Callable[[], None],
-                network_report: dict[str, Any]) -> None:
+                network_report: dict[str, Any] | None = None) -> None:
     """Wait for an already assigned worker; the caller owns validation and cleanup."""
     last_net = time.monotonic()
     while proc.poll() is None:
         guard()
-        if time.monotonic() - last_net >= 15:
+        if network_report is not None and time.monotonic() - last_net >= 15:
             offline(network_report)
             last_net = time.monotonic()
         time.sleep(.5)

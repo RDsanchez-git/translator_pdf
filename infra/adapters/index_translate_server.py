@@ -82,7 +82,6 @@ def run_server(
         precheck()
         ram, commit = host.memory()
         host.require(ram >= RAM_INITIAL and commit >= 512 * host.MIB, "initial memory guard")
-        host.offline(report)
         no_other_engines(report)
 
     initial()
@@ -139,16 +138,10 @@ def run_server(
                 host.require(status == 503, "health HTTP differs")
                 time.sleep(.5)
             report["load_seconds"] = time.monotonic() - launched
-            host.offline(report)
-            last_offline = time.monotonic()
 
             def live_check() -> None:
-                nonlocal last_offline
                 precheck()
                 host.require(proc is not None and proc.poll() is None, "server lost")
-                if time.monotonic() - last_offline >= 15:
-                    host.offline(report)
-                    last_offline = time.monotonic()
 
             live_check()
             observed = consume(port, key, live_check, stop)

@@ -110,12 +110,20 @@ def measurement_request(document: PreparedDocument, vocabulary: bytes,
             "python": str(Path(sys.executable).absolute()), "code": _pins()}
 
 
-def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str) -> None:
-    host.require(prep.sha(mandate) == pin and mandate == _canonical({
-        "contract": "r5.t2.measurement-mandate.v1", "request": prep.sha(_canonical(request)),
-        "offline_confirmed": True, "personal_use_license_confirmed": True,
-        "vocabulary_only_authorized": True, "generation_authorized": False,
-    }), "measurement mandate differs")
+def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str, *, closed: bool = False) -> None:
+    common = {"request": prep.sha(_canonical(request)), "personal_use_license_confirmed": True,
+              "vocabulary_only_authorized": True, "generation_authorized": False}
+    current = _canonical({**common, "contract": "r5.t2.measurement-mandate.v2",
+                          "local_processing": True})
+    legacy = _canonical({**common, "contract": "r5.t2.measurement-mandate.v1",
+                         "offline_confirmed": True})
+    host.require(prep.sha(mandate) == pin and (mandate == current or (closed and mandate == legacy)),
+                 "measurement mandate differs")
+
+
+def _require_memory(stage: str, ram: int, commit: int) -> None:
+    host.require(ram >= 6 * host.GIB + 128 * host.MIB, stage + " RAM reserve guard")
+    host.require(commit >= 512 * host.MIB, stage + " commit guard")
 
 
 def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start: float) -> None:
@@ -134,8 +142,7 @@ def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start:
             used += info.st_size
     total = request["snapshot_bytes"] + request["vocabulary_bytes"] + OUTPUT_BYTES
     host.require(used <= total, "measurement workspace guard")
-    host.require(ram >= 6 * host.GIB + 128 * host.MIB and commit >= 512 * host.MIB,
-                 "measurement memory guard")
+    _require_memory("measurement", ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + total - used + SUMMARY_BYTES,
                  "measurement disk guard")
     host.require(time.monotonic() - start < LIMIT, "measurement preventive deadline")
@@ -173,15 +180,10 @@ def _worker(folder: Path, job_name: str, request_pin: str, mandate_pin: str) -> 
     document, vocabulary = _inputs(folder, request)
     resources = _resources(request)
     report: dict[str, Any] = {}
-    last_net = 0.0
 
     def check() -> None:
-        nonlocal last_net
         host.require(host.in_exact_job(job_name), "measurement lost Job")
         _guard(folder, request, report, tick)
-        if time.monotonic() - last_net >= 15:
-            host.offline(report)
-            last_net = time.monotonic()
 
     check()
     runtime.verify_resources(resources, check)
@@ -264,6 +266,39 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
     return result
 
 
+# Private subprocess protocol. A code only explains a failure, never proves
+# whether an effect started. Retain the original traceback in the local log.
+_WORKER_ERRORS = {
+    19001: "generation RAM reserve guard", 19002: "initial memory guard",
+    19003: "generation commit guard", 19004: "measurement disk guard",
+    19005: "generation disk guard", 19006: "measurement workspace guard",
+    19007: "generation workspace guard", 19008: "measurement preventive deadline",
+    19009: "generation preventive deadline", 19010: "external network active or unknown",
+    19011: "other identifiable inference engine running",
+    19012: "initial vocabulary RAM guard",
+    19013: "measurement RAM reserve guard", 19014: "measurement commit guard",
+    19015: "RAM reserve guard", 19016: "commit guard",
+}
+
+
+def _run_worker(worker: Callable[[Path, str, str, str], None], args: argparse.Namespace) -> None:
+    try:
+        worker(args.folder, args.job, args.request_pin, args.mandate_pin)
+    except RuntimeError as exc:
+        for code, reason in _WORKER_ERRORS.items():
+            if exc.args == (reason,):
+                import traceback
+                traceback.print_exc()
+                raise SystemExit(code) from exc
+        raise
+
+
+def _require_worker_closed(code: int | None, active: int, mode: str) -> None:
+    stage = "measurement" if mode == "probe" else "generation"
+    host.require(active == 0, stage + " descendants active")
+    host.require(code == 0, _WORKER_ERRORS.get(code if code is not None else -1, stage + " abnormal return"))
+
+
 def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request: dict[str, Any],
                inputs: tuple[tuple[str, bytes], ...], mandate_pin: str, start: float,
                mode: str, status: str, guard: Callable[[dict[str, Any], float], None],
@@ -278,7 +313,6 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
     normal = False
     try:
         guard(report["guard"], start)
-        host.offline(report["guard"])
         request_raw = _canonical(request)
         request_pin = prep.sha(request_raw)
         for name, data in inputs:
@@ -299,11 +333,10 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
                     "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
-            host.wait_worker(proc, lambda: guard(report["guard"], start), report["guard"])
+            host.wait_worker(proc, lambda: guard(report["guard"], start))
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
-            host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
-                         "measurement abnormal return")
+            _require_worker_closed(proc.returncode, report["active_processes_at_return"], mode)
         host.verify_proof(host.load(folder / "job_membership.json"), gate)
         host.require(host.load(folder / "job_assigned.json") == gate, "measurement gate changed")
         for name, data in inputs:
@@ -311,7 +344,6 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
         host.require(request["code"] == _pins(), "supervision code changed")
         result = validate(request_pin, mandate_pin)
         guard(report["guard"], start)
-        host.offline(report["guard"])
         guard(report["guard"], start)
         report["log_sha256"] = host.sha(folder / "worker.log")
         report["result_sha256"] = host.sha(folder / "worker_result.json")
@@ -353,7 +385,7 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
     request = _closed_request(request_raw, measurement_request(document, vocabulary, resources))
     mandate = _read(folder / "mandate.json", OUTPUT_BYTES)
     mandate_pin = prep.sha(mandate)
-    _admit_mandate(request, mandate, mandate_pin)
+    _admit_mandate(request, mandate, mandate_pin, closed=True)
     gate = host.load(folder / "job_assigned.json")
     host.require(gate["mode"] == "probe" and gate["helper_sha256"] == request["code"]["apps/lab/r5_t2_supervision.py"],
                  "measurement gate differs")
@@ -384,8 +416,7 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
     ram, commit = host.memory()
     disk = shutil.disk_usage(folder).free
     host.require(used <= limit - SUMMARY_BYTES, "generation workspace guard")
-    host.require(ram >= 6 * host.GIB + 128 * host.MIB and commit >= 512 * host.MIB,
-                 "generation memory guard")
+    _require_memory("generation", ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + limit - used + SUMMARY_BYTES,
                  "generation disk guard")
     host.require(time.monotonic() - start < 21600, "generation preventive deadline")
@@ -608,4 +639,4 @@ if __name__ == "__main__":
     parser.add_argument("--generation", action="store_true")
     args = parser.parse_args()
     worker = _generation_worker if args.generation else _worker
-    worker(args.folder, args.job, args.request_pin, args.mandate_pin)
+    _run_worker(worker, args)

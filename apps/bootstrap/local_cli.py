@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from collections import Counter
 from typing import Any, NoReturn
 
@@ -38,7 +39,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     ):
         sub = commands.add_parser(name, help=description, description=description, allow_abbrev=False)
         sub.add_argument("--config", required=name != "profiles", metavar="TOML", action="append",
-                         help="Archivo de trabajo v1. Rutas relativas al archivo.")
+                         help="Trabajo v1. Podés separar los recursos con resources = \"equipo.toml\". Rutas relativas al archivo que las declara.")
         sub.add_argument("--json", action="store_true", help="Salida JSON v1.")
         if name in ("start", "resume"):
             sub.add_argument("--authorize", required=True, action="store_true",
@@ -62,6 +63,88 @@ _COVERAGE_LABELS = {
 }
 
 
+_STAGE_NAMES = {"preflight": "Admisión", "capture": "Extracción", "measurement": "Medición",
+                "generation": "Traducción", "compilation": "Composición y compilación", "delivery": "Entrega"}
+
+
+def _show_progress(stage: str, confirmed: int, total: int) -> None:
+    label = _STAGE_NAMES[stage]
+    if total:
+        label += f" · efectos de traducción confirmados {confirmed}/{total}"
+    print(label, file=sys.stderr, flush=True)
+
+
+_GUARDS = {
+    "initial vocabulary RAM guard": "LOW_RAM",
+    "RAM reserve guard": "LOW_RAM", "commit guard": "LOW_COMMIT",
+    "disk reserve guard": "LOW_DISK", "workspace preventive guard": "WORKSPACE_LIMIT",
+    "preventive deadline": "DEADLINE", "compilation deadline": "DEADLINE",
+    "initial memory guard": "MEMORY_LIMIT",
+    "external network active or unknown": "NETWORK_UNVERIFIED",
+    "other identifiable inference engine running": "OTHER_ENGINE",
+    **{stage + " " + suffix: code for stage in ("measurement", "generation", "compilation")
+       for suffix, code in (("RAM reserve guard", "LOW_RAM"), ("commit guard", "LOW_COMMIT"),
+                            ("memory guard", "MEMORY_LIMIT"), ("disk guard", "LOW_DISK"),
+                            ("workspace guard", "WORKSPACE_LIMIT"), ("preventive deadline", "DEADLINE"),
+                            ("abnormal return", "WORKER_FAILED"), ("descendants active", "WORKER_ACTIVE"))},
+}
+_ADVICE = {
+    "LOW_RAM": "RAM disponible insuficiente. Consultá doctor.",
+    "LOW_COMMIT": "Margen de memoria comprometida insuficiente. Consultá doctor.",
+    "MEMORY_LIMIT": "RAM o margen de memoria comprometida insuficiente. Consultá doctor.",
+    "LOW_DISK": "Espacio insuficiente en el volumen de trabajo. Consultá doctor.",
+    "WORKSPACE_LIMIT": "El expediente alcanzó el límite de almacenamiento de la etapa.",
+    "DEADLINE": "Se alcanzó el límite preventivo de tiempo de la etapa.",
+    "NETWORK_UNVERIFIED": "Un expediente anterior registró un problema de conectividad. Revisá su versión.",
+    "OTHER_ENGINE": "Se detectó otro motor de inferencia activo.",
+    "WORKER_FAILED": "El proceso terminó con error. Revisá el registro local de la etapa.",
+    "WORKER_ACTIVE": "El proceso dejó descendientes activos. Verificá el cierre local.",
+    "UNRESOLVED_TRANSLATION": "Hay efectos de traducción sin resolver.",
+}
+
+_REVIEW_CODES = {
+    "Revisar prosa recuperada de leyenda": "CAPTION_CONTINUATION",
+    "Revisar leyenda compuesta como prosa": "CAPTION_PROSE",
+    "Revisar matemática con glifo sin mapa preservada como imagen": "MATH_IMAGE",
+    "Revisar discrepancia matemática preservada como imagen": "MATH_IMAGE",
+    "Revisar discrepancia matemática sin recorte seguro": "MATH_REVIEW",
+    "Revisar matemática con glifo sin mapa sin recorte seguro": "MATH_REVIEW",
+    "Revisar delimitador matemático sin ancla única": "MATH_ANCHOR",
+    "Revisar posible llamada dentro de matemática": "NOTE_MARKER",
+    "Revisar orden de ecuación y prosa": "READING_ORDER",
+    "Verificar elemento marginal sin corroboración": "MARGIN",
+    "Posible leyenda fuera de su función": "CAPTION_ROLE",
+    "Posible título dentro de una leyenda": "CAPTION_TITLE",
+    "Tipo de leyenda y grupo en conflicto": "CAPTION_TYPE",
+    "Varios identificadores visuales": "VISUAL_IDS",
+    "Identificador visual compartido entre grupos": "SHARED_VISUAL_ID",
+}
+_QUALITY = re.compile(r"\[(R5-(?:NUM-(?:RELATION|COUNT|ORDER|FORMAT|SIGN|UNIT|VALUE|PRECISION)"
+                      r"|PROSE-(?:MARKUP|COPY|REPEAT|POSSIBLE_OMISSION|POSSIBLE_ADDITION)"
+                      r"|POLARITY-(?:NEGATION|OPPOSITE)))\] (.+)")
+_COORDINATES = re.compile(r"/pages/([0-9]{1,9})/blocks/([0-9]{1,9})((?:/content/[0-9]{1,9})*)")
+
+
+def _scientific_view(notice: str) -> dict[str, Any]:
+    """Never render arbitrary scientific_problems supplied by the operator."""
+    unknown = {"code": "LOCAL_REVIEW"}
+    message, _, location = notice.rpartition(" en ")
+    code = _REVIEW_CODES.get(message)
+    quality = _QUALITY.fullmatch(notice)
+    if quality:
+        code, location = quality.groups()
+    if not code:
+        return unknown
+    locations = []
+    for part in location.split(", "):
+        match = _COORDINATES.fullmatch(part)
+        if not match:
+            return unknown
+        locations.append({"page": int(match[1])+1, "block": int(match[2])+1,
+                          "content": [int(i)+1 for i in re.findall("[0-9]+", match[3])]})
+    return {"code": code, "locations": locations}
+
+
 def _coverage_view(coverage: CoverageReport) -> dict[str, Any]:
     if coverage.state == "FAILED":
         return {"state": "FAILED", "code": "R5-COV-009"}
@@ -71,8 +154,7 @@ def _coverage_view(coverage: CoverageReport) -> dict[str, Any]:
             raise ValueError("unknown coverage notice")
         row: dict[str, Any] = {"code": item.code, "page": item.page, "count": item.count}
         # Numeric coordinates only. Never print a provider locator or source text.
-        match = re.fullmatch(r"/pages/([0-9]{1,9})/blocks/([0-9]{1,9})((?:/content/[0-9]{1,9})*)",
-                             item.locator or "")
+        match = _COORDINATES.fullmatch(item.locator or "")
         if match and int(match[1])+1 == item.page:
             row["block"] = int(match[2])+1
             if match[3]:
@@ -117,16 +199,22 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         ok = all(v in ("PRESENT", "COMPATIBLE", "EXISTS", "ABSENT", "UNCHECKED")
                  for v in report["checks"].values())
         return (0 if ok else 1), {**report, "message": (
-            "Inventario local. Elegibilidad, integridad completa y desconexión sin verificar."
+            "Inventario local. Elegibilidad e integridad completa sin verificar."
             if ok else "Revisá los recursos indicados. Elegibilidad sin verificar.")}
-    result = api.run_pdf(args.config, mode=args.command,
-                         execution_authorized=getattr(args, "authorize", False))
+    started = time.monotonic()
+    result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
+                         progress=None if args.json or args.command == "status" else _show_progress)
     code, message = _STATES[result.state]
     report = {"state": result.state, "stage": result.stage, "message": message,
               "translation_states": dict(Counter(u.translation.state for u in result.uncertainties)),
               "observations": len(result.observations), "has_reason": bool(result.reason)}
+    report["invocation_seconds"] = round(time.monotonic() - started, 3)
+    report["stage_seconds"] = {name: round(seconds, 3) for name, seconds in result.stage_seconds}
+    if result.progress_failed:
+        report["progress_unavailable"] = True
     if result.reason:
         report["reason"] = {
+            **_GUARDS,
             "[R5-COV-009] capture inspection failed": "COVERAGE_FAILED",
             "generation RAM guard before Job": "LOW_RAM",
             "generation RAM guard not remediated": "LOW_RAM",
@@ -152,7 +240,9 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "unsupported locator/anchor/continuation": "UNSUPPORTED_STRUCTURE",
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
-        if report["reason"] == "MISSING_CONFIRMATION":
+        if report["reason"] in _ADVICE:
+            report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
+        elif report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":
             report["message"] = "El compilador informó caracteres ausentes. Conservá el expediente."
@@ -173,6 +263,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             report["layout_warnings"] = list(pdf.layout_warnings)
             report["message"] = message + " Revisá la composición del PDF antes de usarlo."
         report["scientific_warnings"] = len(result.compiled.scientific_problems)
+        report["scientific_details"] = [_scientific_view(w) for w in result.compiled.scientific_problems]
         if result.state == "DELIVERED":
             report["destination"] = "config.destination" if args.json else str(pdf.pdf)
     if result.coverage is not None:
@@ -219,6 +310,31 @@ def main(argv: list[str] | None = None) -> int:
         for name, value in report.items():
             if name == "coverage" and isinstance(value, dict):
                 _print_coverage(value, stream)
+            elif name == "scientific_details" and isinstance(value, list):
+                for row in value:
+                    places = [f"pág. {loc['page']}, bloque {loc['block']}" +
+                              "".join(f".{c}" for c in loc["content"]) for loc in row.get("locations", ())]
+                    print(f"[{row['code']}]", " · ".join(places) or "Revisá el expediente local.", file=stream)
+            elif name == "invocation_seconds":
+                print(f"Duración de esta operación {value:.3f} s", file=stream)
+            elif name == "stage_seconds" and isinstance(value, dict):
+                for stage, seconds in value.items():
+                    print(f"  {_STAGE_NAMES.get(stage, stage)} {seconds:.3f} s", file=stream)
+            elif name == "network_policy":
+                print("Procesamiento local con o sin Internet.", file=stream)
+            elif name == "translation_states" and isinstance(value, dict):
+                print(f"Efectos de traducción confirmados {value.get('RECOVERED', 0)}/{sum(value.values())}",
+                      file=stream)
+                for state, count in value.items():
+                    if state != "RECOVERED":
+                        print(f"  {state} {count}", file=stream)
+            elif name == "recommended_available_ram_bytes":
+                print("RAM disponible recomendada (orientativa): 15 GiB. Las guardas de admisión siguen vigentes.", file=stream)
+            elif name == "available_bytes" and isinstance(value, dict):
+                for key, label in (("ram", "RAM"), ("commit_headroom", "Margen de compromiso"),
+                                   ("work", "Disco de trabajo"), ("destination", "Disco de destino")):
+                    amount = value[key]
+                    print(label, "sin medición" if amount is None else f"{amount / 2**30:.2f} GiB libres", file=stream)
             elif name != "message":
                 print(name, json.dumps(value, ensure_ascii=True) if isinstance(value, dict) else value,
                       file=stream)
