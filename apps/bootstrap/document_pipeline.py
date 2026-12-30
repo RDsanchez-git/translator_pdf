@@ -4,13 +4,15 @@ Independent capture, measurement, mandate, composition and closure pins are
 supplied by the trusted caller. Missing or inconsistent evidence never grants
 permission to repeat an effect.
 """
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
 import sys
+import time
 from typing import Literal
+from collections.abc import Callable
 from os.path import abspath
 from pathlib import Path
 
@@ -177,6 +179,9 @@ class DocumentOperationResult:
     reason: str = ""
     observations: tuple[translation_factory.RecoveredTranslation, ...] = ()
     coverage: CoverageReport | None = None
+    # Invocation diagnostics are not part of the identity of a recovered operation.
+    stage_seconds: tuple[tuple[str, float], ...] = field(default=(), compare=False)
+    progress_failed: bool = field(default=False, compare=False)
 
 
 _STAGES = ("preflight", "capture", "measurement", "generation", "compilation")
@@ -267,6 +272,7 @@ def run_configured_pdf(
     scientific_problems: tuple[str, ...] = (),
     observed_at: datetime | None = None,
     escalate_after_seconds: int = 3600,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> DocumentOperationResult:
     """Common development operation. Trusted serial caller; never retry an uncertain effect.
 
@@ -311,10 +317,28 @@ def run_configured_pdf(
 
     coverage: CoverageReport | None = None
 
+    starts: dict[str, float] = {}
+    progress_failed = False
+
+    def notify() -> None:
+        # The only source of counts is the same authority used for recovery.
+        nonlocal progress, progress_failed
+        starts.setdefault(stage, time.monotonic())
+        if progress is not None:
+            try:
+                progress(stage, sum(u.translation.state == "RECOVERED" for u in uncertainties),
+                         len(uncertainties))
+            except Exception:
+                # A failed display must not interrupt custody or cause a retry.
+                progress_failed = True
+                progress = None
+
     def result(state: OperationState, compiled: CompiledDocument | None = None, *,
                reason: str = "") -> DocumentOperationResult:
+        ends = [*starts.values()][1:] + [time.monotonic()]
+        times = tuple((key, end - starts[key]) for key, end in zip(starts, ends, strict=True))
         return DocumentOperationResult(stage, state, uncertainties, compiled, reason, observations,
-                                       coverage=coverage)
+                                       coverage=coverage, stage_seconds=times, progress_failed=progress_failed)
 
     def retain(name: str, pins: tuple[str, ...], selection: tuple[str, ...] | None = None) -> None:
         effect._write_receipt(_operation_marker(work, name),
@@ -340,6 +364,7 @@ def run_configured_pdf(
             escalate_after_seconds=escalate_after_seconds)
 
     try:
+        notify()
         preflight = work / "preflight"
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
@@ -354,6 +379,7 @@ def run_configured_pdf(
             require(host.sha(preflight / "r5_native_summary.json") == preflight_pin, "preflight changed")
 
         stage = "capture"
+        notify()
         capture = work / stage
         aggregate = capture / "r5_native_summary.json"
         case = capture / "document"
@@ -388,6 +414,7 @@ def run_configured_pdf(
         _validate_inputs(config, document)
 
         stage = "measurement"
+        notify()
         measurement = work / stage
         existing = _load_operation_confirmation(work, binding, stage)
         if existing is None:
@@ -414,6 +441,7 @@ def run_configured_pdf(
                 config.translation, document, vocabulary_json, measurement, measurement_pin)
 
         stage = "generation"
+        notify()
         generation = work / stage
         requests = effect.authority_requests(document, measured, vocabulary_json)
         require(bool(requests), "no admitted translation objectives")
@@ -459,6 +487,7 @@ def run_configured_pdf(
                 translation_factory.reconcile_native_document(
                     *observation_args, generation, generation_pin, selection=selection)
                 uncertainties = record()
+        notify()
         states = tuple(u.translation.state for u in uncertainties)
         if any(s in ("UNKNOWN", "BLOCKED") for s in states):
             state: Literal["BLOCKED", "UNKNOWN"] = "BLOCKED" if "BLOCKED" in states else "UNKNOWN"
@@ -505,6 +534,7 @@ def run_configured_pdf(
                 "translation not fully confirmed")
 
         stage = "compilation"
+        notify()
         composition = compose_configured_pdf(config, document, vocabulary_json, measurement,
                                              measurement_pin, mandates)
         workspace = work / stage
@@ -524,6 +554,7 @@ def run_configured_pdf(
             compiled = recover_compiled_document(composition, composition.composition_digest,
                                                   workspace, compilation_pin)
         stage = "delivery"
+        notify()
         if active:
             delivered = publish_compiled_document(composition, composition.composition_digest,
                                                   workspace, compilation_pin, destination)

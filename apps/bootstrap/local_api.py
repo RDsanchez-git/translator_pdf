@@ -4,9 +4,10 @@ from __future__ import annotations
 import ctypes
 import json
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import metadata
 import os
+import shutil
 import threading
 import tomllib
 from dataclasses import replace
@@ -155,6 +156,20 @@ def inspect_local(config_file: str | Path | None = None, *, doctor: bool = False
         except RuntimeError:
             checks["host"] = "NEEDS_WIN64_PYTHON_3.11.9"
         checks["pypdfium2"] = _pdfium()
+        capacity: dict[str, int | None] = {"ram": None, "commit_headroom": None}
+        if checks["host"] == "COMPATIBLE":
+            try:
+                capacity["ram"], capacity["commit_headroom"] = host.memory()
+            except (OSError, RuntimeError, AttributeError):
+                checks["memory"] = "UNAVAILABLE"
+        for role, parent in (("work", work.parent), ("destination", destination.parent)):
+            try:
+                capacity[role] = shutil.disk_usage(parent).free
+            except OSError:
+                capacity[role] = None
+                checks[role + "_space"] = "UNAVAILABLE"
+        report["available_bytes"] = capacity
+        report["network_policy"] = "DISCONNECTED_REQUIRED"
         for name, path in (("source", source), ("vocabulary", vocab)):
             try:
                 if not host.plain(path).is_file():
@@ -176,6 +191,25 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
         raise InputError("config: parent traversal")
     file = file.absolute()
     data = tomllib.loads(read_regular(file).decode("utf-8"))
+    def path(value: Any, base: Path = file) -> Path:
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise InputError("expected a nonempty path")
+        p = Path(value)
+        if ".." in p.parts or (p.anchor and not p.is_absolute()):
+            raise InputError("ambiguous resource or operation path")
+        return base.parent / p
+
+    # Optional separate machine inventory. No overlays, nesting or ambient lookup.
+    resources = file
+    if "resources" in data:
+        resources = path(data.pop("resources"))
+        inventory = tomllib.loads(read_regular(resources).decode("utf-8"))
+        _table(inventory, "resources", {"schema_version", "vocabulary", "compiler",
+                                       "extraction", "translation"})
+        version = inventory.pop("schema_version")
+        if type(version) is not int or version != 1 or inventory.keys() & data.keys():
+            raise InputError("incompatible or overlapping resources")
+        data.update(inventory)
     problems = data.pop("scientific_problems", [])
     defaults = data.pop("rendering", {})
     _table(data, "config", {"schema_version", "source", "vocabulary", "work", "destination",
@@ -196,27 +230,19 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
     if type(ex["preventive_seconds"]) is not int:
         raise InputError("extraction.preventive_seconds: expected integer")
 
-    def path(value: Any) -> Path:
-        if not isinstance(value, str) or not value.strip() or "\x00" in value:
-            raise InputError("expected a nonempty path")
-        p = Path(value)
-        if ".." in p.parts or (p.anchor and not p.is_absolute()):
-            raise InputError("ambiguous resource or operation path")
-        return file.parent / p
-
     config = pipeline.DocumentPipelineConfiguration(
         DocumentExtractionConfiguration(ExtractionProviderId.MINERU, ex["profile"],
-            MinerUConfiguration(path(ex["venv"]), path(ex["model_root"]), ex["preventive_seconds"])),
+            MinerUConfiguration(path(ex["venv"], resources), path(ex["model_root"], resources), ex["preventive_seconds"])),
         DocumentTranslationConfiguration(TranslationProviderId.INDEX_TRANSLATE, prep.profile_digest(),
-            runtime.IndexTranslateResources(path(tr["binroot"]), path(tr["model"]), path(tr["runtime_manifest"]))),
-        compiler=path(data["compiler"]))
+            runtime.IndexTranslateResources(path(tr["binroot"], resources), path(tr["model"], resources), path(tr["runtime_manifest"], resources))),
+        compiler=path(data["compiler"], resources))
     config = _presentation(config, defaults)
     if rendering is not None:
         config = _presentation(config, rendering)
     work, destination = path(data["work"]), path(data["destination"])
     pipeline._operation_paths(config, work, destination)
-    source, vocab = path(data["source"]), path(data["vocabulary"])
-    for item in (file, source, vocab):
+    source, vocab = path(data["source"]), path(data["vocabulary"], resources)
+    for item in (file, resources, source, vocab):
         if item.is_relative_to(work) or item == destination:
             raise InputError("operation overlaps input")
     return config, source, vocab, work, destination, declarations, tuple(problems)
@@ -224,7 +250,8 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
 
 def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume"],
             execution_authorized: bool = False,
-            rendering: dict[str, Any] | None = None) -> pipeline.DocumentOperationResult:
+            rendering: dict[str, Any] | None = None,
+            progress: Callable[[str, int, int], None] | None = None) -> pipeline.DocumentOperationResult:
     """Delegate once. No background execution, retries, printing or stored permission."""
     if mode not in ("start", "status", "resume"):
         raise InputError("unknown mode")
@@ -250,11 +277,12 @@ def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume
                 raise
             except (OSError, ValueError, RuntimeError, TypeError, OverflowError) as exc:
                 raise InputError(str(exc)) from exc
+            options: dict[str, Any] = {} if progress is None else {"progress": progress}
             return pipeline.run_configured_pdf(
                 config, pdf, vocabulary, work, destination, mode=mode,
                 execution_authorized=execution_authorized, scientific_problems=problems,
                 digital_layer_declared_reliable=declarations["digital_layer_declared_reliable"],
                 offline_confirmed=declarations["offline_confirmed"],
-                personal_use_license_confirmed=declarations["personal_use_license_confirmed"])
+                personal_use_license_confirmed=declarations["personal_use_license_confirmed"], **options)
     finally:
         _SERIAL.release()

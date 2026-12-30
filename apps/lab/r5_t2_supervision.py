@@ -118,6 +118,11 @@ def _admit_mandate(request: dict[str, Any], mandate: bytes, pin: str) -> None:
     }), "measurement mandate differs")
 
 
+def _require_memory(ram: int, commit: int) -> None:
+    host.require(ram >= 6 * host.GIB + 128 * host.MIB, "RAM reserve guard")
+    host.require(commit >= 512 * host.MIB, "commit guard")
+
+
 def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start: float) -> None:
     ram, commit = host.memory()
     disk = shutil.disk_usage(folder).free
@@ -134,8 +139,7 @@ def _guard(folder: Path, request: dict[str, Any], report: dict[str, Any], start:
             used += info.st_size
     total = request["snapshot_bytes"] + request["vocabulary_bytes"] + OUTPUT_BYTES
     host.require(used <= total, "measurement workspace guard")
-    host.require(ram >= 6 * host.GIB + 128 * host.MIB and commit >= 512 * host.MIB,
-                 "measurement memory guard")
+    _require_memory(ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + total - used + SUMMARY_BYTES,
                  "measurement disk guard")
     host.require(time.monotonic() - start < LIMIT, "measurement preventive deadline")
@@ -264,6 +268,37 @@ def measure_supervised(document: PreparedDocument, vocabulary: bytes,
     return result
 
 
+# Private subprocess protocol. A code only explains a failure, never proves
+# whether an effect started. Retain the original traceback in the local log.
+_WORKER_ERRORS = {
+    19001: "RAM reserve guard", 19002: "initial memory guard",
+    19003: "commit guard", 19004: "measurement disk guard",
+    19005: "generation disk guard", 19006: "measurement workspace guard",
+    19007: "generation workspace guard", 19008: "measurement preventive deadline",
+    19009: "generation preventive deadline", 19010: "external network active or unknown",
+    19011: "other identifiable inference engine running",
+    19012: "initial vocabulary RAM guard",
+}
+
+
+def _run_worker(worker: Callable[[Path, str, str, str], None], args: argparse.Namespace) -> None:
+    try:
+        worker(args.folder, args.job, args.request_pin, args.mandate_pin)
+    except RuntimeError as exc:
+        for code, reason in _WORKER_ERRORS.items():
+            if exc.args == (reason,):
+                import traceback
+                traceback.print_exc()
+                raise SystemExit(code) from exc
+        raise
+
+
+def _require_worker_closed(code: int | None, active: int, mode: str) -> None:
+    stage = "measurement" if mode == "probe" else "generation"
+    host.require(active == 0, stage + " descendants active")
+    host.require(code == 0, _WORKER_ERRORS.get(code if code is not None else -1, stage + " abnormal return"))
+
+
 def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request: dict[str, Any],
                inputs: tuple[tuple[str, bytes], ...], mandate_pin: str, start: float,
                mode: str, status: str, guard: Callable[[dict[str, Any], float], None],
@@ -302,8 +337,7 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
             host.wait_worker(proc, lambda: guard(report["guard"], start), report["guard"])
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
-            host.require(proc.returncode == 0 and report["active_processes_at_return"] == 0,
-                         "measurement abnormal return")
+            _require_worker_closed(proc.returncode, report["active_processes_at_return"], mode)
         host.verify_proof(host.load(folder / "job_membership.json"), gate)
         host.require(host.load(folder / "job_assigned.json") == gate, "measurement gate changed")
         for name, data in inputs:
@@ -384,8 +418,7 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
     ram, commit = host.memory()
     disk = shutil.disk_usage(folder).free
     host.require(used <= limit - SUMMARY_BYTES, "generation workspace guard")
-    host.require(ram >= 6 * host.GIB + 128 * host.MIB and commit >= 512 * host.MIB,
-                 "generation memory guard")
+    _require_memory(ram, commit)
     host.require(disk >= 10 * host.GIB + 128 * host.MIB + limit - used + SUMMARY_BYTES,
                  "generation disk guard")
     host.require(time.monotonic() - start < 21600, "generation preventive deadline")
@@ -608,4 +641,4 @@ if __name__ == "__main__":
     parser.add_argument("--generation", action="store_true")
     args = parser.parse_args()
     worker = _generation_worker if args.generation else _worker
-    worker(args.folder, args.job, args.request_pin, args.mandate_pin)
+    _run_worker(worker, args)

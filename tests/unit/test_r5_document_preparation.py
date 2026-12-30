@@ -2885,11 +2885,25 @@ def test_common_operation_start_reentry_and_uncertainty(
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
     def run(mode, authorized=False):
+        progress = []
+
+        def observe(stage, count, total):
+            progress.append((stage, count, total))
+            if mode == "status":
+                raise OSError("display closed")
+
         from unittest.mock import patch
 
         with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
             result = pipeline.run_configured_pdf(
-                config, source, vocab, work, destination, mode=mode, execution_authorized=authorized, **kwargs)
+                config, source, vocab, work, destination, mode=mode, execution_authorized=authorized,
+                progress=observe, **kwargs)
+        assert progress[0] == ("preflight", 0, 0)
+        assert result.progress_failed == (mode == "status")
+        assert all(0 <= count <= total for _, count, total in progress)
+        assert all(seconds >= 0 for _, seconds in result.stage_seconds)
+        if mode != "status" and result.state == "DELIVERED":
+            assert progress[-1][0] == "delivery" and progress[-1][1] == progress[-1][2] > 0
         if result.stage in ("measurement", "generation", "compilation", "delivery"):
             check.assert_called_once_with(document.evidence)
         return result

@@ -160,6 +160,75 @@ class LocalApiTest(TestCase):
             launch.assert_not_called()
             self.assertEqual((work / "operation.json").read_bytes(), raw)
 
+    def test_split_resources(self):
+        before, after = JOB.split("[extraction]")
+        shared = [s for s in before.splitlines() if s.startswith(("compiler", "vocabulary"))]
+        machine = 'schema_version = 1\n' + "\n".join(shared) + "\n[extraction]" + after.split("[rendering]")[0]
+        job = 'resources = "machine.toml"\n' + "\n".join(
+            s for s in before.splitlines() if s not in shared) + "\n[rendering]" + after.split("[rendering]")[1]
+        expected = api._resolve(self.file, None)
+        inventory = self.home / "machine.toml"
+        inventory.write_text(machine)
+        self.file.write_text(job)
+        self.assertEqual(api._resolve(self.file, None), expected)
+        nested = self.home / "local"
+        nested.mkdir()
+        (nested / inventory.name).write_text(machine.replace('model = "', 'model = "' + self.home.as_posix() + "/"))
+        self.file.write_text(job.replace("machine.toml", "local/machine.toml"))
+        resolved = api._resolve(self.file, None)
+        self.assertEqual(resolved[2], nested / "vocab.json")
+        self.assertEqual(resolved[1], self.home / "in.pdf")
+        self.assertEqual(resolved[0].extraction.resources.venv, nested / "venv")
+        for bad, data in ((machine, shared[0]+"\n"+job), ('resources = "x"\n'+machine, job),
+                          (machine.replace("version = 1", "version = true"), job),
+                          (machine, job.replace("offline_confirmed = true", "offline_confirmed = false"))):
+            inventory.write_text(bad)
+            self.file.write_text(data)
+            with self.assertRaises(api.InputError):
+                api._resolve(self.file, None)
+
+    def test_resource_snapshot(self):
+        with patch.object(api.host, "require_host"), patch.object(api.host, "memory", return_value=(100, 20)), \
+                patch.object(api.shutil, "disk_usage", side_effect=[SimpleNamespace(free=30), OSError()]):
+            report = self.invoke("doctor", "--config", str(self.file))
+        self.assertEqual(report["available_bytes"], dict(ram=100, commit_headroom=20, work=30, destination=None))
+        self.assertEqual(report["network_policy"], "DISCONNECTED_REQUIRED")
+        self.assertEqual(report["eligibility"], "UNVERIFIED")
+
+    def test_worker_failure_controlled(self):
+        from apps.lab import r5_t2_supervision as sup
+
+        def fail(*args):
+            sup._require_memory(0, 512 * sup.host.MIB)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            sup._run_worker(fail, SimpleNamespace(folder=self.home, job="", request_pin="", mandate_pin=""))
+        minimum = 6 * sup.host.GIB + 128 * sup.host.MIB
+        sup._require_memory(minimum, 512 * sup.host.MIB)
+        with self.assertRaisesRegex(RuntimeError, "commit guard"):
+            sup._require_memory(minimum, 512 * sup.host.MIB - 1)
+        with self.assertRaisesRegex(RuntimeError, "RAM reserve guard"):
+            sup._require_memory(minimum - 1, 512 * sup.host.MIB)
+        for code, active, mode, reason, category in (
+                (stop.exception.code, 0, "generation", "RAM reserve guard", "LOW_RAM"),
+                (1, 0, "generation", "generation abnormal return", "WORKER_FAILED"),
+                (None, 0, "probe", "measurement abnormal return", "WORKER_FAILED"),
+                (0, 1, "generation", "generation descendants active", "WORKER_ACTIVE")):
+            with self.assertRaisesRegex(RuntimeError, reason):
+                sup._require_worker_closed(code, active, mode)
+            result = api.pipeline.DocumentOperationResult("generation", "BLOCKED", reason=reason)
+            with patch.object(api, "run_pdf", return_value=result):
+                row = self.invoke("status", "--config", str(self.file))
+            self.assertEqual((row["exit_code"], row["reason"]), (5, category))
+            self.assertGreaterEqual(row["invocation_seconds"], 0)
+
+    def test_review_coordinates(self):
+        for prefix in ("[R5-NUM-VALUE] ", "Revisar leyenda compuesta como prosa en "):
+            warning = prefix + "/pages/2/blocks/9/content/1, /pages/3/blocks/0"
+            self.assertEqual(cli._scientific_view(warning)["locations"], [
+                dict(page=3, block=10, content=[2]), dict(page=4, block=1, content=[])])
+            self.assertEqual(cli._scientific_view(warning+" private"), {"code": "LOCAL_REVIEW"})
+
     def invoke(self, *args):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
