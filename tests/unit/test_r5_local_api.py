@@ -222,6 +222,22 @@ class LocalApiTest(TestCase):
             self.assertEqual((row["exit_code"], row["reason"]), (5, category))
             self.assertGreaterEqual(row["invocation_seconds"], 0)
 
+    def test_human_report(self):
+        out, err = io.StringIO(), io.StringIO()
+        artifact = SimpleNamespace(sha256="a"*64, size=123, pages_reported=1,
+                                   layout_warnings=(), pdf=self.home / "out.pdf")
+        compiled = SimpleNamespace(artifact=artifact, scientific_problems=(
+            "[R5-NUM-VALUE] /pages/2/blocks/9", "private"))
+        row = SimpleNamespace(translation=SimpleNamespace(state="RECOVERED"))
+        result = api.pipeline.DocumentOperationResult(
+            "delivery", "DELIVERED", (row,), compiled, stage_seconds=(("generation", 2.5),))
+        with redirect_stdout(out), redirect_stderr(err), patch.object(api, "run_pdf", return_value=result):
+            self.assertEqual(cli.main(["status", "--config", str(self.file)]), 0)
+        self.assertEqual(err.getvalue(), "")
+        for label in ("Traducción 2.500 s", "confirmados 1/1", "pág. 3, bloque 10", "LOCAL_REVIEW"):
+            self.assertIn(label, out.getvalue())
+        self.assertNotIn("private", out.getvalue())
+
     def test_review_coordinates(self):
         for prefix in ("[R5-NUM-VALUE] ", "Revisar leyenda compuesta como prosa en "):
             warning = prefix + "/pages/2/blocks/9/content/1, /pages/3/blocks/0"

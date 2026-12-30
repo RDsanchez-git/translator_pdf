@@ -310,25 +310,25 @@ def main(argv: list[str] | None = None) -> int:
         for name, value in report.items():
             if name == "coverage" and isinstance(value, dict):
                 _print_coverage(value, stream)
-            elif name == "scientific_details":
+            elif name == "scientific_details" and isinstance(value, list):
                 for row in value:
                     places = [f"pág. {loc['page']}, bloque {loc['block']}" +
                               "".join(f".{c}" for c in loc["content"]) for loc in row.get("locations", ())]
                     print(f"[{row['code']}]", " · ".join(places) or "Revisá el expediente local.", file=stream)
             elif name == "invocation_seconds":
                 print(f"Duración de esta operación {value:.3f} s", file=stream)
-            elif name == "stage_seconds":
+            elif name == "stage_seconds" and isinstance(value, dict):
                 for stage, seconds in value.items():
                     print(f"  {_STAGE_NAMES.get(stage, stage)} {seconds:.3f} s", file=stream)
             elif name == "network_policy":
                 print("Esta versión requiere desconexión de la red externa.", file=stream)
-            elif name == "translation_states":
+            elif name == "translation_states" and isinstance(value, dict):
                 print(f"Efectos de traducción confirmados {value.get('RECOVERED', 0)}/{sum(value.values())}",
                       file=stream)
                 for state, count in value.items():
                     if state != "RECOVERED":
                         print(f"  {state} {count}", file=stream)
-            elif name == "available_bytes":
+            elif name == "available_bytes" and isinstance(value, dict):
                 for key, label in (("ram", "RAM"), ("commit_headroom", "Margen de compromiso"),
                                    ("work", "Disco de trabajo"), ("destination", "Disco de destino")):
                     amount = value[key]
