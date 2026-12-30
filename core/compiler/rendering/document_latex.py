@@ -926,10 +926,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
     titles, levels = _numbered_titles(evidence.blocks)
     order, in_notes = _note_order(document, rendered)
     between = {loc: (cut, target) for loc, kind, cut, target in evidence.editorial or () if kind == "between"}
+    prose = {loc for loc, kind, _, _ in evidence.editorial or () if kind == "run_in"}
     lower: dict[str, str] = {}
     for i in order:
         prepared, block = document.blocks[i], evidence.blocks[i]
-        if block.parent is None and group is not None:
+        if (block.parent is None or block.locator in prose) and group is not None:
             lines.append(r"\end{sourcegroup}")
             group = None
         if i + 1 in titles:
@@ -1023,7 +1024,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     if bookmark is None:
                         lines.append("% navigation: heading PDF string not supported")
             else:
-                if block.role == "caption":
+                if block.role == "caption" and block.locator not in prose:
                     alignment = _CAPTION_ALIGNMENTS[caption_alignment]
                     lines.append("{\\" + caption_size + alignment + r"\itshape " + body + r"\par}")
                 elif block.role == "footer":
