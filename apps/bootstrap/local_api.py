@@ -253,12 +253,14 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
 
 
 def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume"],
-            execution_authorized: bool = False,
+            execution_authorized: bool = False, one_batch: bool = False,
             rendering: dict[str, Any] | None = None,
             progress: Callable[[str, int, int], None] | None = None) -> pipeline.DocumentOperationResult:
     """Delegate once. No background execution, retries, printing or stored permission."""
     if mode not in ("start", "status", "resume"):
         raise InputError("unknown mode")
+    if type(one_batch) is not bool or (one_batch and mode == "status"):
+        raise InputError("invalid batch option")
     if type(execution_authorized) is not bool or execution_authorized != (mode != "status"):
         raise InputError("start/resume require explicit authorization; status forbids it")
     if not _SERIAL.acquire(blocking=False):
@@ -282,6 +284,8 @@ def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume
             except (OSError, ValueError, RuntimeError, TypeError, OverflowError) as exc:
                 raise InputError(str(exc)) from exc
             options: dict[str, Any] = {} if progress is None else {"progress": progress}
+            if one_batch:
+                options["one_batch"] = True
             return pipeline.run_configured_pdf(
                 config, pdf, vocabulary, work, destination, mode=mode,
                 execution_authorized=execution_authorized, scientific_problems=problems,

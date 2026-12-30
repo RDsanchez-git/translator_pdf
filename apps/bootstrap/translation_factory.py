@@ -86,6 +86,7 @@ def translate_native_document(
     vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
     *, selection: tuple[str, ...] | None = None,
+    batch: range | None = None,
     on_closed: Callable[[str], None] | None = None,
     on_not_started: Callable[[tuple[str, ...]], None] | None = None,
 ) -> tuple[RestoredUnit, ...]:
@@ -113,7 +114,7 @@ def translate_native_document(
             # Retain positive per-effect proof, not an inferred missing STARTED.
             assert on_not_started is not None
             reservations = effect.reserve_document(document, measurements, vocabulary_json,
-                                                   mandates, selection=selection)
+                                                   mandates, selection=selection, batch=batch)
             pins: list[str] = []
             for reservation, _ in reservations:
                 proof = effect._json({"state": "NOT_STARTED", "phase": "PRE_JOB",
@@ -138,6 +139,11 @@ def translate_native_document(
             on_closed(host.sha(generation_folder / "supervision.json"))
         return result
 
+    if batch is not None:
+        # A confirmed slice contains measured leaves, never a complete translation.
+        _admit_configuration(config)
+        return _REGISTRY[config.provider_id](document, measurements, vocabulary_json, mandates,
+            config.resources, supervise, selection=selection, available_ram=available_ram, batch=batch)
     return translate_configured_document(config, document, measurements, vocabulary_json,
                                          mandates, supervise, selection=selection, available_ram=available_ram)
 
@@ -295,7 +301,7 @@ def reconcile_native_document(
     config: DocumentTranslationConfiguration, document: PreparedDocument,
     vocabulary_json: bytes, measurement_folder: Path, measurement_pin: str,
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path, generation_pin: str,
-    *, selection: tuple[str, ...] | None = None,
+    *, selection: tuple[str, ...] | None = None, batch: range | None = None,
 ) -> tuple[RestoredUnit, ...]:
     """Complete missing receipts from an independently pinned normal closure.
 
@@ -305,7 +311,7 @@ def reconcile_native_document(
     measured = _admit_native_measurements(
         config, document, vocabulary_json, measurement_folder, measurement_pin)
     candidates, indices = effect._admit_selection(
-        document, measured, vocabulary_json, mandates, selection, allow_selected_retake=True)
+        document, measured, vocabulary_json, mandates, selection, allow_selected_retake=True, batch=batch)
     predecessors = tuple(effect._validate(candidates[i], *mandates[i], allow_retake=True) for i in indices)
     reservations = tuple((effect.ReservedEffect(
         candidates[i], mandates[i][0],
@@ -353,7 +359,7 @@ def reconcile_native_document(
     closure["server_stopped"] = True
     restored = effect.confirm_document(document, measured, vocabulary_json, reservations,
                                        transports, closure, allow_existing=True, selection=selection)
-    return restored if selection is None else effect.recover_document(
+    return restored if selection is None or batch is not None else effect.recover_document(
         document, measured, vocabulary_json, mandates)
 
 

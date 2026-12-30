@@ -377,11 +377,14 @@ def _selected_indices(requests: tuple[PreparedRequest, ...],
 def _admit_selection(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
-    selection: tuple[str, ...] | None, *, allow_selected_retake: bool = False,
+    selection: tuple[str, ...] | None, *, allow_selected_retake: bool = False, batch: range | None = None,
 ) -> tuple[tuple[PreparedRequest, ...], tuple[int, ...]]:
     requests = authority_requests(document, measurements, vocabulary_json, mandates)
     indices = _selected_indices(requests, selection)
     require(len(mandates) == len(requests), "document mandate coverage mismatch")
+    if batch is not None:
+        require(type(batch) is range and batch.step == 1 and 0 <= batch.start < batch.stop <= len(requests)
+                and selection is not None and all(i in batch for i in indices), "invalid generation batch")
     selected = set(indices)
     previous = tuple(_validate(request, mandate, pin, allow_retake=allow_selected_retake or i not in selected)
                      for i, (request, (mandate, pin)) in enumerate(zip(requests, mandates, strict=True)))
@@ -391,6 +394,10 @@ def _admit_selection(
             if i in selected:
                 continue
             folder = _location(request)
+            # Only the untouched suffix can wait. A reservation there must
+            # still be fully recoverable, just like every skipped predecessor.
+            if batch is not None and i >= batch.stop and previous[i] is None and not _exists(folder):
+                continue
             _directory(folder)
             require(previous[i] is not None or not _exists(folder / "retake"),
                     "selected attempt conflicts with retake")
@@ -505,11 +512,12 @@ def reserve_document(
     document: PreparedDocument, measurements: tuple[tuple[bytes, bytes, str], ...],
     vocabulary_json: bytes, mandates: tuple[tuple[bytes, str], ...],
     *, selection: tuple[str, ...] | None = None, available_ram: int | None = None,
+    batch: range | None = None,
 ) -> tuple[tuple[ReservedEffect, str], ...]:
     """Admit every mandate before reserving. Never roll back a partial reservation."""
     requests, indices = _admit_selection(
         document, measurements, vocabulary_json, mandates, selection,
-        allow_selected_retake=available_ram is not None)
+        allow_selected_retake=available_ram is not None, batch=batch)
     predecessors = tuple(_validate(requests[i], *mandates[i], allow_retake=available_ram is not None)
                          for i in indices)
     for i, previous in zip(indices, predecessors, strict=True):

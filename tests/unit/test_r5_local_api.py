@@ -287,6 +287,20 @@ class LocalApiTest(TestCase):
         self.assertEqual(report["schema_version"], 1)
         return report
 
+    def test_one_batch_requires_authorized_execution(self):
+        ready = api.pipeline.DocumentOperationResult("generation", "READY")
+        with patch.object(api.pipeline, "run_configured_pdf", return_value=ready) as operation:
+            for mode in ("start", "resume"):
+                report = self.invoke(mode, "--config", str(self.file), "--one-batch", "--authorize")
+                self.assertEqual(report["exit_code"], 3)
+                self.assertIs(operation.call_args.kwargs["one_batch"], True)
+            operation.reset_mock()
+            for mode in ("start", "resume", "status"):
+                self.assertEqual(self.invoke(mode, "--config", str(self.file), "--one-batch")["exit_code"], 2)
+            with self.assertRaises(api.InputError):
+                api.run_pdf(self.file, mode="status", one_batch=True)
+            operation.assert_not_called()
+
     def test_cli_parity_states_and_redaction(self):
         for mode, state, code in (("start", "DELIVERED", 0), ("status", "READY", 3),
                                   ("resume", "NOT_STARTED", 4), ("status", "BLOCKED", 5),

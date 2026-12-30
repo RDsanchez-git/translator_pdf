@@ -453,7 +453,7 @@ def _synthetic_closure():
             "job_closed": True, "errors": []}
 
 
-def _observe_document(reserved_document, monkeypatch, *, marker_loss=False):
+def _observe_document(reserved_document, monkeypatch, *, marker_loss=False, selection=None):
     document, objectives, measurements, vocab, reservations, streams = reserved_document
     if marker_loss:
         r, pin = reservations[0]
@@ -467,7 +467,7 @@ def _observe_document(reserved_document, monkeypatch, *, marker_loss=False):
 
     monkeypatch.setattr(effect, "send_once", fake)
     observed = effect.dispatch_document(document, measurements, vocab, reservations, 12345,
-                                        "synthetic", lambda: None, lambda: None)
+                                        "synthetic", lambda: None, lambda: None, selection=selection)
     return observed, calls
 
 
@@ -2734,7 +2734,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage"])
+@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2751,6 +2751,9 @@ def test_common_operation_start_reentry_and_uncertainty(
     measured = factory.supervision.admit_measurement(
         inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
     # Keep the original confirmed fixture separate from this fresh operation.
+    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned")
+    if batched:
+        monkeypatch.setattr(pipeline, "_BATCH_SIZE", 1)
     home = tmp_path / "operation-home"
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
@@ -2813,7 +2816,8 @@ def test_common_operation_start_reentry_and_uncertainty(
         return measured
 
     def validate(folder, measurement, resources_arg, candidates):
-        assert folder == work / "generation" and measurement == work / "measurement"
+        assert folder == work / ("generation.000001" if reserved else "generation")
+        assert measurement == work / "measurement"
         assert resources_arg == config.translation.resources and len(candidates) == len(objectives)
         assert not folder.exists()
 
@@ -2821,37 +2825,44 @@ def test_common_operation_start_reentry_and_uncertainty(
                   measurement, measurement_pin, folder, *, selection):
         assert (resources_arg, doc, measurements, vocabulary, measurement, measurement_pin, folder, selection) == (
             config.translation.resources, document, measured, vocab, work / "measurement",
-            prep.sha(measurement_report), work / "generation", None)
+            prep.sha(measurement_report), work / ("generation.000001" if reserved else "generation"),
+            tuple(effect.effect_digest(r.request) for r, _ in reservations) if batched else None)
         events.append("generation")
-        assert all((r.directory.name == "retake") == (interrupted == "retake")
+        assert all((r.directory.name == "retake") == (interrupted == "retake" or (interrupted == "low" and bool(reserved)))
                    for r, _ in reservations)
         folder.mkdir()
+        indices = range(len(reserved), len(reserved) + len(reservations))
+        texts = ("Dados {v0} y {v1}, siga.", "Leyenda")
         streams = tuple(effect_fixture.stream(
-            (r.request, r.mandate, pin, prompt, objective), text)
-            for (r, pin), (prompt, _, _), objective, text in zip(
-                reservations, measured, objectives, ("Dados {v0} y {v1}, siga.", "Leyenda"), strict=True))
+            (r.request, r.mandate, pin, measured[i][0], objectives[i]), texts[i])
+            for (r, pin), i in zip(reservations, indices, strict=True))
         transports, calls = _observe_document(
-            (doc, objectives, measurements, vocabulary, reservations, streams), monkeypatch)
-        assert len(calls) == len(objectives)
+            (doc, objectives, measurements, vocabulary, reservations, streams), monkeypatch, selection=selection)
+        assert len(calls) == len(reservations)
         observed.extend(transports)
         reserved.extend(reservations)
+        if interrupted == "lost" and len(reserved) == 2:
+            raise OSError("lost worker before closure")
         (folder / "supervision.json").write_bytes(generation_report)
         return (), transports, closure
 
     def confirm(*args, **kwargs):
         assert (work / "generation.confirmed.json").is_file()
-        if interrupted is True and not kwargs.get("allow_existing", False):
+        if (interrupted is True or (interrupted == "pinned" and len(reserved) == 1)) and not kwargs.get("allow_existing", False):
             raise OSError("synthetic interruption before receipt confirmation")
         return real_confirm(*args, **kwargs)
 
-    def reconcile(translation, doc, vocabulary, measurement, pin, mandates, folder, generation_pin, *, selection):
+    def reconcile(translation, doc, vocabulary, measurement, pin, mandates, folder, generation_pin, *, selection, batch):
         assert (translation, doc, vocabulary, measurement, pin, folder, generation_pin, selection) == (
             config.translation, document, vocab, work / "measurement", prep.sha(measurement_report),
-            work / "generation", prep.sha(generation_report), None)
-        assert mandates == tuple((r.mandate, p) for r, p in reserved)
+            work / "generation", prep.sha(generation_report),
+            (effect.effect_digest(reserved[0][0].request),) if batched else None)
+        assert batch == (range(1) if batched else None)
+        assert len(mandates) == len(measured)
+        assert mandates[:len(reserved)] == tuple((r.mandate, p) for r, p in reserved)
         events.append("reconciliation")
         return real_confirm(doc, measured, vocabulary, tuple(reserved), tuple(observed), closure,
-                            allow_existing=True)
+                            allow_existing=True, selection=selection)
 
     def materialize(confirmed, composition, tex, assets, root, binary):
         assert root == work / "compilation" and binary == config.compiler
@@ -2897,7 +2908,7 @@ def test_common_operation_start_reentry_and_uncertainty(
         with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
             result = pipeline.run_configured_pdf(
                 config, source, vocab, work, destination, mode=mode, execution_authorized=authorized,
-                progress=observe, **kwargs)
+                progress=observe, one_batch=batched and interrupted != "serial" and mode != "status", **kwargs)
         assert progress[0] == ("preflight", 0, 0)
         assert result.progress_failed == (mode == "status")
         assert all(0 <= count <= total for _, count, total in progress)
@@ -2950,6 +2961,37 @@ def test_common_operation_start_reentry_and_uncertainty(
     assert first.coverage.state == "OBSERVED" and first.coverage.notices
     assert b"coverage" not in (work / "operation.json").read_bytes()
     expected = ["preflight", "capture", "measurement", "generation"]
+    if batched:
+        if interrupted == "pinned":
+            assert first.state == "BLOCKED" and run("status").state == "UNKNOWN"
+            expected.append("reconciliation")
+        elif interrupted != "serial":
+            assert first.state == "READY" and not destination.exists(), first
+            assert [u.translation.state for u in first.uncertainties] == ["RECOVERED", "UNRESERVED"]
+            assert events == expected
+            before = _authority_snapshot()
+            assert run("status") == first and _authority_snapshot() == before
+            if interrupted == "tamper":
+                (work / "generation/supervision.json").write_bytes(b"changed")
+                assert run("resume", True).state == "BLOCKED"
+                assert events == expected and _authority_snapshot() == before
+                return
+            if interrupted == "low":
+                ram[0] = factory.host.GIB
+                assert run("resume", True).state == "NOT_STARTED"
+                assert run("status").state == "NOT_STARTED" and events == expected
+                ram[0] = 32 * factory.host.GIB
+        if interrupted != "serial":
+            first = run("resume", True)
+        expected.append("generation")
+        if interrupted == "lost":
+            assert first.state == "BLOCKED" and not destination.exists()
+            again = run("resume", True)
+            assert [u.translation.state for u in again.uncertainties] == ["RECOVERED", "UNKNOWN"]
+            assert again.state == "BLOCKED" and events == expected
+            assert all(_authority_snapshot()[key] == value for key, value in before.items())
+            return
+        assert len(reserved) == 2 and reserved[0][0].directory != reserved[1][0].directory
     if interrupted == "retake":
         assert first.state == "NOT_STARTED" and not destination.exists(), first
         assert events == expected[:-1] and not (work / "generation").exists()
@@ -3155,3 +3197,28 @@ def test_partition_keeps_continuation_and_style(document_measurements):
     assert right.members == (unit.block_locator, "/tail")
     assert right.joins == (len(right.pieces)-1,)
     assert right.pieces[1].occurrence == 0
+
+
+@pytest.mark.parametrize("case", ["outside", "skipped", "prior", "future", "bad_mandate", "legacy"])
+def test_batch_cannot_skip_or_replace_authority(configured_translation, case):
+    doc, _, measurements, vocab, requests, mandates, _ = configured_translation
+    first = effect.effect_digest(requests[0])
+    batch = range(1)
+    selected = (first,)
+    if case == "outside":
+        selected = (effect.effect_digest(requests[1]),)
+    elif case == "skipped":
+        batch = range(2)
+    elif case == "prior":
+        selected = (effect.effect_digest(requests[1]),)
+        batch = range(1, 2)
+    elif case == "future":
+        effect.reserve(requests[2], *mandates[2])
+    elif case == "bad_mandate":
+        mandates = (*mandates[:-1], (mandates[-1][0], "0" * 64))
+    else:
+        batch = None
+    before = _authority_snapshot()
+    with pytest.raises((ProtectedUnitError, FileNotFoundError)):
+        effect.reserve_document(doc, measurements, vocab, mandates, selection=selected, batch=batch)
+    assert _authority_snapshot() == before
