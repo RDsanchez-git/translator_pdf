@@ -395,10 +395,7 @@ def admit_measurement(folder: Path, pin: str, document: PreparedDocument, vocabu
                          closed=True)
 
 
-def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
-                      report: dict[str, Any], start: float) -> None:
-    limit = host.GIB
-    roots = (folder, measurement, *(r.directory for r, _ in reservations))
+def _generation_usage(folder: Path, roots: tuple[Path, ...]) -> int:
     used = 0
     for root in roots:
         host.plain(root)
@@ -413,11 +410,37 @@ def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple
                          "generation reparse")
             if stat.S_ISREG(info.st_mode):
                 used += info.st_size
+    return used
+
+
+def _generation_disk_required(used: int) -> int:
+    return 10 * host.GIB + 128 * host.MIB + host.GIB - used + SUMMARY_BYTES
+
+
+def generation_pause(measurement: Path) -> str:
+    """Predictable shortages before a new reservation. No job, polling or retry."""
+    used = _generation_usage(measurement, (measurement,))
+    host.require(used <= host.GIB - SUMMARY_BYTES, "generation workspace guard")
+    if shutil.disk_usage(measurement).free < _generation_disk_required(used):
+        return "generation disk guard"
+    ram, commit = host.memory()
+    if ram < server.RAM_INITIAL:
+        return "generation RAM reserve guard"
+    if commit < 512 * host.MIB:
+        return "generation commit guard"
+    return ""
+
+
+def _generation_guard(folder: Path, measurement: Path, reservations: tuple[tuple[effect.ReservedEffect, str], ...],
+                      report: dict[str, Any], start: float) -> None:
+    limit = host.GIB
+    roots = (folder, measurement, *(r.directory for r, _ in reservations))
+    used = _generation_usage(folder, roots)
     ram, commit = host.memory()
     disk = shutil.disk_usage(folder).free
     host.require(used <= limit - SUMMARY_BYTES, "generation workspace guard")
     _require_memory("generation", ram, commit)
-    host.require(disk >= 10 * host.GIB + 128 * host.MIB + limit - used + SUMMARY_BYTES,
+    host.require(disk >= _generation_disk_required(used),
                  "generation disk guard")
     host.require(time.monotonic() - start < 21600, "generation preventive deadline")
     for k, v in (("min_ram", ram), ("min_commit", commit), ("min_disk", disk)):

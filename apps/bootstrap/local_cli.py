@@ -42,6 +42,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                          help="Trabajo v1. Podés separar los recursos con resources = \"equipo.toml\". Rutas relativas al archivo que las declara.")
         sub.add_argument("--json", action="store_true", help="Salida JSON v1.")
         if name in ("start", "resume"):
+            sub.add_argument("--one-batch", action="store_true",
+                             help="Procesar una tanda de hasta 3060 tokens de entrada acumulados y 64 efectos. Continuar con resume.")
             sub.add_argument("--authorize", required=True, action="store_true",
                              help="Autorizar efectos locales de esta invocación.")
     args = parser.parse_args(argv)
@@ -203,8 +205,11 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             if ok else "Revisá los recursos indicados. Elegibilidad sin verificar.")}
     started = time.monotonic()
     result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
+                         one_batch=getattr(args, "one_batch", False),
                          progress=None if args.json or args.command == "status" else _show_progress)
     code, message = _STATES[result.state]
+    if result.state == "READY" and result.stage == "generation" and result.uncertainties:
+        message = "Traducción pendiente. Conservá el trabajo y continuá con resume --config TOML --authorize."
     report = {"state": result.state, "stage": result.stage, "message": message,
               "translation_states": dict(Counter(u.translation.state for u in result.uncertainties)),
               "observations": len(result.observations), "has_reason": bool(result.reason)}
@@ -241,7 +246,11 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "PDF destination differs": "DESTINATION_MISMATCH",
         }.get(result.reason.removeprefix("[R5-UNIT-001] "), "SEE_LOCAL_EVIDENCE")
         if report["reason"] in _ADVICE:
-            report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
+            if result.stage == "generation" and result.state in ("READY", "NOT_STARTED"):
+                report["message"] = (_ADVICE[report["reason"]] +
+                    " Pausa antes de iniciar la tanda. Cuando haya recursos, continuá con resume.")
+            else:
+                report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
         elif report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":
