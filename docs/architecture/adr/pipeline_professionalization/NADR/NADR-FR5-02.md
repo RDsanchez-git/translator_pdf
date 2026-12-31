@@ -1,0 +1,7 @@
+# NADR-FR5-02 · Reinicio de inferencia local por tanda
+
+PROPUESTA Staff para revisión conjunta con el diff. Requiere aprobación independiente del Board y ratificación expresa del owner antes de integrar o ejecutar. Sin cambios a archivos FROZEN.
+
+DC-18. Sucesión parcial propuesta de NADR-FR5-01 v0.1.0 §2 fila F18-03 R13–15 / ADR_F18.2 DC08b y §3.5, sólo prohibición de repetir una inferencia local incierta de generación en trabajos nuevos de DC-20 §8.11. Sustituir en ese sujeto la garantía de no repetir cómputo por exclusión de intentos simultáneos, preservación de cada intento y admisión única de resultado. Un nuevo intento puede repetir trabajo que ya consumió recursos. No constituye prueba de no inicio, no reclasifica el intento anterior como NOT_STARTED y no revoca resultados confirmados.
+
+Exigir autorización específica por invocación, misma identidad y selección, prefijo confirmado, evidencia del intento, ausencia del Job anterior y de resultado confirmado. No usar un transporte parcial para producir un recibo. No repetir automáticamente, ni habilitar retoma de documentos anteriores, llamadas remotas, publicaciones, instalaciones, medición, compilación ni cualquier otro efecto. Mantener §§3.1–4 y 3.6–7 y demás garantías de §3.5, incluido escalamiento. No cubre pérdida física del almacenamiento ni garantiza supervivencia a cortes eléctricos. Ver contrato, pruebas y límites en DC-20 §8.11.
