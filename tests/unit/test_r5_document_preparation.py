@@ -2644,11 +2644,29 @@ def test_uncertainty_partial_reservation_is_not_verified(configured_translation,
     rows = _record_uncertainties(args, threshold=0)
     assert tuple(r.translation.state for r in rows) == ("UNRESERVED", "UNKNOWN", "UNRESERVED")
     assert rows[1].first_detected_at == _UNCERTAINTY_TIME
+    assert rows[1].evidence == "INCOMPLETE_RESERVATION"
     assert rows[1].custody_verified is False and rows[1].escalation_due
     assert not rows[0].escalation_due and not rows[2].escalation_due
     after = _authority_snapshot()
     assert len(after) == len(before) + 1 and all(after[k] == v for k, v in before.items())
     assert not effect._location(requests[0]).exists() and not effect._location(requests[2]).exists()
+
+
+def test_unknown_observations_never_grant_permission(reserved_document, tmp_path, monkeypatch):
+    document, _, measured, vocab, reservations, _ = reserved_document
+    mandates = tuple((r.mandate, pin) for r, pin in reservations)
+    args = _uncertainty_args(document, measured, vocab, mandates, _recovery_config(tmp_path), monkeypatch)
+    for reservation, _ in reservations[1:]:
+        (reservation.directory / "ENTRY.json").write_bytes(effect._entered(reservation.request, reservation.mandate))
+    last = reservations[-1][0]
+    marker = last.directory / "STARTED.json"
+    marker.write_bytes(effect._json({"state": "STARTED", **effect._binding(last.request, last.mandate)}))
+    rows = _record_uncertainties(args, threshold=0)
+    assert [row.evidence for row in rows] == ["RESERVED_ONLY", "ENTERED", "STARTED"]
+    assert all(row.translation.state == "UNKNOWN" and row.escalation_due for row in rows)
+    marker.write_bytes(b"invalid")
+    invalid = _record_uncertainties(args, threshold=0)[-1]
+    assert invalid.translation.state == "UNKNOWN" and invalid.evidence == "INVALID_EVIDENCE"
 
 
 def test_uncertainty_preserved_after_confirmed_recovery(reserved_document, tmp_path, monkeypatch):
@@ -2734,7 +2752,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned", "pressure"])
+@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile", "compilation", "delivery"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2751,7 +2769,7 @@ def test_common_operation_start_reentry_and_uncertainty(
     measured = factory.supervision.admit_measurement(
         inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
     # Keep the original confirmed fixture separate from this fresh operation.
-    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned", "pressure")
+    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile")
     if batched:
         # Exercise real token planning even for a two-request test document.
         monkeypatch.setattr(pipeline, "_BATCH_TOKENS", max(json.loads(r[1])["input_tokens"] for r in measured))
@@ -2858,7 +2876,7 @@ def test_common_operation_start_reentry_and_uncertainty(
 
     def confirm(*args, **kwargs):
         assert (work / "generation.confirmed.json").is_file()
-        if (interrupted is True or (interrupted == "pinned" and len(reserved) == 1)) and not kwargs.get("allow_existing", False):
+        if (interrupted is True or (interrupted in ("pinned", "reconcile") and len(reserved) == 1)) and not kwargs.get("allow_existing", False):
             raise OSError("synthetic interruption before receipt confirmation")
         return real_confirm(*args, **kwargs)
 
@@ -2905,8 +2923,13 @@ def test_common_operation_start_reentry_and_uncertainty(
                   personal_use_license_confirmed=True, scientific_problems=document.scientific_problems,
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
-    def run(mode, authorized=False):
+    def run(mode, authorized=False, *, reconcile_only=False):
         progress = []
+
+        def pause():
+            if interrupted == "signal":
+                return bool(reserved)
+            return progress[-1][0] == interrupted
 
         def observe(stage, count, total):
             progress.append((stage, count, total))
@@ -2918,7 +2941,10 @@ def test_common_operation_start_reentry_and_uncertainty(
         with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
             result = pipeline.run_configured_pdf(
                 config, source, vocab, work, destination, mode=mode, execution_authorized=authorized,
-                progress=observe, one_batch=batched and interrupted not in ("serial", "pressure") and mode != "status", **kwargs)
+                progress=observe, reconcile_only=reconcile_only,
+                pause_requested=pause if mode == "start" and interrupted in ("signal", "compilation", "delivery") else None,
+                one_batch=batched and not reconcile_only and interrupted not in ("serial", "pressure", "signal", "reconcile")
+                and mode != "status", **kwargs)
         assert progress[0] == ("preflight", 0, 0)
         assert result.progress_failed == (mode == "status")
         assert all(0 <= count <= total for _, count, total in progress)
@@ -2972,14 +2998,21 @@ def test_common_operation_start_reentry_and_uncertainty(
     assert b"coverage" not in (work / "operation.json").read_bytes()
     expected = ["preflight", "capture", "measurement", "generation"]
     if batched:
-        if interrupted == "pinned":
+        if interrupted in ("pinned", "reconcile"):
             assert first.state == "BLOCKED" and run("status").state == "UNKNOWN"
             expected.append("reconciliation")
+            if interrupted == "reconcile":
+                for _ in range(2):
+                    reviewed = run("resume", True, reconcile_only=True)
+                    assert reviewed.state == "READY" and events == expected and not destination.exists()
+                    assert [u.translation.state for u in reviewed.uncertainties] == ["RECOVERED", "UNRESERVED"]
         elif interrupted != "serial":
             assert first.state == "READY" and not destination.exists(), first
             assert [u.translation.state for u in first.uncertainties] == ["RECOVERED", "UNRESERVED"]
             assert events == expected
             before = _authority_snapshot()
+            if interrupted == "signal":
+                assert first.reason == "pause requested"
             # status reports durable progress, not the transient reason for stopping.
             assert run("status") == replace(first, reason="") and _authority_snapshot() == before
             if interrupted == "pause":
@@ -3012,6 +3045,9 @@ def test_common_operation_start_reentry_and_uncertainty(
             again = run("resume", True)
             assert [u.translation.state for u in again.uncertainties] == ["RECOVERED", "UNKNOWN"]
             assert again.state == "BLOCKED" and events == expected
+            reviewed = run("resume", True, reconcile_only=True)
+            assert reviewed.state == "BLOCKED" and events == expected
+            assert reviewed.uncertainties[1].evidence == "TRANSPORT_PRESENT"
             assert all(_authority_snapshot()[key] == value for key, value in before.items())
             return
         assert len(reserved) == 2 and reserved[0][0].directory != reserved[1][0].directory
@@ -3038,6 +3074,13 @@ def test_common_operation_start_reentry_and_uncertainty(
         assert events == expected
         first = run("resume", True)
         expected.append("reconciliation")
+    if interrupted in ("compilation", "delivery"):
+        assert (first.state, first.stage, first.reason) == ("READY", interrupted, "pause requested")
+        assert all(u.translation.state == "RECOVERED" for u in first.uncertainties)
+        reviewed = run("resume", True, reconcile_only=True)
+        assert reviewed.stage == interrupted and reviewed.state == "READY" and not destination.exists()
+        assert events == expected + (["compilation"] if interrupted == "delivery" else [])
+        first = run("resume", True)
     expected.append("compilation")
     assert first.state == "DELIVERED" and first.compiled.artifact.pdf == destination, first
     assert first.compiled.scientific_problems == document.scientific_problems

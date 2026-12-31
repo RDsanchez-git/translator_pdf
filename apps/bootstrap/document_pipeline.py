@@ -323,6 +323,7 @@ def run_configured_pdf(
     work: Path, destination: Path, *,
     mode: Literal["start", "resume", "status"],
     execution_authorized: bool = False, one_batch: bool = False,
+    reconcile_only: bool = False, pause_requested: Callable[[], bool] | None = None,
     digital_layer_declared_reliable: bool,
     offline_confirmed: bool = False,
     personal_use_license_confirmed: bool,
@@ -340,6 +341,9 @@ def run_configured_pdf(
     _admit_configuration(config)
     require(mode in ("start", "resume", "status"), "invalid operation mode")
     require(type(one_batch) is bool and not (mode == "status" and one_batch), "invalid batch option")
+    require(type(reconcile_only) is bool and (not reconcile_only or (mode == "resume" and not one_batch)),
+            "invalid reconciliation option")
+    require(pause_requested is None or (mode != "status" and callable(pause_requested)), "invalid pause callback")
     require(mode == "status" or execution_authorized is True, "operation authorization required")
     require(digital_layer_declared_reliable is True and type(offline_confirmed) is bool
             and personal_use_license_confirmed is True, "operation eligibility declarations required")
@@ -366,7 +370,15 @@ def run_configured_pdf(
     else:
         require(host.plain(work).is_dir()
                 and effect.read_regular(work / "operation.json") == manifest, "operation subject differs")
-    active = mode != "status"
+    active = mode != "status" and not reconcile_only
+    paused = False
+
+    def may_start() -> bool:
+        nonlocal paused
+        if active and pause_requested is not None and pause_requested():
+            paused = True
+        return active and not paused
+
     stage = "preflight"
     uncertainties: tuple[translation_factory.TranslationUncertainty, ...] = ()
     observations: tuple[translation_factory.RecoveredTranslation, ...] = ()
@@ -393,6 +405,8 @@ def run_configured_pdf(
 
     def result(state: OperationState, compiled: CompiledDocument | None = None, *,
                reason: str = "") -> DocumentOperationResult:
+        if paused and not reason and state in ("READY", "NOT_STARTED"):
+            reason = "pause requested"
         ends = [*starts.values()][1:] + [time.monotonic()]
         times = tuple((key, end - starts[key]) for key, end in zip(starts, ends, strict=True))
         return DocumentOperationResult(stage, state, uncertainties, compiled, reason, observations,
@@ -413,7 +427,7 @@ def run_configured_pdf(
         require(not any(present(n) for n in _STAGES[_STAGES.index(name) + 1:]),
                 "later dossier exists without predecessor")
         require(not os.path.lexists(destination), "destination exists before confirmed compilation")
-        return active
+        return may_start()
 
     def record() -> tuple[translation_factory.TranslationUncertainty, ...]:
         assert observation_args is not None
@@ -562,7 +576,7 @@ def run_configured_pdf(
                 require(all(i in window for i in indices) and (not retrying or retries[name] == selection),
                         "generation selection differs")
                 require(host.sha(generation / "supervision.json") == generation_pin, "generation closure changed")
-                if active and any(state != "RECOVERED" for state in states):
+                if mode != "status" and "BLOCKED" not in states and "UNKNOWN" in states:
                     translation_factory.reconcile_native_document(
                         *observation_args, generation, generation_pin, selection=selection, batch=batch)
                     uncertainties = record()
@@ -599,6 +613,9 @@ def run_configured_pdf(
             pause = translation_factory.supervision.generation_pause(measurement)
             if pause:
                 return result("NOT_STARTED" if retrying else "READY", reason=pause)
+
+            if not may_start():
+                return result("NOT_STARTED" if retrying else "READY")
 
             def retain_no_start(pins: tuple[str, ...]) -> None:
                 effect._write_receipt(work / (name + ".not-started.json"),
@@ -650,7 +667,7 @@ def run_configured_pdf(
                                                   workspace, compilation_pin)
         stage = "delivery"
         notify()
-        if active:
+        if may_start():
             delivered = publish_compiled_document(composition, composition.composition_digest,
                                                   workspace, compilation_pin, destination)
             return result("DELIVERED", delivered)

@@ -254,6 +254,7 @@ def _resolve(file: Path, rendering: dict[str, Any] | None):
 
 def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume"],
             execution_authorized: bool = False, one_batch: bool = False,
+            reconcile_only: bool = False, pause_requested: Callable[[], bool] | None = None,
             rendering: dict[str, Any] | None = None,
             progress: Callable[[str, int, int], None] | None = None) -> pipeline.DocumentOperationResult:
     """Delegate once. No background execution, retries, printing or stored permission."""
@@ -261,6 +262,10 @@ def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume
         raise InputError("unknown mode")
     if type(one_batch) is not bool or (one_batch and mode == "status"):
         raise InputError("invalid batch option")
+    if type(reconcile_only) is not bool or (reconcile_only and (mode != "resume" or one_batch)):
+        raise InputError("invalid reconciliation option")
+    if pause_requested is not None and (mode == "status" or not callable(pause_requested)):
+        raise InputError("invalid pause callback")
     if type(execution_authorized) is not bool or execution_authorized != (mode != "status"):
         raise InputError("start/resume require explicit authorization; status forbids it")
     if not _SERIAL.acquire(blocking=False):
@@ -284,6 +289,10 @@ def run_pdf(config_file: str | Path, *, mode: Literal["start", "status", "resume
             except (OSError, ValueError, RuntimeError, TypeError, OverflowError) as exc:
                 raise InputError(str(exc)) from exc
             options: dict[str, Any] = {} if progress is None else {"progress": progress}
+            if reconcile_only:
+                options["reconcile_only"] = True
+            if pause_requested is not None:
+                options["pause_requested"] = pause_requested
             if one_batch:
                 options["one_batch"] = True
             return pipeline.run_configured_pdf(
