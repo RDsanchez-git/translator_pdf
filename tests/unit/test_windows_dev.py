@@ -311,3 +311,69 @@ assert Path(sys.modules['apps.bootstrap.local_api'].__file__).is_relative_to(roo
         retired = ".retiring-" + app.name
         self.assertEqual((root / retired / "unrelated").read_bytes(), b"keep")
         self.assertIn(retired, dev.inventory(root)["logical_bytes"])
+
+    def test_changed_file_after_retirement_verification_is_preserved(self):
+        # F153-01: a non-cooperative writer acts after the quarantine's full scan.
+        for action in ("retire", "uninstall"):
+            with self.subTest(action=action):
+                root = self.root / action / "releases"
+                with ZipFile(self.archive) as z:
+                    release = dev.payload(z)
+                app = dev.install(root, *release)
+                if action == "uninstall":
+                    dev.maintain(root, *release, "activate")
+                changed = next(iter(release[1]))
+                original_verify = dev._verify
+                injected = []
+
+                def after_full_check(folder, expected):
+                    original_verify(folder, expected)
+                    if folder.name.startswith(".retiring-") and not injected:
+                        (folder / changed).write_bytes(b"changed outside the maintenance gate")
+                        injected.append(True)
+
+                with patch.object(dev, "_verify", side_effect=after_full_check):
+                    with self.assertRaisesRegex(RuntimeError, "retirement incomplete"):
+                        dev.maintain(root, *release, action, confirm=app.name)
+
+                retired = root / (".retiring-" + app.name)
+                self.assertEqual(injected, [True])
+                self.assertEqual((retired / changed).read_bytes(),
+                                 b"changed outside the maintenance gate")
+                self.assertEqual((retired / "launch.py").read_bytes(),
+                                 release[1]["launch.py"])
+                self.assertIn(retired.name, dev.inventory(root)["logical_bytes"])
+                if action == "uninstall":
+                    self.assertIsNone(dev.inventory(root)["active"])
+
+    def test_linked_directory_after_verification_is_not_traversed(self):
+        root = self.root / "releases"
+        with ZipFile(self.archive) as z:
+            release = dev.payload(z)
+        app = dev.install(root, *release)
+        original_verify = dev._verify
+        altered = []
+        external = self.root / "outside"
+        external.mkdir()
+
+        def substitute_parent(folder, expected):
+            original_verify(folder, expected)
+            if folder.name.startswith(".retiring-") and not altered:
+                protected = folder / "apps"
+                parked = folder / "apps.parked"
+                protected.rename(parked)
+                try:
+                    protected.symlink_to(external, target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    parked.rename(protected)
+                    raise unittest.SkipTest("directory symlink creation unavailable")
+                altered.append(True)
+
+        with patch.object(dev, "_verify", side_effect=substitute_parent):
+            with self.assertRaisesRegex(RuntimeError, "retirement incomplete"):
+                dev.maintain(root, *release, "retire", confirm=app.name)
+        retired = root / (".retiring-" + app.name)
+        self.assertEqual(altered, [True])
+        self.assertTrue((retired / "apps").is_symlink())
+        self.assertTrue((retired / "apps.parked").is_dir())
+        self.assertEqual(list(external.iterdir()), [])
