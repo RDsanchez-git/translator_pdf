@@ -818,3 +818,68 @@ def test_structural_math_risk_does_not_rewrite_notation():
     assert not _extra_delimiter("[x]", "x")
     assert not _extra_delimiter(r"\sqrt[3]{x}", "x")
     assert not _extra_delimiter("[0,1)", "[0,1)")
+
+
+@pytest.mark.parametrize(("ending", "beginning", "fault", "action"), [
+    ("a result,", "which holds generally.", "", "continue"),
+    ("a result.", "Another claim follows.", "", "translate"),
+    ("a result,", "which holds generally.", "hidden", "unresolved"),
+    ("a result,", "which holds generally.", "different", "unresolved"),
+    ("a result,", "which holds generally.", "overlap", "unresolved"),
+    ("an incom-", "plete sentence follows.", "", "unresolved"),
+])
+def test_corroborated_column_cut(ending, beginning, fault, action):
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+    from core.chunking.document_preparation import prepare_observed_document
+
+    _, middle = _fixture()
+    group = middle["pages"][0]["blocks"][1]
+    group.update(index=7, bbox=[.56, .88, .94, .95])
+    group["content"][1]["index"] = 7
+    for child in group["content"]:
+        child["bbox"] = group["bbox"]
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=612, height=792)
+        rows = []
+        for i, (x, y, value) in enumerate([
+            (.08, .2, "First paragraph."), (.08, .6, "We establish " + ending),
+            (.54, .2, beginning), (.54, .6, "Following paragraph.")]):
+            page.insert_text((612*x+3, 792*y+16), value, fontsize=8)
+            rows.append(dict(type="text", index=i, bbox=[x, y, x+.38, y+.05],
+                             content=[dict(type="text", content=value)]))
+        rows[2]["continues_prev"] = True
+        if fault == "hidden":
+            page.insert_text((60, 590), "Invisible to extractor")
+        if fault == "different":
+            rows[2]["content"][0]["content"] = "different native paragraph."
+        if fault == "overlap":
+            rows[2]["bbox"][0] = .42
+        middle["pages"][0]["blocks"] = rows + [group]
+        evidence = adapt_mineru_middle(**_kwargs(pdf.tobytes(), middle, image_at=(0, 4, 1)))
+    doc = prepare_observed_document(evidence)
+    assert doc.blocks[2].decision.action == action
+    if action != "unresolved":
+        assert decode_document(*encode_document(doc)) == doc
+        assert any("por separado" in w for w in doc.scientific_problems) == (action == "translate")
+
+
+def test_region_excludes_foreign_ink_and_clipped_strokes():
+    from dataclasses import replace
+    import pypdfium2 as pdfium
+    from core.extraction.coverage import PageGeometry, PhysicalCharacter, CharacterLocation
+    from infra.adapters.mineru_middle import _formula_region
+
+    char = PhysicalCharacter(0, 65, (.2, .2, .4, .3), False, False, 0)
+    geometry = PageGeometry("a"*64, 1, (CharacterLocation(char, "candidate"),), ())
+    for clipped in (False, True):
+        with fitz.open() as pdf:
+            page = pdf.new_page(width=100, height=100)
+            page.draw_line((10 if clipped else 22, 25), (38, 25))
+            with pdfium.PdfDocument(pdf.tobytes()) as source:
+                physical = source[0]
+                assert bool(_formula_region(physical, geometry, [char], None)) != clipped
+                for disposition in ("candidate", "ambiguous"):
+                    other = CharacterLocation(replace(char, index=1), disposition)
+                    blocked = replace(geometry, locations=(*geometry.locations, other))
+                    assert _formula_region(physical, blocked, [char], None) is None
+                physical.close()

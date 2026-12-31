@@ -253,6 +253,7 @@ _EXPRESSION = (
 # Never expose a mathematical continuation to translation after a shorter match.
 _EDGE = rf"[\\^_/*=<>+{MATH_PATTERN}]"
 _LEFT_EDGE = re.compile(rf"(?:{_EDGE}|[\w)/*^+-]\(|\w-|\d\.)\Z")
+_PROSE_ASIDE = re.compile(r"\([a-z]{2,}\b(?!\()")
 _RIGHT_EDGE = re.compile(rf"(?:{_EDGE}|\(|-(?=[A-Za-z0-9])|\.[0-9]|\) *+(?:{_EDGE}|\())")
 
 
@@ -275,7 +276,8 @@ def _check_boundary(text: str, match: re.Match[str]) -> None:
             require(not adjacent_operand, "ambiguous mathematical relation")
         return
     require(not _LEFT_EDGE.search(text, max(0, left - 2), left)
-            and not _RIGHT_EDGE.match(text, right), "ambiguous mathematical boundary")
+            and (not _RIGHT_EDGE.match(text, right)
+                 or right > end and _PROSE_ASIDE.match(text, right) is not None), "ambiguous mathematical boundary")
     if len(match[0]) > 1:
         # An adjacent standalone operand may be an implicit product.
         require(not adjacent_operand, "ambiguous implicit product")
@@ -284,7 +286,7 @@ def _check_boundary(text: str, match: re.Match[str]) -> None:
 _UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
 _QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
 PROTECTED_PROSE = re.compile(
-    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|{prose_math.IDENTIFIER})"
+    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION}|−[0-9]++(?:\.[0-9]++)?)|(?P<literal>{_QUANTITY}|{prose_math.IDENTIFIER})"
     rf")(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
 
 

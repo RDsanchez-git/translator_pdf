@@ -113,6 +113,7 @@ _REVIEW_CODES = {
     "Revisar matemática con glifo sin mapa sin recorte seguro": "MATH_REVIEW",
     "Revisar delimitador matemático sin ancla única": "MATH_ANCHOR",
     "Revisar posible llamada dentro de matemática": "NOTE_MARKER",
+    "Revisar continuidad conservada por separado": "CONTINUATION_REVIEW",
     "Revisar orden de ecuación y prosa": "READING_ORDER",
     "Verificar elemento marginal sin corroboración": "MARGIN",
     "Posible leyenda fuera de su función": "CAPTION_ROLE",

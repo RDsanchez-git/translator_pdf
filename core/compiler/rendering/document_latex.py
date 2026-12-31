@@ -40,7 +40,7 @@ _ENVIRONMENTS = (*_MATRICES, "cases", "aligned", "array")
 _ENV = "(?:" + "|".join(_ENVIRONMENTS) + ")"
 _TOKEN = re.compile(rf"[{GREEK_VARIABLES}{MATH_PATTERN}]|"
                     rf"\\(?:begin\{{array\}} *\{{(?: *[lcr]){{1,10}} *\}}|(?:begin|end)\{{{_ENV}\}}"
-                    r"|[A-Za-z]+|[\\{};])|[A-Za-z0-9 {}_^()*+/\-=.,;<>\[\]|&~]")
+                    r"|[A-Za-z]+|[\\{};:])|[A-Za-z0-9 {}_^()*:?+/\-=.,;<>\[\]|&~]")
 # Only the fixed symbol table is shared. Renderer macros and arbitrary
 # command names supplied by the extractor are never imported into it.
 _GREEK.update({"ς": "varsigma", "ϑ": "vartheta", "ϕ": "phi", "ϖ": "varpi",
@@ -242,7 +242,7 @@ _SYMBOL_COMMANDS = frozenset("\\" + name for name in _SYMBOLS.values() if name !
 _SINGLE = {r"\mathbb", r"\mathrm", r"\boldsymbol", r"\pmb"}
 _COMMANDS = _SYMBOL_COMMANDS | _SINGLE | _ARGUMENTS.keys() | {
     r"\lvert", r"\rvert", r"\lVert", r"\rVert", r"\vert", r"\Vert",
-    r"\;", r"\{", r"\}", r"\ldots", r"\dots", r"\hbar", r"\le", r"\ge", r"\ne",
+    r"\;", r"\:", r"\colon", r"\{", r"\}", r"\ldots", r"\dots", r"\hbar", r"\le", r"\ge", r"\ne",
     r"\sin", r"\cos", r"\tan", r"\log", r"\ln", r"\exp", r"\lim", r"\max", r"\min",
     r"\sup", r"\inf", r"\det", r"\gcd",
 }
@@ -767,6 +767,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
                     bool(re.fullmatch(r"rendered/[0-9a-f]{64}\.png", asset.path))),
                 "asset identity or image envelope mismatch")
         assets[asset.path] = blob.sha256 + suffix
+    displays = {loc: (path, width) for loc, kind, width, path in evidence.editorial or () if kind == "display"}
     visuals: dict[str, tuple[str, str]] = {}
     group: str | None = None
     page = 0
@@ -778,7 +779,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         if match is None:
             raise ValueError("[R5-UNIT-001] unsupported locator/anchor/continuation")
         require(block.reported_anchor is None
-                and (block.reported_continuation is not True or prepared.decision.action == "continue"
+                and (block.reported_continuation is not True or prepared.decision.action in ("continue", "translate")
                      or block.role == "reference"),
                 "unsupported locator/anchor/continuation")
         prefix, _, _ = block.locator.partition("/content/")
@@ -803,7 +804,10 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
         if prepared.decision.action == "preserve":
             if block.role in ("header", "footer"):
                 continue
-            if block.role in ("reference", "footnote"):
+            if block.locator in displays:
+                path, width = displays[block.locator]
+                visuals[block.locator] = assets[path], f"width={min(width/1000, body_width_bp):.3f}bp"
+            elif block.role in ("reference", "footnote"):
                 _reference(block)
             elif block.role == "page_number":
                 validate_text("".join(s.text for s in block.spans), prose=True)
@@ -823,8 +827,11 @@ def validate_render_inputs(document: PreparedDocument, body_width_bp: float) -> 
     """Check only immutable inputs. Never fabricate translations or authorize a compiler."""
     _layout(document, body_width_bp)
     prose = _prose_locators(document)
+    inline = {loc for loc, kind, _, _ in document.evidence.editorial or () if kind == "inline"}
     for unit in document.require_complete_units():
         for piece in unit.pieces:
+            if piece.kind == "math" and piece.selection.locator in inline:
+                continue
             if piece.kind != "text":
                 _fragment(piece.kind, piece.raw, prose_math=piece.selection.locator in prose,
                           styles=prose.get(piece.selection.locator, ()))
@@ -1047,7 +1054,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
-            if block.role == "footnote":
+            if block.role == "footnote" and block.locator not in assets:
                 lines.append(r"{\footnotesize " + _reference(block) + r"\par}")
             elif block.role == "reference":
                 lines.append(r"{\raggedright\noindent " + _reference(block) + r"\par}")
@@ -1055,7 +1062,6 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                 literal = "".join(s.text for s in block.spans)
                 lines.append(r"{\small Folio de origen: " + LatexEscaper.escape(literal) + r"\par}")
             else:
-                assert block.asset_path is not None
                 if block.bbox is None:
                     lines.append("% visual scale: source bbox absent; development bound")
                 filename, options = assets[block.locator]

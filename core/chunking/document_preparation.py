@@ -88,6 +88,65 @@ def _edge(blocks: tuple[ObservedBlock, ...], page: list[int], index: int, *,
     return aligned or not ambiguous
 
 
+def _column_peer(block: ObservedBlock, peers: list[ObservedBlock]) -> bool:
+    if not block.bbox:
+        return False
+    x, _, right, _ = block.bbox
+    return any(p.role == "text" and p is not block and p.bbox
+               and abs(p.bbox[0]-x) <= .04 and p.bbox[2] >= right-.04 for p in peers)
+
+
+def column_breaks(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
+    """Reported cuts with independently established columns. Never cross other prose."""
+    pages: dict[int, list[ObservedBlock]] = {}
+    for b in blocks:
+        pages.setdefault(b.page_number, []).append(b)
+    result: dict[int, int] = {}
+    previous = -1
+    for i, tail in enumerate(blocks):
+        if tail.role in _MARGIN or tail.role in ("figure", "chart", "table", "visual_body", "caption"):
+            continue
+        j, previous = previous, i
+        if j < 0 or tail.role != "text" or not tail.reported_continuation:
+            continue
+        head = blocks[j]
+        a, b = head.bbox, tail.bbox
+        if (not a or not b or head.role != "text" or head.parent or tail.parent
+                or "/content/" in head.locator or "/content/" in tail.locator
+                or not head.spans or head.spans[-1].kind != "text" or not tail.spans
+                or not re.search(r"[A-Za-z,.!?—]$", head.spans[-1].text.rstrip())
+                or not (tail.spans[0].kind == "math" or tail.spans[0].text.lstrip()[:1].isalpha())):
+            continue
+        same = head.page_number == tail.page_number
+        if not (a[2] <= b[0] and a[1] > b[1] if same else
+                head.page_number+1 == tail.page_number and b[2] <= a[0]):
+            continue
+        left, right = pages[head.page_number], pages[tail.page_number]
+        if not (_column_peer(head, left) and _column_peer(tail, right)):
+            continue
+        if any(not c.bbox or (c.bbox[0] < a[2] and a[0] < c.bbox[2] and c.bbox[3] > a[3])
+               for c in left if c.role not in _MARGIN):
+            continue
+        if any(not c.bbox or (c.bbox[0] < b[2] and b[0] < c.bbox[2] and c.bbox[1] < b[1]
+                                  and not (same and c.role in ("figure", "chart", "table", "visual_body", "caption")
+                                           and c.bbox[3] <= b[1]))
+               for c in right if c.role not in _MARGIN and c not in blocks[j+1:i]):
+            continue
+        if any(not c.bbox or c.page_number != tail.page_number or c.bbox[3] > b[1]
+               for c in blocks[j+1:i] if c.role not in _MARGIN):
+            continue
+        result[i] = j
+    return result
+
+
+def _separate_fragment(blocks: tuple[ObservedBlock, ...], j: int, i: int) -> bool:
+    # Never pull prose across an intervening object or discard punctuation.
+    tail = blocks[i].bbox
+    return (any(c.role not in _MARGIN and c.bbox and tail and c.bbox[3] <= tail[1]
+                for c in blocks[j+1:i])
+            or blocks[j].spans[-1].text.rstrip().endswith((".", "!", "?", "—")))
+
+
 def page_boundaries(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
     """Native reading order proposes pairs. Geometry can veto, never reorder."""
     pages: dict[int, list[int]] = {}
@@ -159,6 +218,7 @@ def boundary_pin(source_sha256: str, head: ObservedBlock, tail: ObservedBlock) -
 
 
 def _confirmed(evidence: ExtractionEvidence, candidates: dict[int, int]) -> dict[int, int]:
+    candidates = {**column_breaks(evidence.blocks), **candidates}
     pins = set(evidence.pdf_boundaries)
     pairs = {i: j for i, j in candidates.items()
              if boundary_pin(evidence.source.sha256, evidence.blocks[j], evidence.blocks[i]) in pins}
@@ -303,6 +363,41 @@ RUN_IN = re.compile(r"(?!(?i:fig(?:ure)?|table|chart|algorithm|listing|plate|pan
                     r"(?:[A-Z]{2,}\s+)?[A-Za-z][a-z]+\b", re.ASCII)
 
 
+# A relation and grouping are necessary but not sufficient. Exclude prose,
+# links, continuations and note labels before requesting physical corroboration.
+def display_candidate(block: ObservedBlock) -> bool:
+    if (block.role not in ("text", "footnote") or block.parent or not block.bbox
+            or block.asset_path or block.literal is not None or block.reported_continuation
+            or any(s.kind != "text" or s.link_target or not set(s.styles) <= {"subscript", "superscript"}
+                   for s in block.spans)):
+        return False
+    value = "".join(s.text for s in block.spans).strip()
+    return bool(len(value) <= 256 and re.search(r"[=≥≤∈≠]", value)
+                and re.search(r"[({\[]", value) and re.search(r"[+−∗′ˆ]", value)
+                and not re.match(r"\d+[.)]\s", value)
+                and re.fullmatch(r"[A-Za-zα-ωΑ-Ω∆0-9 (){}\[\]+−∗′ˆ¯=≥≤∈≠,.'/^_-]+", value)
+                and not re.search(r"\b(?:if|to|in|of|is|as|on|by|at|it|we|or|be|an|no|do|so)\b", value, re.I)
+                and all(word in ("max", "min", "lim", "sup", "inf")
+                        for span in block.spans for word in re.findall(r"[A-Za-z]{3,}", span.text)))
+
+
+# Bounded mathematical groups with detached accents or primes. These
+# cannot safely be reconstructed by attaching the accent to the last letter.
+_ACCENT_GROUP = re.compile(
+    r"\[[0-9α-ωΑ-Ωa-zA-Z ,+−-]{1,48}\] *[¯ˆ]|"
+    r"\([α-ωΑ-Ω](?:['′])?(?: *, *[α-ωΑ-Ω]['′]?)+\)|"
+    r"\{[α-ωΑ-Ωa-zA-Z0-9 +−/()=-]{1,128}[ˆ¯] *\}")
+
+
+def accent_groups(span: ObservedSpan) -> Iterator[tuple[int, str]]:
+    if span.kind == "text" and not span.styles and not span.link_target:
+        for match in _ACCENT_GROUP.finditer(span.text):
+            value = match[0]
+            if (re.search(r"['′ˆ¯]", value) and not re.search(r"[a-zA-Z]{4,}", value)
+                    and re.search(r"[α-ωΑ-Ω+−=]", value)):
+                yield match.start(), value
+
+
 def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ...]:
     """Derive only corroborated runs. Native coverage still sees the unmodified spans."""
     if not evidence.editorial:
@@ -313,11 +408,11 @@ def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ..
     for loc, kind, offset, value in evidence.editorial:
         if kind == "run_in":
             require(offset == 0 and corroborated.get(loc) == value, "invalid run-in evidence")
-        require(kind in ("italic", "raised", "inline", "between", "review", "terminal", "run_in") and bool(value)
+        require(kind in ("italic", "raised", "inline", "between", "review", "terminal", "run_in", "display", "formula") and bool(value)
                 and type(offset) is int and (loc, kind, offset) not in tagged,
                 "invalid editorial observation")
         tagged.add((loc, kind, offset))
-        if kind in ("italic", "raised"):
+        if kind in ("italic", "raised", "formula"):
             by_span.setdefault(loc, []).append((kind, offset, value))
     result: list[ObservedBlock] = []
     for b in evidence.blocks:
@@ -326,6 +421,19 @@ def presentation_blocks(evidence: ExtractionEvidence) -> tuple[ObservedBlock, ..
             runs = by_span.pop(s.locator, [])
             if not runs:
                 spans.append(s)
+                continue
+            if runs[0][0] == "formula":
+                valid = set(accent_groups(s))
+                cursor = 0
+                for tag, pos, value in runs:
+                    require(tag == "formula" and pos >= cursor and (pos, value) in valid,
+                            "invalid formula range")
+                    if cursor < pos:
+                        spans.append(replace(s, text=s.text[cursor:pos], locator=f"{s.locator}/run/{cursor}"))
+                    spans.append(replace(s, kind="math", text=value, locator=f"{s.locator}/formula/{pos}"))
+                    cursor = pos + len(value)
+                if cursor < len(s.text):
+                    spans.append(replace(s, text=s.text[cursor:], locator=f"{s.locator}/run/{cursor}"))
                 continue
             require(not s.styles and s.link_target is None and b.role == "text", "invalid typographic source")
             if runs[0][0] == "raised":
@@ -391,14 +499,23 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
     require(all(loc in inline and offset == 0 and value in (".", ",", ";", ":")
                 for loc, kind, offset, value in evidence.editorial or () if kind == "terminal"),
             "invalid inline punctuation")
-    if inline:
-        mathematical = {s.locator for b in evidence.blocks for s in b.spans if s.kind == "math"}
+    displays = {loc: path for loc, kind, _, path in evidence.editorial or () if kind == "display"}
+    require(len(displays) == sum(kind == "display" for _, kind, _, _ in evidence.editorial or ())
+            and displays.keys() <= {b.locator for b in evidence.blocks if display_candidate(b)}
+            and all(0 < width <= 240000 for _, kind, width, _ in evidence.editorial or () if kind == "display"),
+            "invalid display evidence")
+    images = set(inline.values()) | set(displays.values())
+    require(len(inline) == sum(kind == "inline" for _, kind, _, _ in evidence.editorial or ())
+            and all(f"{loc}/formula/{pos}" in inline for loc, kind, pos, _ in evidence.editorial or ()
+                    if kind == "formula"), "invalid inline binding")
+    if inline or displays:
+        mathematical = {s.locator for b in effective for s in b.spans if s.kind == "math"}
         require(inline.keys() <= mathematical and all(
-            a.path == f"rendered/{a.evidence.sha256}.png" for a in evidence.assets if a.path in inline.values())
+            a.path == f"rendered/{a.evidence.sha256}.png" for a in evidence.assets if a.path in images)
             and all(0 < width <= 121000 for _, kind, width, _ in evidence.editorial or () if kind == "inline"),
             "invalid inline evidence")
     require(len(asset_paths) == len(evidence.assets)
-            and asset_paths == set(inline.values()) | {b.asset_path for b in evidence.blocks if b.asset_path is not None},
+            and asset_paths == images | {b.asset_path for b in evidence.blocks if b.asset_path is not None},
             "document asset coverage mismatch")
     for block in evidence.blocks:
         require(bool(block.locator) and block.locator not in locators, "duplicate document locator")
@@ -426,6 +543,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                 and bool(decision.reason.strip()), "invalid block decision")
         descendants = children.get(block.locator, [])
         unit = None
+        require(block.locator not in displays or decision.action == "preserve", "unexpected display decision")
         if decision.action == "group":
             require(block.role in _GROUPS and bool(descendants) and not block.spans
                     and block.literal is None and block.asset_path is None,
@@ -449,13 +567,15 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
             require(not descendants and (code if listing else visual or folio or reference
-                                         or _math_note(block) or block.locator in margins),
+                                         or _math_note(block) or block.locator in displays or block.locator in margins),
                     "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
             require(block.role in _LINGUISTIC and not descendants and block.literal is None
                     and block.asset_path is None, "unsupported translate disposition")
             if decision.action == "translate":
-                require(block.reported_continuation is not True, "unsupported translate disposition")
+                require(block.reported_continuation is not True or (index in confirmed
+                        and _separate_fragment(evidence.blocks, confirmed[index], index)),
+                        "unsupported translate disposition")
                 leader = len(prepared)
             elif index in confirmed:
                 previous = confirmed[index]
@@ -552,16 +672,23 @@ def prepare_observed_document(
     decisions: list[BlockDecision] = []
     candidates = page_boundaries(evidence.blocks)
     confirmed = _confirmed(evidence, candidates)
+    displays = {loc for loc, kind, _, _ in evidence.editorial or () if kind == "display"}
     for index, block in enumerate(evidence.blocks):
         action: BlockAction
         if block.role == "reference" or block.locator in margins:
             # Preserve each fragment in place, even across pages. Never infer a join.
             action = "preserve"
         elif index in confirmed and decisions[confirmed[index]].action in ("translate", "continue"):
-            action = "continue"
+            if _separate_fragment(evidence.blocks, confirmed[index], index) and block.role == "text":
+                action = "translate"
+                notice = "Revisar continuidad conservada por separado en " + block.locator
+                if notice not in scientific_problems:
+                    scientific_problems += (notice,)
+            else:
+                action = "continue"
         elif block.reported_continuation is True or index in candidates:
             action = "unresolved"
-        elif _math_note(block):
+        elif _math_note(block) or block.locator in displays:
             action = "preserve"
         elif block.role in _LINGUISTIC:
             action = "translate"

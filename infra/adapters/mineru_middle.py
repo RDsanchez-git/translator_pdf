@@ -18,7 +18,10 @@ if TYPE_CHECKING:
     import pypdfium2 as pdfium
 
 from infra.adapters import mineru_host as host
-from core.chunking.document_preparation import RUN_IN, boundary_pin, page_boundaries, raised_word, run_in_candidates
+from core.chunking.document_preparation import (
+    RUN_IN, accent_groups, boundary_pin, column_breaks, display_candidate, page_boundaries,
+    raised_word, run_in_candidates,
+)
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
     ObservedBlock, ObservedPage, ObservedSpan, image_suffix,
@@ -419,7 +422,7 @@ def _webp_png(data: bytes) -> bytes:
     return _rgb_png(width, height, width * 3, pixels)
 
 
-def _crop(page: "pdfium.PdfPage", box: Box, error: str) -> bytes:
+def _crop(page: "pdfium.PdfPage", box: Box, error: str, *, clear_edges: bool = False) -> bytes:
     scale = 4
     x0, y0, x1, y1 = box
     w, h = page.get_size()
@@ -435,6 +438,14 @@ def _crop(page: "pdfium.PdfPage", box: Box, error: str) -> bytes:
         _require(bitmap.mode == "RGB" and (bitmap.width, bitmap.height) == (width, height), error)
         pixels = bytes(bitmap.buffer)
         _require(_rgb_has_variation(width, height, bitmap.stride, pixels), error)
+        if clear_edges:
+            stride = bitmap.stride
+            white = b"\xff"*(3*width)
+            if (pixels[:3*width] != white or pixels[(height-1)*stride:(height-1)*stride+3*width] != white
+                    or any(pixels[y*stride:y*stride+3] != b"\xff"*3
+                           or pixels[y*stride+3*width-3:y*stride+3*width] != b"\xff"*3
+                           for y in range(1, height-1))):
+                return b""
         png = _rgb_png(width, height, bitmap.stride, pixels)
     finally:
         bitmap.close()
@@ -611,6 +622,72 @@ def _run_in_faces(layer: "pdfium.PdfTextPage", block: ObservedBlock,
     return first[0], last[0]
 
 
+def _formula_region(page: "pdfium.PdfPage", geometry: PageGeometry,
+                    chars: list[PhysicalCharacter], block_box: Box | None) -> tuple[int, DerivedAsset] | None:
+    """Bound a display by its native box, an inline run by its two physical boundaries."""
+    if not chars or any(not c.bbox for c in chars):
+        return None
+    w, h = page.get_size()
+    owned = {c.index for c in chars}
+    boxes = [c.bbox for c in chars if c.bbox]
+    if block_box:
+        boxes.append(block_box)
+    for item in geometry.locations:
+        if item.disposition != "unmapped":
+            continue
+        c = item.character
+        box = c.bbox
+        if box and ((block_box and block_box[0] <= box[0] and box[2] <= block_box[2]
+                     and block_box[1] <= box[1] and box[3] <= block_box[3])
+                    or (not block_box and chars[0].index < c.index < chars[-1].index
+                        and min(b[0] for b in boxes) <= box[0] and box[2] <= max(b[2] for b in boxes))):
+            boxes.append(box)
+            owned.add(c.index)
+    l, t = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    r, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    if block_box and (l < block_box[0]-1/w or r > block_box[2]+1/w
+                      or t < block_box[1]-1/h or bottom > block_box[3]+1/h):
+        return None
+    from pypdfium2 import PdfiumError
+    for padding, below in ((1., 1.), (1., 1.5), (1.5, 1.), (1.5, 1.5), (.5, .5), (.25, .25)):
+        side = min(1.0, padding)
+        rect = l-side/w, t-padding/h, r+side/w, bottom+below/h
+        width = (rect[2]-rect[0])*w
+        if (min(rect) <= 0 or max(rect) >= 1 or width > (240 if block_box else 121)
+                or (rect[3]-rect[1])*h > 24):
+            continue
+        if any(not (b := v.character.bbox) or (b[0] < rect[2]+.25/w and b[2] > rect[0]-.25/w
+               and b[1] < rect[3]+.25/h and b[3] > rect[1]-.25/h)
+               for v in geometry.locations if v.character.index not in owned
+               and v.disposition not in ("space", "generated", "unpainted", "outside")):
+            continue
+        try:
+            data = _crop(page, rect, "formula crop", clear_edges=True)
+        except EvidenceError as exc:
+            if str(exc) != "[R5-EXTRACT-001] formula crop":
+                raise
+            return None
+        except PdfiumError:
+            return None
+        if data:
+            blob = _blob(data)
+            return round(1000*width), DerivedAsset("rendered/"+blob.sha256+".png", blob)
+    return None
+
+
+def _physical_run(physical: str, prefix: str, suffix: str) -> tuple[int, int] | None:
+    prefix = "".join(prefix.split())[-24:]
+    suffix = "".join(suffix.split())[:24]
+    if len(prefix) < 4 or physical.count(prefix) != 1:
+        return None
+    start = physical.index(prefix)+len(prefix)
+    if not suffix:
+        return start, len(physical)
+    if physical.count(suffix, start) != 1:
+        return None
+    return start, physical.index(suffix, start)
+
+
 def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
     from infra.adapters.pdfium_coverage import inspect_geometry
 
@@ -641,17 +718,72 @@ def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
                         facts.append((text.locator, "review", 0, "orden de ecuación y prosa"))
         notes = [m[1] for b in blocks if b.role == "footnote" and not b.parent
                  if (m := re.match(r"^\s*(\d+)[.)]\s", "".join(s.text for s in b.spans)))]
+        replaced: set[str] = set()
+
+        def register(loc: str, crop: tuple[int, DerivedAsset], kind: str = "inline") -> None:
+            nonlocal total
+            width, asset = crop
+            extras[asset.path] = asset
+            total += len(asset.evidence.data)
+            _require(total <= 64 * 1024 * 1024, "inline image budget")
+            facts.append((loc, kind, width, asset.path))
+            replaced.add(loc)
+
         for b in blocks:
-            if b.role != "text" or b.parent:
+            if b.role not in ("text", "footnote") or b.parent:
                 continue
             chars = streams.get(b.locator, [])
             physical = "".join(chr(c.codepoint) for c in chars)
-            if len(b.spans) == 1:
+            if (display_candidate(b) and not re.search("[a-z]{4,}", physical)
+                    and len(set(re.findall(r"[A-Za-zα-ωΑ-Ω0-9]", physical))
+                            & set("".join(s.text for s in b.spans))) >= 2
+                    and re.search(r"[({\[]", physical) and re.search(r"[+−=∈]", physical)):
+                crop = _formula_region(page, geometry, chars, b.bbox)
+                if crop:
+                    register(b.locator, crop, "display")
+                    facts.append((b.locator, "review", 0, "discrepancia matemática preservada como imagen"))
+                    continue
+            for i, s in enumerate(b.spans):
+                for pos, value in accent_groups(s):
+                    run = _physical_run(physical, s.text[:pos], s.text[pos+len(value):])
+                    if not run or physical[slice(*run)] not in (
+                            value.replace(" ", ""), value.replace(" ", "").replace("'", "").replace("′", "")):
+                        continue
+                    crop = _formula_region(page, geometry, chars[slice(*run)], None)
+                    if crop:
+                        register(f"{s.locator}/formula/{pos}", crop)
+                        replaced.add(s.locator)
+                        facts.append((s.locator, "formula", pos, value))
+                        facts.append((s.locator, "review", pos, "discrepancia matemática preservada como imagen"))
+                if (s.kind != "math" or s.link_target or not i or b.spans[i-1].kind != "text"
+                        or not re.search(r'\\(?:mathscr\b|mathcal\s*\{\s*[a-z]|text\s*\{\s*")', s.text)):
+                    continue
+                run = _physical_run(physical, b.spans[i-1].text, b.spans[i+1].text if i+1 < len(b.spans) else "")
+                if not run:
+                    continue
+                native = physical[slice(*run)]
+                literal = re.sub(r"\\begin\{array\}\s*\{\s*[lcr]\s*\}|\\end\{array\}|\\[A-Za-z]+", "", s.text)
+                # An unsupported alphabet or quote can be pictured without guessing
+                # its typeface. Require every alphanumeric glyph in the original order.
+                symbols = [c for c in native if c.isalnum()]
+                if (not symbols or re.search("[a-z]{4,}", native)
+                        or symbols != [c for c in literal if c.isalnum()]):
+                    continue
+                crop = _formula_region(page, geometry, chars[slice(*run)], None)
+                if crop:
+                    register(s.locator, crop)
+                    facts.append((s.locator, "review", 0, "discrepancia matemática preservada como imagen"))
+        for b in blocks:
+            if b.role != "text" or b.parent or b.locator in replaced:
+                continue
+            chars = streams.get(b.locator, [])
+            physical = "".join(chr(c.codepoint) for c in chars)
+            if len(b.spans) == 1 and b.spans[0].locator not in replaced:
                 s = b.spans[0]
                 if s.kind == "text" and not s.styles and not s.link_target:
                     facts.extend((s.locator, "italic", pos, value) for pos, value in _italic_runs(layer, s.text, chars))
             for i, s in enumerate(b.spans):
-                if s.kind != "math" or not i or b.spans[i-1].kind != "text":
+                if s.locator in replaced or s.kind != "math" or not i or b.spans[i-1].kind != "text":
                     continue
                 prefix = "".join(b.spans[i-1].text.split())[-24:]
                 suffix = "".join(b.spans[i+1].text.split())[:24] if i+1 < len(b.spans) else ""
@@ -714,11 +846,7 @@ def _editorial(evidence: ExtractionEvidence) -> ExtractionEvidence:
                         and len(native) >= 3 and native[0] in literal and native.rstrip(".,;:")[-1:] in literal))
                     crop = _isolated_math(page, geometry, run, stacked=structural) if safe else None
                     if crop:
-                        width, asset = crop
-                        extras[asset.path] = asset
-                        total += len(asset.evidence.data)
-                        _require(total <= 64 * 1024 * 1024, "inline image budget")
-                        facts.append((s.locator, "inline", width, asset.path))
+                        register(s.locator, crop)
                         if terminal:
                             facts.append((s.locator, "terminal", 0, terminal))
                     reason = "matemática con glifo sin mapa" if uncertain else "discrepancia matemática"
@@ -823,9 +951,37 @@ def _gaps(region: Box, excluded: list[Box]) -> list[Box]:
     return gaps
 
 
+_GREEK_NAMES = {
+    (name.title() if letter.isupper() else name): letter
+    for letter in "αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"
+    for name in [unicodedata.name(letter).split()[-1].lower().replace("lamda", "lambda")]
+}
+
+
+def _mixed_prefix(block: ObservedBlock, physical: str) -> bool:
+    """Compare flat symbols only for alignment. Never infer their script position."""
+    prefix = ""
+    for s in block.spans:
+        if s.kind == "text":
+            prefix += s.text
+        elif s.kind == "math":
+            term = re.sub(r"\\(?:mathrm|mathbf|mathit)\b", "", s.text)
+            term = re.sub(r"\\([A-Za-z]+)", lambda m: _GREEK_NAMES.get(m[1], m[0]), term)
+            if not re.fullmatch(r"[A-Za-zα-ωΑ-Ω0-9=+()<> _{}]+", term):
+                return False
+            prefix += re.sub("[_{}]", "", term)
+        else:
+            return False
+        if len("".join(prefix.split())) >= 24:
+            break
+    needle = "".join(prefix.split())
+    return len(needle) >= 16 and "".join(physical.split()).replace("∆", "Δ").startswith(needle[:48])
+
+
 def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[str, ...]:
     """Corroborate both edges from source glyphs, never from generated Markdown."""
-    pairs = page_boundaries(blocks)
+    columns = column_breaks(blocks)
+    pairs = {**columns, **page_boundaries(blocks)}
     if not pairs:
         return ()
     import pypdfium2 as pdfium
@@ -834,7 +990,10 @@ def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[s
         return " ".join(unicodedata.normalize("NFKC", text).split())
 
     margins: dict[int, list[Box]] = {}
+    floats: dict[int, list[Box]] = {}
     for b in blocks:
+        if b.bbox and b.role in ("chart", "table", "figure", "visual_body", "caption"):
+            floats.setdefault(b.page_number, []).append(b.bbox)
         if b.bbox and b.role in ("header", "footer", "footnote", "page_number"):
             margins.setdefault(b.page_number, []).append(b.bbox)
     source_pin = hashlib.sha256(source).hexdigest()
@@ -852,15 +1011,27 @@ def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[s
                     # PDF word-break control between letters, for comparison only.
                     physical = normalized(re.sub(r"(?<=[^\W\d_])\x02(?=[^\W\d_])", "", raw))
                     gap = (x, bottom, right, 1.) if index == j else (x, 0., right, y)
+                    excluded = list(margins.get(block.page_number, []))
+                    if index == i and columns.get(i) == j:
+                        excluded.extend(box for box in floats.get(block.page_number, ()) if box[3] <= y)
                     if any(layer.get_text_bounded(l, lo+2, r, hi-2).strip()
-                           for rect in _gaps(gap, margins.get(block.page_number, []))
+                           for rect in _gaps(gap, excluded)
                            for l, lo, r, hi in [_physical_box(visible, rect)] if hi-lo > 4):
                         break
                 expected = normalized("".join(s.text for s in block.spans))
                 # Interior line wrapping or ligatures need not match away from the join.
                 if len(expected) < 16 or not (physical.endswith(expected[-80:]) if index == j
                                               else physical.startswith(expected[:80])):
-                    break
+                    if columns.get(i) != j or not any(s.kind == "math" or s.styles for s in block.spans):
+                        break
+                    # TeX and glyph strings differ. Require a literal prose anchor at the cut.
+                    edge = block.spans[-1 if index == j else 0]
+                    anchor = normalized(edge.text)
+                    if edge.kind == "text" and len(anchor) >= 10 and (
+                            physical.endswith(anchor[-80:]) if index == j else physical.startswith(anchor[:80])):
+                        continue
+                    if index == j or not _mixed_prefix(block, physical):
+                        break
             else:
                 pins.append(boundary_pin(source_pin, blocks[j], blocks[i]))
     return tuple(pins)
