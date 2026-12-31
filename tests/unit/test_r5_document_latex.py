@@ -1879,3 +1879,160 @@ def test_run_in_prose_after_visual(subject, case):
     assert "\nTrabajo futuro.\\par" in tex
     with pytest.raises(ValueError, match="invalid run-in evidence"):
         prepare_observed_document(replace(observed, editorial=((caption.locator, "run_in", 0, "wrong"),)))
+
+
+def test_source_braces_are_protected_by_occurrence(subject):
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/a", "text", "Take {red} or "),
+                                        span("/b", "math", r"\{ x"),
+                                        span("/c", "text", " if blue}.")))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    protected = [(p.kind, p.raw, p.selection.locator, p.selection.start, p.occurrence)
+                 for p in unit.pieces if p.kind != "text"]
+    assert protected == [("literal", "{", "/a", 5, 0), ("literal", "}", "/a", 9, 1),
+                         ("math", r"\{ x", "/b", 0, 2), ("literal", "}", "/c", 8, 3)]
+    obj = prepare_objective(unit)
+    assert "Take {v0}red{v1} or {v2} if blue{v3}." in obj.user_message
+    reply = "Tome {v0}rojo{v1} o {v2} si azul{v3}."
+    restored = restore_objective(obj, reply, obj.digest)
+    assert r"Tome \{rojo\} o \(\{ x\) si azul\}." in render_document(doc, (restored,), (obj.digest,))
+    for bad in (reply + "}", reply + "{v4}", reply.replace("{v1}", ""), reply.replace("{v0}", "{v1}")):
+        with pytest.raises(ValueError):
+            restore_objective(obj, bad, obj.digest)
+
+
+def test_single_math_note_stays_in_place_without_translation(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/a", "text", "Read."),))
+    formula = r"x < y \quad z > w"
+    note = block(1, "footnote", spans=(span("/b", "math", formula),))
+    evidence = replace(subject[0].evidence, blocks=(paragraph, note), assets=())
+    doc = prepare_observed_document(evidence)
+    assert doc.blocks[1].decision.action == "preserve"
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    restored = restore_objective(obj, "Lea.", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(formula) == 1 and tex.index("Lea.") < tex.index(formula)
+    mixed = replace(note, spans=(span("/c", "text", "See "), *note.spans))
+    with pytest.raises(ValueError, match="unsupported preserve"):
+        prepare(replace(evidence, blocks=(paragraph, mixed)), ("translate", "preserve"))
+    for value in (r"\input{x}", r"\quad", r"x^{\quad}", r"\quadruple x"):
+        unsafe = replace(note, spans=(span("/b", "math", value),))
+        with pytest.raises(ValueError):
+            validate_render_inputs(prepare_observed_document(replace(evidence, blocks=(paragraph, unsafe))), 400)
+
+
+@pytest.mark.parametrize(("value", "tex"), [
+    ("G(A | θ)", r"G(A \mid  \theta)"),
+    ("I(·)", r"I(\cdot )"),
+    ("sqrt(a·b)", r"\sqrt{a\cdot b}"),
+])
+def test_prose_function_round_trip(subject, value, tex):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    paragraph = block(0, "text", spans=(span("/p", "text", f"Compare {value}."),))
+    doc = prepare(replace(subject[0].evidence, blocks=(paragraph,), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Compare {v0}." in obj.user_message
+    restored = restore_objective(obj, "Compare {v0}.", obj.digest)
+    assert tex in render_document(doc, (restored,), (obj.digest,))
+
+
+def test_parenthetical_prose_keeps_word_outside_marker(subject):
+    from core.compiler.rendering.document_latex import _math
+    from infra.adapters.index_translate_unit import prepare_objective
+
+    assert _math("A^{*}") == r"\(A^{*}\)"
+    paragraph = block(0, "text", spans=(span("/p", "text", "Thus (θ decreases)."),))
+    evidence = replace(subject[0].evidence, blocks=(paragraph,), assets=())
+    unit, = prepare(evidence, ("translate",)).require_complete_units()
+    assert "Thus ({v0} decreases)." in prepare_objective(unit).user_message
+    for raw in ("x(θ decreases)", "sqrt(·)", "F(A|)", "F(A|B|C)", "F(·", "F(A | B"):
+        bad = replace(paragraph, spans=(span("/p", "text", f"Compare {raw}."),))
+        with pytest.raises(ValueError, match="ambiguous mathematical expression at "):
+            prepare(replace(evidence, blocks=(bad,)), ("translate",))
+
+
+@pytest.mark.parametrize("role", ["text", "footnote"])
+def test_untyped_display_keeps_pixels_and_native_transcript(subject, role):
+    import fitz
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+    from infra.adapters.mineru_middle import _editorial
+
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        page.insert_text((80, 80), "Consider this example.")
+        page.insert_text((81, 125), "(x+y) = a-b")
+        source = blob(pdf.tobytes())
+    intro = replace(block(0, "text", spans=(span("/a", "text", "Consider this example."),)),
+                    bbox=(.1, .075, .5, .11))
+    formula = replace(block(1, role, spans=(span("/b", "text", "(x+y) = a b"),)),
+                      bbox=(.13, .14, .26, .165))
+    original = replace(subject[0].evidence, source=source, blocks=(intro, formula), assets=())
+    observed = _editorial(original)
+    assert observed.blocks == original.blocks
+    asset, = observed.assets
+    doc = prepare_observed_document(observed)
+    assert decode_document(*encode_document(doc)) == doc
+    assert doc.blocks[1].decision.action == "preserve"
+    assert any(formula.locator in s for s in doc.scientific_problems)
+    validate_render_inputs(doc, 400)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    restored = restore_objective(obj, "Consideremos este ejemplo.", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.count(asset.evidence.sha256) == 1 and "a b" not in tex
+    assert tex.index("Consideremos") < tex.index(asset.evidence.sha256)
+    with pytest.raises(ValueError, match="asset coverage"):
+        prepare_observed_document(replace(observed, assets=()))
+    with pytest.raises(ValueError, match="display evidence"):
+        prepare_observed_document(replace(observed, editorial=((formula.locator, "display", 240001, asset.path),)))
+
+
+@pytest.mark.parametrize("value", ["If (x+y) = z", "2. (x+y) = z", "Explain (a+b) = c", "(a+b) = c or d"])
+def test_mixed_prose_cannot_become_display(value):
+    from core.chunking.document_preparation import display_candidate
+    note = replace(block(0, "footnote", spans=(span("/b", "text", value),)), bbox=(.1, .1, .4, .2))
+    assert not display_candidate(note)
+
+
+def test_accent_run_requires_asset_and_keeps_outer_words(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    png = blob(b"\x89PNG\r\n\x1a\n"+b"\0\0\0\0IEND\xaeB\x60\x82")
+    asset = DerivedAsset(f"rendered/{png.sha256}.png", png)
+    b = block(0, "text", spans=(span("/a", "text", "Compare (α, β′) today."),))
+    facts = (("/a", "formula", 8, "(α, β′)"), ("/a/formula/8", "inline", 21000, asset.path))
+    e = replace(subject[0].evidence, blocks=(b,), assets=(asset,), editorial=facts)
+    doc = prepare_observed_document(e)
+    unit, = doc.require_complete_units()
+    obj = prepare_objective(unit)
+    assert "Compare {v0} today." in obj.user_message
+    restored = restore_objective(obj, "Compare {v0} hoy.", obj.digest)
+    tex = render_document(doc, (restored,), (obj.digest,))
+    assert tex.index("Compare") < tex.index(png.sha256) < tex.index("hoy.")
+    for invalid in (facts[:1], facts[1:], (("/a", "formula", 9, "(α, β′)"), facts[1])):
+        with pytest.raises(ValueError):
+            prepare_observed_document(replace(e, editorial=invalid))
+
+
+def test_math_before_parenthetical_prose_and_signed_integer(subject):
+    from infra.adapters.index_translate_unit import prepare_objective
+    para = block(0, "text", spans=(span("/a", "text", "Period t + 2 (after review), generation −3."),))
+    doc = prepare(replace(subject[0].evidence, blocks=(para,), assets=()), ("translate",))
+    assert "Period {v0} (after review), generation {v1}." in prepare_objective(doc.require_complete_units()[0]).user_message
+    assert _math(r"x \colon y \: > z?") == r"\(x \colon y \: > z?\)"

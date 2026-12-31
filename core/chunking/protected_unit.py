@@ -157,7 +157,8 @@ def prepare_unit(evidence: ExtractionEvidence, *, source_sha256: str, native_sha
 def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha256: str,
                        reference_sha256: str, selection: tuple[SelectedPiece, ...],
                        require_math: bool, allow_literal_links: bool = False,
-                       allow_literal_subscripts: bool = False, allow_inline_styles: bool = False) -> ProtectedUnit:
+                       allow_literal_subscripts: bool = False, allow_inline_styles: bool = False,
+                       protect_braces: bool = False) -> ProtectedUnit:
     """Shared transformation; caller validates document identity, role and leaf ownership."""
     require(bool(selection), "empty selection")
     locators = {span.locator: i for i, span in enumerate(block.spans)}
@@ -187,8 +188,11 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         require((i == 0 or piece.start == 0)
                 and (i == len(selection) - 1 or piece.end == len(span.text)), "incomplete interval")
         raw = span.text[piece.start:piece.end]
-        validate_text(raw, prose=span.kind == "text")
-        validate_text(piece.adjudicated, prose=span.kind == "text")
+        # Only exact documentary prose goes through protect_variables before dispatch.
+        strict = span.kind == "text" and not (protect_braces and raw == piece.adjudicated
+                                              and span.link_target is None and not subscript and not superscript)
+        validate_text(raw, prose=strict)
+        validate_text(piece.adjudicated, prose=strict)
         if subscript or superscript:
             require(piece.start == 0 and piece.end == len(span.text)
                     and raw == piece.adjudicated and bool(raw.strip()), f"unsupported literal {span.styles[0]}")
@@ -249,6 +253,7 @@ _EXPRESSION = (
 # Never expose a mathematical continuation to translation after a shorter match.
 _EDGE = rf"[\\^_/*=<>+{MATH_PATTERN}]"
 _LEFT_EDGE = re.compile(rf"(?:{_EDGE}|[\w)/*^+-]\(|\w-|\d\.)\Z")
+_PROSE_ASIDE = re.compile(r"\([a-z]{2,}\b(?!\()")
 _RIGHT_EDGE = re.compile(rf"(?:{_EDGE}|\(|-(?=[A-Za-z0-9])|\.[0-9]|\) *+(?:{_EDGE}|\())")
 
 
@@ -271,7 +276,8 @@ def _check_boundary(text: str, match: re.Match[str]) -> None:
             require(not adjacent_operand, "ambiguous mathematical relation")
         return
     require(not _LEFT_EDGE.search(text, max(0, left - 2), left)
-            and not _RIGHT_EDGE.match(text, right), "ambiguous mathematical boundary")
+            and (not _RIGHT_EDGE.match(text, right)
+                 or right > end and _PROSE_ASIDE.match(text, right) is not None), "ambiguous mathematical boundary")
     if len(match[0]) > 1:
         # An adjacent standalone operand may be an implicit product.
         require(not adjacent_operand, "ambiguous implicit product")
@@ -280,7 +286,7 @@ def _check_boundary(text: str, match: re.Match[str]) -> None:
 _UNIT = r"(?:[kMGTcmnpu]?(?:mol|Hz|Pa|W|V|A|J|N|K|m|s|g))[²³]?"
 _QUANTITY = rf"[0-9]++(?:\.[0-9]++)? +{_UNIT}(?:/{_UNIT})?"
 PROTECTED_PROSE = re.compile(
-    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION})|(?P<literal>{_QUANTITY}|{prose_math.IDENTIFIER})"
+    rf"(?<![\w\\\u0300-\u036f])(?:(?:{_EXPRESSION}|−[0-9]++(?:\.[0-9]++)?)|(?P<literal>{_QUANTITY}|{prose_math.IDENTIFIER})"
     rf")(?![\w\u0300-\u036f])|{ISOLATED_VARIABLE.pattern}")
 
 
@@ -296,7 +302,7 @@ _VISUAL_NUMBER = (
 VISUAL_REFERENCE = re.compile(_VISUAL_LABEL + _VISUAL_NUMBER)
 # Existing quantity and expression matches take precedence over label numbers.
 _PROSE = re.compile(_VISUAL_LABEL + rf"(?!(?:{_QUANTITY}|{_EXPRESSION})(?!\w))"
-                    + _VISUAL_NUMBER + "|" + PROTECTED_PROSE.pattern)
+                    + _VISUAL_NUMBER + r"|(?P<brace>[{}])|" + PROTECTED_PROSE.pattern)
 
 
 def visual_key(match: re.Match[str]) -> tuple[str, str]:

@@ -113,6 +113,7 @@ _REVIEW_CODES = {
     "Revisar matemática con glifo sin mapa sin recorte seguro": "MATH_REVIEW",
     "Revisar delimitador matemático sin ancla única": "MATH_ANCHOR",
     "Revisar posible llamada dentro de matemática": "NOTE_MARKER",
+    "Revisar continuidad conservada por separado": "CONTINUATION_REVIEW",
     "Revisar orden de ecuación y prosa": "READING_ORDER",
     "Verificar elemento marginal sin corroboración": "MARGIN",
     "Posible leyenda fuera de su función": "CAPTION_ROLE",
@@ -255,6 +256,13 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":
             report["message"] = "El compilador informó caracteres ausentes. Conservá el expediente."
+        ambiguity = re.fullmatch(
+            r"\[R5-UNIT-001\] ambiguous mathematical (?:expression|boundary|symbol|relation|exponent) "
+            r"at /pages/([0-9]{1,9})/blocks/([0-9]{1,9})(?:/content/[0-9]{1,9})*", result.reason)
+        if ambiguity:
+            report["reason"] = "AMBIGUOUS_MATH"
+            report["message"] = (f"Matemática ambigua en la unidad que empieza en página {int(ambiguity[1])+1}, "
+                                 f"bloque {int(ambiguity[2])+1}. Conservá el expediente. No repitas el trabajo.")
         # Expose only controlled categories and numeric coordinates, never native text.
         match = re.fullmatch(
             r"\[R5-EXTRACT-001\] (unsupported block type [a-z_]+ at|unsupported code (?:body|group|crop)) "
