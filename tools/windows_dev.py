@@ -344,7 +344,15 @@ def _remove(root, app, files, active):
         for path in files:
             item = retired / path
             directories.update(retired / p for p in Path(path).parents)
+            # External writers are outside _process_gate: validate again at the last boundary.
+            for folder in item.parents:
+                if folder == root:
+                    break
+                if not stat.S_ISDIR(_plain(folder).st_mode):
+                    raise ValueError("retiring directory changed: " + path)
             _plain(item)
+            if item.read_bytes() != files[path]:
+                raise ValueError("retiring bytes differ: " + path)
             item.unlink()
         for directory in sorted(directories, key=lambda p: -len(p.parts)):
             directory.rmdir()
