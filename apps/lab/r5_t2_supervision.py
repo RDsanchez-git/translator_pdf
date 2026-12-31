@@ -6,8 +6,10 @@ The trusted caller approves the exact request, not just a boolean setting.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -299,10 +301,29 @@ def _require_worker_closed(code: int | None, active: int, mode: str) -> None:
     host.require(code == 0, _WORKER_ERRORS.get(code if code is not None else -1, stage + " abnormal return"))
 
 
+class BatchInterrupted(RuntimeError):
+    """The parent requested cancellation before accepting any closure."""
+
+
+def require_job_gone(name: str) -> None:
+    host.require(isinstance(name, str) and re.fullmatch(r"Local\\R5-extraction-[a-f0-9]{32}", name) is not None,
+                 "invalid generation job")
+    kernel = host._dll("kernel32")
+    kernel.OpenJobObjectW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.OpenJobObjectW.restype = ctypes.c_void_p
+    handle = kernel.OpenJobObjectW(4, False, name)
+    if handle:
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel.CloseHandle(handle)
+        raise RuntimeError("generation job still present")
+    host.require(getattr(ctypes, "get_last_error")() == 2, "generation job state unavailable")
+
+
 def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request: dict[str, Any],
                inputs: tuple[tuple[str, bytes], ...], mandate_pin: str, start: float,
                mode: str, status: str, guard: Callable[[dict[str, Any], float], None],
                validate: Callable[[str, str], Any], extra_args: tuple[str, ...] = (),
+               cancel: Callable[[], bool] | None = None,
                ) -> tuple[Any, dict[str, Any]]:
     """Shared parent lifecycle; mode-specific admission remains with caller."""
     report: dict[str, Any] = {"status": "STOPPED", "errors": [], "guard": {}}
@@ -332,8 +353,17 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
             gate = {"job_name": job.name, "launcher_pid": proc.pid,
                     "helper_sha256": request["code"]["apps/lab/r5_t2_supervision.py"], "mode": mode}
             host.dump(folder / "gate.tmp", gate)
+            if mode == "capture" and "--generation" in extra_args:
+                # Outside the sealed producer inventory. Publish before the worker can enter.
+                effect._write_receipt(folder.parent / ("admission." + folder.name + ".json"),
+                                      _canonical({"stage": folder.name, "request": request_pin, "gate": gate}))
             (folder / "gate.tmp").rename(folder / "job_assigned.json")
-            host.wait_worker(proc, lambda: guard(report["guard"], start))
+            def poll() -> None:
+                guard(report["guard"], start)
+                if cancel is not None and cancel():
+                    raise BatchInterrupted("generation interrupted")
+
+            host.wait_worker(proc, poll)
             report["worker_returncode"] = proc.returncode
             report["active_processes_at_return"] = job.active()
             _require_worker_closed(proc.returncode, report["active_processes_at_return"], mode)
@@ -356,11 +386,15 @@ def _supervise(folder: Path, resources: runtime.IndexTranslateResources, request
         host.close_worker(job, proc, report)
         normal = (normal and report.get("active_processes_before_close") == 0
                   and report.get("job_closed") is True and not report["errors"])
+        if isinstance(failure, BatchInterrupted) and report.get("job_closed") and not report["errors"]:
+            report["status"] = "INTERRUPTED"
         if failure is not None:
             report["errors"].append(str(failure))
         if normal:
             report["status"] = status
         host.dump(folder / "supervision.json", report)
+    if isinstance(failure, BatchInterrupted):
+        host.require(report["status"] == "INTERRUPTED", "generation cleanup failed")
     if failure is not None:
         raise failure
     host.require(normal, "measurement closure not verified")
@@ -544,7 +578,7 @@ def validate_generation_folder(folder: Path, measurement: Path, resources: runti
     for p in (measurement, resources.binroot, resources.model, resources.runtime_manifest, ROOT,
               Path(sys.executable), authority):
         host.require(not folder.is_relative_to(p) and not p.is_relative_to(folder), "generation resource overlap")
-    host.require(all(effect._location(c).parent == authority for c in candidates),
+    host.require(all(effect._root(c).parent == authority for c in candidates),
                  "generation authority differs")
     validate_generation_volume(folder.parent, authority, measurement)
 
@@ -614,6 +648,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
                          reservations: tuple[tuple[effect.ReservedEffect, str], ...],
                          measurement: Path, measurement_pin: str, folder: Path,
                          *, selection: tuple[str, ...] | None = None,
+                         cancel: Callable[[], bool] | None = None,
                          ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
     """Concrete trusted supervisor; never writes a confirmed receipt."""
     host.require_host()
@@ -645,7 +680,7 @@ def supervise_generation(resources: runtime.IndexTranslateResources, document: P
     result, report = _supervise(folder, resources, request, inputs, prep.sha(binding), start, "capture",
                                 "GENERATION_COMPLETE_UNCONFIRMED",
                                 lambda guard, tick: _generation_guard(folder, measurement, reservations, guard, tick),
-                                validate, ("--generation",))
+                                validate, ("--generation",), cancel=cancel)
     observations, transports = result
     closure = {k: report[k] for k in ("worker_returncode", "active_processes_at_return",
                                      "active_processes_before_close", "job_closed", "errors")}

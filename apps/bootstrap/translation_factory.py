@@ -87,6 +87,7 @@ def translate_native_document(
     mandates: tuple[tuple[bytes, str], ...], generation_folder: Path,
     *, selection: tuple[str, ...] | None = None,
     batch: range | None = None,
+    cancel: Callable[[], bool] | None = None,
     on_closed: Callable[[str], None] | None = None,
     on_not_started: Callable[[tuple[str, ...]], None] | None = None,
 ) -> tuple[RestoredUnit, ...]:
@@ -134,7 +135,8 @@ def translate_native_document(
                   ) -> tuple[tuple[tuple[bytes, str], ...], tuple[str, ...], dict[str, Any]]:
         result = supervision.supervise_generation(resources, prepared, measured, vocabulary,
                                                 reservations, measurement_folder,
-                                                measurement_pin, generation_folder, selection=selection)
+                                                measurement_pin, generation_folder, selection=selection,
+                                                **({"cancel": cancel} if cancel is not None else {}))
         if on_closed is not None:
             on_closed(host.sha(generation_folder / "supervision.json"))
         return result
@@ -227,7 +229,7 @@ def _observe_native_document(
 @dataclass(frozen=True, slots=True)
 class TranslationUncertainty:
     translation: RecoveredTranslation
-    attempt: Literal["initial", "retake"]
+    attempt: Literal["initial", "retake", "restart"]
     mandate_pin: str
     first_detected_at: datetime | None
     custody_verified: bool | None
@@ -276,7 +278,7 @@ def record_native_uncertainties(
         config, document, vocabulary_json, measurement_folder, measurement_pin, mandates)
     result: list[TranslationUncertainty] = []
     for row, request, (mandate, pin), predecessor in zip(rows, requests, mandates, previous, strict=True):
-        attempt: Literal["initial", "retake"] = "retake" if predecessor is not None else "initial"
+        attempt: Literal["initial", "retake", "restart"] = "retake" if predecessor is not None else "initial"
         first: datetime | None = None
         verified: bool | None = None
         evidence = None
@@ -285,6 +287,8 @@ def record_native_uncertainties(
             if predecessor is not None:
                 folder = folder / "retake"
             effect._directory(folder)
+            if folder.name.startswith("restart."):
+                attempt = "restart"
             record = folder / "uncertainty.json"
             binding = {"contract": "r5.t2.uncertainty.v1", "attempt": attempt,
                        **effect._binding(request, mandate)}

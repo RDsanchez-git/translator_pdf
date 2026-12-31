@@ -47,12 +47,14 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         if name in ("start", "resume"):
             options = sub.add_mutually_exclusive_group()
             if name == "resume":
+                options.add_argument("--restart-batch", action="store_true",
+                                     help="Repetir solo la tanda local interrumpida. Puede repetir inferencias.")
                 options.add_argument("--reconcile-only", action="store_true",
                                      help="Completar recibos con cierre verificado sin iniciar efectos nuevos.")
             options.add_argument("--one-batch", action="store_true",
                              help="Procesar una tanda de hasta 3060 tokens de entrada acumulados y 64 efectos. Continuar con resume.")
             sub.add_argument("--authorize", required=True, action="store_true",
-                             help="Autorizar efectos locales. Ctrl+C solicita pausa al cerrar la etapa o tanda en curso.")
+                             help="Autorizar efectos locales. Ctrl+C corta la generación o pausa al cerrar otra etapa.")
     args = parser.parse_args(argv)
     if args.config and len(args.config) != 1:
         raise api.InputError("arguments")
@@ -219,7 +221,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if not requested:
             requested = True
             try:
-                os.write(2, b"Pausa solicitada. Espera el cierre de la etapa o tanda activa.\n")
+                os.write(2, b"Corte solicitado. Espera el cierre del proceso activo.\n")
             except OSError:
                 pass
 
@@ -231,6 +233,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
         result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
                              one_batch=getattr(args, "one_batch", False), reconcile_only=reconcile,
+                             restart_batch=getattr(args, "restart_batch", False),
                              pause_requested=(lambda: requested) if listen else None,
                              progress=None if args.json or args.command == "status" else _show_progress)
     finally:
@@ -241,6 +244,11 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         message = "Traducción pendiente. Conservá el trabajo y continuá con resume --config TOML --authorize."
     if reconcile and result.state == "READY":
         message = "Revisión terminada sin iniciar efectos nuevos. Queda trabajo pendiente."
+    if result.reason == "interrupted batch":
+        message = ("Tanda interrumpida. Conservá el expediente. Para repetir solo esa tanda con posible "
+                   "repetición de inferencias, usá resume --config TOML --restart-batch --authorize.")
+    if result.reason == "no interrupted batch":
+        message = "Sin tanda interrumpida elegible. No se inició trabajo."
     if result.reason == "pause requested":
         message = "Pausa confirmada. Continuá con resume --config TOML --authorize."
     report = {"state": result.state, "stage": result.stage, "message": message,
@@ -257,6 +265,8 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if result.reason:
         report["reason"] = {
             **_GUARDS,
+            "interrupted batch": "BATCH_INTERRUPTED",
+            "no interrupted batch": "NO_INTERRUPTED_BATCH",
             "pause requested": "PAUSE_REQUESTED",
             "[R5-COV-009] capture inspection failed": "COVERAGE_FAILED",
             "generation RAM guard before Job": "LOW_RAM",

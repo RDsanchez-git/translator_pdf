@@ -326,6 +326,19 @@ class LocalApiTest(TestCase):
             self.assertEqual(failed["exit_code"], 8)
             self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
+    def test_restart_requires_distinct_authorization(self):
+        result = api.pipeline.DocumentOperationResult("generation", "UNKNOWN", reason="interrupted batch")
+        with patch.object(api.pipeline, "run_configured_pdf", return_value=result) as operation:
+            args = ("--config", str(self.file), "--restart-batch")
+            for mode, extra in (("status", []), ("start", ["--authorize"]), ("resume", []),
+                                ("resume", ["--authorize", "--one-batch"]),
+                                ("resume", ["--authorize", "--reconcile-only"])):
+                self.assertEqual(self.invoke(mode, *args, *extra)["exit_code"], 2)
+            operation.assert_not_called()
+            report = self.invoke("resume", *args, "--authorize")
+            self.assertEqual(report["reason"], "BATCH_INTERRUPTED")
+            self.assertTrue(operation.call_args.kwargs["restart_batch"])
+
     def test_reconciliation_scope(self):
         row = SimpleNamespace(translation=SimpleNamespace(state="UNKNOWN"), evidence="RESERVED_ONLY", escalation_due=True)
         blocked = api.pipeline.DocumentOperationResult("generation", "BLOCKED", (row,),

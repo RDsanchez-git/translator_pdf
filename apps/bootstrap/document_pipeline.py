@@ -276,7 +276,7 @@ def _operation_manifest(config: DocumentPipelineConfiguration, source: bytes, vo
     # Retain the byte identity of pre-selector article manifests.
     if config.document_class == "article":
         configuration.pop("document_class")
-    return json.dumps({"contract": "r5.document-operation.v4", "generation_batch_size": _BATCH_SIZE,
+    return json.dumps({"contract": "r5.document-operation.v5", "generation_batch_size": _BATCH_SIZE,
                        "generation_input_budget": _BATCH_TOKENS, "heading_percent": _HEADING_PERCENT,
                        "source": prep.sha(source),
                        "configuration": configuration, "vocabulary": prep.sha(vocabulary),
@@ -318,12 +318,52 @@ def _load_operation_confirmation(work: Path, binding: str, stage: str
     return pins, selection
 
 
+def _interrupted_selection(folder: Path, window: range, requests: tuple[prep.PreparedRequest, ...],
+                           rows: tuple[translation_factory.TranslationUncertainty, ...],
+                           mandates: tuple[tuple[bytes, str], ...], measurement: Path, measurement_pin: str,
+                           ) -> None:
+    """Admit only an interrupted supervised generation, never a lost normal confirmation."""
+    supervisor = translation_factory.supervision
+    effect._directory(folder)
+    raw = supervisor._read(folder / "request.json", supervisor.OUTPUT_BYTES)
+    request = json.loads(raw)
+    gate = host.load(folder / "job_assigned.json")
+    admission = effect.read_regular(folder.parent / ("admission." + folder.name + ".json"))
+    require(isinstance(request, dict) and isinstance(gate, dict)
+            and admission == supervisor._canonical({"stage": folder.name, "request": prep.sha(raw), "gate": gate})
+            and type(gate.get("launcher_pid")) is int and gate["launcher_pid"] > 0
+            and request.get("measurement") == str(measurement) and request.get("measurement_pin") == measurement_pin
+            and request.get("code") == supervisor._pins() and gate.get("mode") == "capture"
+            and gate.get("helper_sha256") == request["code"]["apps/lab/r5_t2_supervision.py"],
+            "interrupted generation identity differs")
+    pending = tuple(i for i in window if rows[i].translation.state != "RECOVERED")
+    require(bool(pending) and all(rows[i].translation.state == "UNKNOWN"
+            and rows[i].evidence in ("RESERVED_ONLY", "ENTERED", "STARTED", "TRANSPORT_PRESENT")
+            and rows[i].custody_verified is True for i in pending)
+            and all(row.translation.state in ("UNRESERVED", "RECOVERED") for i, row in enumerate(rows)
+                    if i not in window), "interrupted selection unsafe")
+    selection = None if len(pending) == len(requests) else [effect.effect_digest(requests[i]) for i in pending]
+    require(request.get("selection") == selection
+            and request.get("contract") == ("r5.t2.generation.v1" if selection is None else "r5.t2.generation.v2")
+            and request.get("effects") == [{"candidate": requests[i].digest, "mandate": mandates[i][1]}
+                                          for i in pending], "interrupted effects differ")
+    if effect._exists(folder / "supervision.json"):
+        report = host.load(folder / "supervision.json")
+        require(isinstance(report, dict) and report.get("job_closed") is True and (
+                (report.get("status") == "INTERRUPTED" and report.get("errors") == ["generation interrupted"])
+                or (report.get("status") == "STOPPED" and report.get("errors") == ["generation abnormal return"]
+                    and type(report.get("worker_returncode")) is int and report["worker_returncode"] != 0
+                    and report.get("active_processes_at_return") == 0)),
+                "generation failure requires review")
+    supervisor.require_job_gone(gate["job_name"])
+
+
 def run_configured_pdf(
     config: DocumentPipelineConfiguration, source: bytes, vocabulary_json: bytes,
     work: Path, destination: Path, *,
     mode: Literal["start", "resume", "status"],
     execution_authorized: bool = False, one_batch: bool = False,
-    reconcile_only: bool = False, pause_requested: Callable[[], bool] | None = None,
+    restart_batch: bool = False, reconcile_only: bool = False, pause_requested: Callable[[], bool] | None = None,
     digital_layer_declared_reliable: bool,
     offline_confirmed: bool = False,
     personal_use_license_confirmed: bool,
@@ -332,15 +372,17 @@ def run_configured_pdf(
     escalate_after_seconds: int = 3600,
     progress: Callable[[str, int, int], None] | None = None,
 ) -> DocumentOperationResult:
-    """Common development operation. Trusted serial caller; never retry an uncertain effect.
+    """Trusted serial caller. Only restart_batch can authorize a new local attempt.
 
     Start/resume authorize the bound local work, not the product or arbitrary
-    mandates. Status only observes and records uncertainty. A missing retained
-    pin in an existing dossier blocks recovery; it is never minted on reentry.
+    mandates. Status only observes and records uncertainty. An interrupted
+    attempt is never confirmed from an observation or a regenerated pin.
     """
     _admit_configuration(config)
     require(mode in ("start", "resume", "status"), "invalid operation mode")
     require(type(one_batch) is bool and not (mode == "status" and one_batch), "invalid batch option")
+    require(type(restart_batch) is bool and (not restart_batch or
+            (mode == "resume" and not one_batch and not reconcile_only)), "invalid restart option")
     require(type(reconcile_only) is bool and (not reconcile_only or (mode == "resume" and not one_batch)),
             "invalid reconciliation option")
     require(pause_requested is None or (mode != "status" and callable(pause_requested)), "invalid pause callback")
@@ -370,7 +412,7 @@ def run_configured_pdf(
     else:
         require(host.plain(work).is_dir()
                 and effect.read_regular(work / "operation.json") == manifest, "operation subject differs")
-    active = mode != "status" and not reconcile_only
+    active = mode != "status" and not reconcile_only and not restart_batch
     paused = False
 
     def may_start() -> bool:
@@ -519,12 +561,38 @@ def run_configured_pdf(
         size = len(requests)
         windows = {("generation" if w.start == 0 else f"generation.{w.start:06d}"): w
                    for w in _plan_generation(document, measured)}
-        require(generation_files <= {name + suffix for name in windows
+        # Each replacement uses a distinct dossier and a new per-effect mandate.
+        originals = windows
+        windows = {}
+        numbering: dict[str, tuple[str, int]] = {}
+        known = set(originals)
+        for stem, window in originals.items():
+            number = 0
+            name = stem
+            while name in generation_files and f"{stem}.r{number+1}" in generation_files:
+                require(name + ".confirmed.json" not in generation_files
+                        and name + ".not-started.json" not in generation_files, "superseded closure")
+                number += 1
+                name = f"{stem}.r{number}"
+                known.add(name)
+            windows[name] = window
+            numbering[name] = stem, number
+        require(generation_files <= {name + suffix for name in known
                                      for suffix in ("", ".confirmed.json", ".not-started.json")},
                 "unknown generation dossier")
         ordinary = tuple((raw, prep.sha(raw)) for raw in
                          (effect._json(effect.mandate_fields(r)) for r in requests))
         attempts = list(ordinary)
+        for name, window in windows.items():
+            stem, number = numbering[name]
+            if number:
+                for i in window:
+                    folder = effect._location(requests[i])
+                    if folder.name.startswith("restart."):
+                        raw = effect.restart_mandate(requests[i], binding, number)
+                        require(folder.name == f"restart.{number}" and effect.read_regular(folder / "mandate.json") == raw,
+                                "replacement identity differs")
+                        attempts[i] = raw, prep.sha(raw)
         retries: dict[str, tuple[str, ...] | None] = {}
 
         def admit_no_start(name: str, window: range) -> None:
@@ -567,8 +635,19 @@ def run_configured_pdf(
         for name, window in windows.items():
             generation = work / name
             batch = window if len(windows) > 1 else None
-            existing = _load_operation_confirmation(work, binding, name)
+            interrupted = (name in generation_files and name + ".confirmed.json" not in generation_files
+                           and effect._exists(work / ("admission." + name + ".json")))
             retrying = name in retries
+            if interrupted:
+                require(not retrying and last_present == window.start, "unexpected interrupted dossier")
+                _interrupted_selection(generation, window, requests, uncertainties, mandates,
+                                       measurement, measurement_pin)
+                if not restart_batch or generated:
+                    return result("UNKNOWN", reason="interrupted batch")
+                active = True
+                existing = None
+            else:
+                existing = _load_operation_confirmation(work, binding, name)
             states = tuple(uncertainties[i].translation.state for i in window)
             if existing is not None:
                 generation_pin, selection = existing[0][0], existing[1]
@@ -576,7 +655,7 @@ def run_configured_pdf(
                 require(all(i in window for i in indices) and (not retrying or retries[name] == selection),
                         "generation selection differs")
                 require(host.sha(generation / "supervision.json") == generation_pin, "generation closure changed")
-                if mode != "status" and "BLOCKED" not in states and "UNKNOWN" in states:
+                if mode != "status" and not restart_batch and "BLOCKED" not in states and "UNKNOWN" in states:
                     translation_factory.reconcile_native_document(
                         *observation_args, generation, generation_pin, selection=selection, batch=batch)
                     uncertainties = record()
@@ -584,14 +663,14 @@ def run_configured_pdf(
                     states = tuple(uncertainties[i].translation.state for i in window)
             if all(state == "RECOVERED" for state in states):
                 continue
-            if any(state in ("UNKNOWN", "BLOCKED") for state in states):
+            if not interrupted and any(state in ("UNKNOWN", "BLOCKED") for state in states):
                 return result("BLOCKED" if "BLOCKED" in states else "UNKNOWN",
                               reason="unresolved translation attempt")
             require(existing is None and last_present <= window.start, "later dossier exists without predecessor")
             # A missing batch marker cannot mask uncertainty in another
             # window, even on a status-only invocation.
             unresolved = {u.translation.state for u in uncertainties} & {"BLOCKED", "UNKNOWN"}
-            if unresolved:
+            if unresolved and not interrupted:
                 return result("BLOCKED" if "BLOCKED" in unresolved else "UNKNOWN",
                               reason="unresolved translation attempt")
             pending = tuple(i for i in window if uncertainties[i].translation.state != "RECOVERED")
@@ -601,21 +680,45 @@ def run_configured_pdf(
                         and all(uncertainties[i].translation.state == "NOT_STARTED" for i in pending),
                         "no-start selection state differs")
             else:
-                require(all(uncertainties[i].translation.state == "UNRESERVED" for i in pending),
+                require(interrupted or all(uncertainties[i].translation.state == "UNRESERVED" for i in pending),
                         "no-start attempt without eligible retained proof")
                 selection = None if len(pending) == size else tuple(
                     uncertainties[i].translation.effect_digest for i in pending)
-            if not fresh(stage) or (one_batch and generated):
+            if restart_batch and not interrupted and not generated:
+                return result("READY", reason="no interrupted batch")
+            if not fresh(stage) or ((one_batch or restart_batch) and generated):
+                if interrupted:
+                    return result("UNKNOWN", reason="interrupted batch")
                 return result("NOT_STARTED" if retrying else "READY")
 
             # No authority change on a resource pause. Live checks still run
             # during reservation, Job startup and the entire generation.
             pause = translation_factory.supervision.generation_pause(measurement)
             if pause:
+                if interrupted:
+                    return result("UNKNOWN", reason=pause)
                 return result("NOT_STARTED" if retrying else "READY", reason=pause)
 
             if not may_start():
+                if interrupted:
+                    return result("UNKNOWN", reason="interrupted batch")
                 return result("NOT_STARTED" if retrying else "READY")
+
+            if interrupted:
+                stem, number = numbering[name]
+                name = f"{stem}.r{number+1}"
+                generation = work / name
+                require(not effect._exists(generation), "replacement dossier exists")
+                for i in pending:
+                    folder = effect._location(requests[i])
+                    raw = effect.restart_mandate(requests[i], binding, number+1)
+                    marker = folder / "restart.json"
+                    if not effect._exists(marker):
+                        effect._write_receipt(marker, raw)
+                    require(effect.read_regular(marker) == raw, "replacement admission differs")
+                    attempts[i] = raw, prep.sha(raw)
+                mandates = tuple(attempts)
+                observation_args = (*observation_args[:-1], mandates)
 
             def retain_no_start(pins: tuple[str, ...]) -> None:
                 effect._write_receipt(work / (name + ".not-started.json"),
@@ -625,7 +728,13 @@ def run_configured_pdf(
                 translation_factory.translate_native_document(
                     *observation_args, generation, selection=selection, batch=batch,
                     on_closed=lambda pin: retain(name, (pin,), selection),
-                    on_not_started=None if retrying else retain_no_start)
+                    cancel=pause_requested,
+                    on_not_started=None if retrying or interrupted else retain_no_start)
+            except translation_factory.supervision.BatchInterrupted:
+                uncertainties = record()
+                _interrupted_selection(generation, window, requests, uncertainties, mandates,
+                                       measurement, measurement_pin)
+                return result("UNKNOWN", reason="interrupted batch")
             except translation_factory.GenerationNotStarted as exc:
                 if not retrying:
                     # Re-admit the positive proof before reporting a resumable attempt.
@@ -638,6 +747,8 @@ def run_configured_pdf(
                         "no-start proof not fully admitted")
                 return result("NOT_STARTED", reason=str(exc))
             generated = True
+            if restart_batch:
+                active = False
             uncertainties = record()
             notify()
             require(all(uncertainties[i].translation.state == "RECOVERED" for i in window),

@@ -1414,7 +1414,7 @@ def test_native_configuration_admits_measurement_before_reservation(configured_t
                                      "reconcile_inventory", "reconcile_proof",
                                      "partial", "partial_reconcile", "partial_order", "partial_unknown",
                                      "partial_missing", "partial_corrupt", "partial_reserved",
-                                     "partial_duplicate", "partial_empty", "partial_full", "retake"])
+                                     "partial_duplicate", "partial_empty", "partial_full", "retake", "cancel"])
 def test_native_translation_integral_supervision(captured, document_measurements, tmp_path,
                                                  monkeypatch, failure):
     """Real parent/worker, authority and server lifecycle; no native process or inference."""
@@ -1532,6 +1532,8 @@ def test_native_translation_integral_supervision(captured, document_measurements
             nonlocal current_job
             if self.returncode is not None:
                 return self.returncode
+            if failure == "cancel" and "--generation" in self.command:
+                return None
             gate = sup.host.load(self.folder / "job_assigned.json")
             current_job = jobs[-1]
             assert current_job.name == gate["job_name"] and current_job.assigned
@@ -1568,6 +1570,10 @@ def test_native_translation_integral_supervision(captured, document_measurements
             return self.returncode
 
         def kill(self):
+            if failure == "cancel":
+                assert jobs[-1].closed
+                self.returncode = -1
+                return
             pytest.fail("synthetic worker already exited")
 
     class Server:
@@ -1657,6 +1663,14 @@ def test_native_translation_integral_supervision(captured, document_measurements
     if failure == "destination":
         generation.mkdir()
     args = (config, document, vocabulary, measurement, pin, mandates, generation)
+    if failure == "cancel":
+        with pytest.raises(sup.BatchInterrupted):
+            translate_native_document(*args, cancel=lambda: True)
+        assert jobs[-1].closed and not sends and not worker_errors
+        assert sup.host.load(generation / "supervision.json")["status"] == "INTERRUPTED"
+        assert (tmp_path / "admission.generate.json").is_file()
+        no_receipts()
+        return
     if failure == "retake":
         from apps.bootstrap.translation_factory import GenerationNotStarted, reconcile_native_document
 
@@ -2752,7 +2766,7 @@ def test_uncertainty_rejects_invalid_observations(configured_translation, monkey
 
 
 @pytest.mark.parametrize("configured_recovery_subject", [True], indirect=True)
-@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile", "compilation", "delivery"])
+@pytest.mark.parametrize("interrupted", [False, True, "retake", "coverage", "pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile", "compilation", "delivery", "kill", "ctrl_c", "twice"])
 def test_common_operation_start_reentry_and_uncertainty(
         configured_recovery_subject, tmp_path, monkeypatch, interrupted):
     from shutil import copytree
@@ -2769,7 +2783,7 @@ def test_common_operation_start_reentry_and_uncertainty(
     measured = factory.supervision.admit_measurement(
         inputs["measurement_folder"], inputs["measurement_pin"], document, vocab, config.translation.resources)
     # Keep the original confirmed fixture separate from this fresh operation.
-    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile")
+    batched = interrupted in ("pause", "serial", "tamper", "low", "lost", "pinned", "pressure", "signal", "reconcile", "kill", "ctrl_c", "twice")
     if batched:
         # Exercise real token planning even for a two-request test document.
         monkeypatch.setattr(pipeline, "_BATCH_TOKENS", max(json.loads(r[1])["input_tokens"] for r in measured))
@@ -2837,27 +2851,34 @@ def test_common_operation_start_reentry_and_uncertainty(
         assert (folder / "supervision.json").read_bytes() == measurement_report
         return measured
 
+    def next_folder():
+        if interrupted == "twice" and reserved:
+            return work / ("generation.000001" if len(reserved) == 3 else f"generation.r{len(reserved)}")
+        if not reserved:
+            return work / "generation"
+        return work / ("generation.000001.r1" if len(reserved) == 2 else "generation.000001")
+
     def validate(folder, measurement, resources_arg, candidates):
         # Simulate RAM dropping after successful admission but before Job creation.
         if ((interrupted == "retake" and not (work / "generation.not-started.json").exists())
                 or (interrupted == "low" and reserved and not (work / "generation.000001.not-started.json").exists())):
             ram[0] = factory.host.GIB
-        assert folder == work / ("generation.000001" if reserved else "generation")
+        assert folder == next_folder()
         assert measurement == work / "measurement"
         assert resources_arg == config.translation.resources and len(candidates) == len(objectives)
         assert not folder.exists()
 
     def supervise(resources_arg, doc, measurements, vocabulary, reservations,
-                  measurement, measurement_pin, folder, *, selection):
+                  measurement, measurement_pin, folder, *, selection, cancel=None):
         assert (resources_arg, doc, measurements, vocabulary, measurement, measurement_pin, folder, selection) == (
             config.translation.resources, document, measured, vocab, work / "measurement",
-            prep.sha(measurement_report), work / ("generation.000001" if reserved else "generation"),
+            prep.sha(measurement_report), next_folder(),
             tuple(effect.effect_digest(r.request) for r, _ in reservations) if batched else None)
         events.append("generation")
         assert all((r.directory.name == "retake") == (interrupted == "retake" or (interrupted == "low" and bool(reserved)))
                    for r, _ in reservations)
         folder.mkdir()
-        indices = range(len(reserved), len(reserved) + len(reservations))
+        indices = effect._selected_indices(effect.authority_requests(doc, measurements, vocabulary), selection)
         texts = ("Dados {v0} y {v1}, siga.", "Leyenda")
         streams = tuple(effect_fixture.stream(
             (r.request, r.mandate, pin, measured[i][0], objectives[i]), texts[i])
@@ -2869,13 +2890,32 @@ def test_common_operation_start_reentry_and_uncertainty(
         reserved.extend(reservations)
         if interrupted == "pressure" and len(reserved) == 1:
             ram[0] = factory.supervision.server.RAM_INITIAL - 1
+        if ((interrupted in ("kill", "ctrl_c") and len(reserved) == 2)
+                or (interrupted == "twice" and len(reserved) < 3)):
+            sup = factory.supervision
+            raw = sup._canonical({"measurement": str(measurement), "measurement_pin": measurement_pin,
+                "effects": [{"candidate": r.request.digest, "mandate": pin} for r, pin in reservations],
+                "selection": selection, "code": sup._pins(), "contract": "r5.t2.generation.v2"})
+            gate = {"job_name": "synthetic", "launcher_pid": 101, "mode": "capture",
+                    "helper_sha256": sup._pins()["apps/lab/r5_t2_supervision.py"]}
+            (folder / "request.json").write_bytes(raw)
+            (folder / "job_assigned.json").write_bytes(sup._canonical(gate))
+            (work / ("admission." + folder.name + ".json")).write_bytes(
+                sup._canonical({"stage": folder.name, "request": prep.sha(raw), "gate": gate}))
+            if interrupted in ("kill", "twice"):
+                raise OSError("parent killed")
+            assert cancel and cancel()
+            (folder / "supervision.json").write_bytes(sup._canonical({
+                "status": "INTERRUPTED", "job_closed": True, "errors": ["generation interrupted"]}))
+            raise sup.BatchInterrupted("generation interrupted")
         if interrupted == "lost" and len(reserved) == 2:
             raise OSError("lost worker before closure")
         (folder / "supervision.json").write_bytes(generation_report)
         return (), transports, closure
 
     def confirm(*args, **kwargs):
-        assert (work / "generation.confirmed.json").is_file()
+        initial = "generation.r2" if interrupted == "twice" else "generation"
+        assert (work / (initial + ".confirmed.json")).is_file()
         if (interrupted is True or (interrupted in ("pinned", "reconcile") and len(reserved) == 1)) and not kwargs.get("allow_existing", False):
             raise OSError("synthetic interruption before receipt confirmation")
         return real_confirm(*args, **kwargs)
@@ -2923,10 +2963,14 @@ def test_common_operation_start_reentry_and_uncertainty(
                   personal_use_license_confirmed=True, scientific_problems=document.scientific_problems,
                   observed_at=_UNCERTAINTY_TIME, escalate_after_seconds=0)
 
-    def run(mode, authorized=False, *, reconcile_only=False):
+    monkeypatch.setattr(factory.supervision, "require_job_gone", lambda name: None)
+
+    def run(mode, authorized=False, *, reconcile_only=False, restart=False):
         progress = []
 
         def pause():
+            if interrupted == "ctrl_c":
+                return len(reserved) == 2
             if interrupted == "signal":
                 return bool(reserved)
             return progress[-1][0] == interrupted
@@ -2941,9 +2985,9 @@ def test_common_operation_start_reentry_and_uncertainty(
         with patch.object(pipeline, "validate_mineru_visuals", wraps=pipeline.validate_mineru_visuals) as check:
             result = pipeline.run_configured_pdf(
                 config, source, vocab, work, destination, mode=mode, execution_authorized=authorized,
-                progress=observe, reconcile_only=reconcile_only,
-                pause_requested=pause if mode == "start" and interrupted in ("signal", "compilation", "delivery") else None,
-                one_batch=batched and not reconcile_only and interrupted not in ("serial", "pressure", "signal", "reconcile")
+                progress=observe, reconcile_only=reconcile_only, restart_batch=restart,
+                pause_requested=pause if (interrupted == "ctrl_c" and mode == "resume" and not restart) or mode == "start" and interrupted in ("signal", "compilation", "delivery") else None,
+                one_batch=batched and not restart and not reconcile_only and interrupted not in ("serial", "pressure", "signal", "reconcile")
                 and mode != "status", **kwargs)
         assert progress[0] == ("preflight", 0, 0)
         assert result.progress_failed == (mode == "status")
@@ -2997,7 +3041,20 @@ def test_common_operation_start_reentry_and_uncertainty(
     assert first.coverage.state == "OBSERVED" and first.coverage.notices
     assert b"coverage" not in (work / "operation.json").read_bytes()
     expected = ["preflight", "capture", "measurement", "generation"]
-    if batched:
+    if interrupted == "twice":
+        for _ in range(2):
+            assert first.state == "BLOCKED", first.reason
+            status = run("status")
+            assert status.state == "UNKNOWN" and status.reason == "interrupted batch", status.reason
+            assert [u.translation.state for u in status.uncertainties] == ["UNKNOWN", "UNRESERVED"]
+            first = run("resume", True, restart=True)
+        assert first.state == "READY" and not destination.exists(), first.reason
+        assert [u.translation.state for u in first.uncertainties] == ["RECOVERED", "UNRESERVED"]
+        assert len({r.directory for r, _ in reserved}) == 3
+        assert len({r.request for r, _ in reserved}) == 1
+        first = run("resume", True)
+        expected.extend(["generation"] * 3)
+    elif batched:
         if interrupted in ("pinned", "reconcile"):
             assert first.state == "BLOCKED" and run("status").state == "UNKNOWN"
             expected.append("reconciliation")
@@ -3040,6 +3097,32 @@ def test_common_operation_start_reentry_and_uncertainty(
         if interrupted != "serial":
             first = run("resume", True)
         expected.append("generation")
+        if interrupted in ("kill", "ctrl_c"):
+            assert first.state == ("BLOCKED" if interrupted == "kill" else "UNKNOWN"), first.reason
+            for status in (run("status"), run("resume", True), run("resume", True, reconcile_only=True)):
+                assert status.state == "UNKNOWN" and status.reason == "interrupted batch", status.reason
+                assert [u.translation.state for u in status.uncertainties] == ["RECOVERED", "UNKNOWN"]
+            saved = _authority_snapshot()
+            with monkeypatch.context() as changed:
+                def alive(name):
+                    raise RuntimeError("job still present")
+                changed.setattr(factory.supervision, "require_job_gone", alive)
+                assert run("resume", True, restart=True).state == "BLOCKED"
+            gate_path = work / "generation.000001/job_assigned.json"
+            saved_gate = gate_path.read_bytes()
+            gate_path.write_bytes(b"{}")
+            assert run("resume", True, restart=True).state == "BLOCKED"
+            gate_path.write_bytes(saved_gate)
+            assert events == expected and _authority_snapshot() == saved
+            retried = run("resume", True, restart=True)
+            assert retried.state == "READY" and not destination.exists(), retried.reason
+            assert all(u.translation.state == "RECOVERED" for u in retried.uncertainties)
+            assert all(_authority_snapshot()[key] == value for key, value in saved.items())
+            assert len(reserved) == 3 and reserved[1][0].request == reserved[2][0].request
+            assert reserved[2][0].directory == reserved[1][0].directory / "restart.1"
+            expected.append("generation")
+            assert run("resume", True, restart=True).state == "READY" and events == expected
+            first = run("resume", True)
         if interrupted == "lost":
             assert first.state == "BLOCKED" and not destination.exists()
             again = run("resume", True)
@@ -3050,7 +3133,7 @@ def test_common_operation_start_reentry_and_uncertainty(
             assert reviewed.uncertainties[1].evidence == "TRANSPORT_PRESENT"
             assert all(_authority_snapshot()[key] == value for key, value in before.items())
             return
-        assert len(reserved) == 2 and reserved[0][0].directory != reserved[1][0].directory
+        assert len(reserved) == (3 if interrupted in ("kill", "ctrl_c") else 2) and reserved[0][0].directory != reserved[1][0].directory
     if interrupted == "retake":
         assert first.state == "NOT_STARTED" and not destination.exists(), first
         assert events == expected[:-1] and not (work / "generation").exists()
@@ -3321,3 +3404,23 @@ def test_pause_before_reservation(tmp_path, monkeypatch, shortage):
     assert sup.generation_pause(tmp_path) == {
         "ram": "generation RAM reserve guard", "commit": "generation commit guard",
         "disk": "generation disk guard", "none": ""}[shortage]
+
+@pytest.mark.parametrize("handle,error", [(0, 2), (0, 5), (10, 0)])
+def test_restart_requires_absent_windows_job(monkeypatch, handle, error):
+    from unittest.mock import Mock
+    from apps.lab import r5_t2_supervision as sup
+
+    kernel = Mock()
+    kernel.OpenJobObjectW.return_value = handle
+    monkeypatch.setattr(sup.host, "_dll", lambda name: kernel)
+    monkeypatch.setattr(sup.ctypes, "get_last_error", lambda: error, raising=False)
+    name = "Local\\R5-extraction-" + "a" * 32
+    if not handle and error == 2:
+        sup.require_job_gone(name)
+    else:
+        with pytest.raises(RuntimeError):
+            sup.require_job_gone(name)
+    if handle:
+        kernel.CloseHandle.assert_called_once_with(handle)
+    with pytest.raises(RuntimeError):
+        sup.require_job_gone("invalid")

@@ -78,6 +78,13 @@ def retake_mandate_fields(request: PreparedRequest, previous_closure_sha256: str
             "previous_closure_sha256": previous_closure_sha256}
 
 
+def restart_mandate(request: PreparedRequest, operation: str, number: int) -> bytes:
+    require(isinstance(operation, str) and re.fullmatch("[0-9a-f]{64}", operation) is not None
+            and type(number) is int and number > 0, "invalid replacement identity")
+    return _json({**mandate_fields(request), "contract": "r5.t2.batch-restart.v1",
+                  "operation": operation, "number": number})
+
+
 def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str,
               *, allow_retake: bool = False) -> str | None:
     require(request.profile_digest == profile_digest(), "profile differs")
@@ -85,6 +92,10 @@ def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: st
     value = json.loads(mandate)
     expected = mandate_fields(request)
     previous = None
+    if isinstance(value, dict) and value.get("contract") == "r5.t2.batch-restart.v1":
+        require(mandate == restart_mandate(request, value["operation"], value["number"]),
+                "replacement mandate differs")
+        return None
     if allow_retake and isinstance(value, dict) and value.get("contract") == "r5.t2.owner-retake-mandate.v1":
         previous = value.get("previous_closure_sha256")
         if not isinstance(previous, str):
@@ -97,8 +108,37 @@ def _validate(request: PreparedRequest, mandate: bytes, expected_mandate_sha: st
     return previous
 
 
-def _location(request: PreparedRequest) -> Path:
+def _root(request: PreparedRequest) -> Path:
     return Path.home().absolute() / ROOT_NAME / AUTHORITY_NAME / effect_digest(request)
+
+
+def _location(request: PreparedRequest) -> Path:
+    root = current = _root(request)
+    if not _exists(root):
+        return root
+    number = 1
+    while _exists(root / f"restart.{number}"):
+        _directory(current)
+        require(not _exists(current / "receipt.json") and not _exists(current / "retake"),
+                "replacement conflicts with prior authority")
+        current = root / f"restart.{number}"
+        number += 1
+    return current
+
+
+def _reservation_path(request: PreparedRequest, mandate: bytes) -> Path:
+    current = _location(request)
+    value = json.loads(mandate)
+    if value["contract"] != "r5.t2.batch-restart.v1":
+        return current
+    number = value["number"]
+    root = _root(request)
+    prior = root if number == 1 else root / f"restart.{number-1}"
+    require(current == prior and not _exists(current / "receipt.json") and not _exists(current / "retake"),
+            "replacement predecessor differs")
+    _directory(prior)
+    require(read_regular(prior / "restart.json") == mandate, "replacement not admitted")
+    return root / f"restart.{number}"
 
 
 def _binding(request: PreparedRequest, mandate: bytes) -> dict[str, str]:
@@ -117,7 +157,7 @@ def reserve(request: PreparedRequest, mandate: bytes, expected_mandate_sha: str)
     """Reserve even before server startup; any partial reservation blocks replay."""
     _validate(request, mandate, expected_mandate_sha)
     _require_json(request)
-    folder = _location(request)
+    folder = _reservation_path(request, mandate)
     _directory(folder.parent.parent)
     folder.parent.mkdir(exist_ok=True)
     _directory(folder.parent)
@@ -240,6 +280,12 @@ def _verify_files(request: PreparedRequest, mandate: bytes, folder: Path) -> boo
     previous = _validate(request, mandate, sha(mandate), allow_retake=True)
     expected_folder = _location(request) / "retake" if previous is not None else _location(request)
     require(folder == expected_folder, "authority location differs")
+    if folder.name.startswith("restart."):
+        value = json.loads(mandate)
+        require(value.get("contract") == "r5.t2.batch-restart.v1"
+                and folder.name == f"restart.{value['number']}", "replacement attempt differs")
+        prior = folder.parent if value["number"] == 1 else folder.parent / f"restart.{value['number']-1}"
+        require(read_regular(prior / "restart.json") == mandate, "replacement admission differs")
     _directory(folder)
     require(read_regular(folder / "mandate.json") == mandate
             and read_regular(folder / "request.json") == request.body, "custody bytes differ")
@@ -282,6 +328,7 @@ def dispatch(reservation: ReservedEffect, port: int, key: str,
     request, mandate, folder = reservation.request, reservation.mandate, reservation.directory
     require(_verify_files(request, mandate, folder), "attempt protocol missing")
     _require_json(request)
+    require(not _exists(folder / "restart.json"), "attempt superseded")
     check()
     _write(folder / "ENTRY.json", _entered(request, mandate))
     _no_effect_artifacts(folder)
@@ -303,6 +350,7 @@ def _observe(request: PreparedRequest, mandate: bytes, prompt: bytes, closure: d
              folder: Path) -> tuple[str, dict[str, object]]:
     if _verify_files(request, mandate, folder):
         require(read_regular(folder / "ENTRY.json") == _entered(request, mandate), "ENTRY differs")
+    require(not _exists(folder / "restart.json"), "attempt superseded")
     started = _started(request, mandate, folder)
     require(sha(prompt) == request.prompt_sha256, "prompt differs")
     raw = read_regular(transport_path(folder, request))
@@ -523,7 +571,7 @@ def reserve_document(
     for i, previous in zip(indices, predecessors, strict=True):
         request = requests[i]
         _require_json(request)
-        folder = _location(request)
+        folder = _reservation_path(request, mandates[i][0])
         _directory(folder.parent.parent)
         if _exists(folder.parent):
             _directory(folder.parent)
