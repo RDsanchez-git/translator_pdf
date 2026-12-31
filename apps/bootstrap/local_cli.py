@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import signal
+import threading
 import sys
 import time
 from collections import Counter
@@ -42,10 +45,14 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                          help="Trabajo v1. Podés separar los recursos con resources = \"equipo.toml\". Rutas relativas al archivo que las declara.")
         sub.add_argument("--json", action="store_true", help="Salida JSON v1.")
         if name in ("start", "resume"):
-            sub.add_argument("--one-batch", action="store_true",
+            options = sub.add_mutually_exclusive_group()
+            if name == "resume":
+                options.add_argument("--reconcile-only", action="store_true",
+                                     help="Completar recibos con cierre verificado sin iniciar efectos nuevos.")
+            options.add_argument("--one-batch", action="store_true",
                              help="Procesar una tanda de hasta 3060 tokens de entrada acumulados y 64 efectos. Continuar con resume.")
             sub.add_argument("--authorize", required=True, action="store_true",
-                             help="Autorizar efectos locales de esta invocación.")
+                             help="Autorizar efectos locales. Ctrl+C solicita pausa al cerrar la etapa o tanda en curso.")
     args = parser.parse_args(argv)
     if args.config and len(args.config) != 1:
         raise api.InputError("arguments")
@@ -205,15 +212,44 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "Inventario local. Elegibilidad e integridad completa sin verificar."
             if ok else "Revisá los recursos indicados. Elegibilidad sin verificar.")}
     started = time.monotonic()
-    result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
-                         one_batch=getattr(args, "one_batch", False),
-                         progress=None if args.json or args.command == "status" else _show_progress)
+    requested = False
+
+    def request_pause(_signum: int, _frame: Any) -> None:
+        nonlocal requested
+        if not requested:
+            requested = True
+            try:
+                os.write(2, b"Pausa solicitada. Espera el cierre de la etapa o tanda activa.\n")
+            except OSError:
+                pass
+
+    reconcile = getattr(args, "reconcile_only", False)
+    listen = (args.command in ("start", "resume") and not reconcile
+              and threading.current_thread() is threading.main_thread()
+              and signal.getsignal(signal.SIGINT) is not None)
+    previous = signal.signal(signal.SIGINT, request_pause) if listen else None
+    try:
+        result = api.run_pdf(args.config, mode=args.command, execution_authorized=getattr(args, "authorize", False),
+                             one_batch=getattr(args, "one_batch", False), reconcile_only=reconcile,
+                             pause_requested=(lambda: requested) if listen else None,
+                             progress=None if args.json or args.command == "status" else _show_progress)
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
     code, message = _STATES[result.state]
     if result.state == "READY" and result.stage == "generation" and result.uncertainties:
         message = "Traducción pendiente. Conservá el trabajo y continuá con resume --config TOML --authorize."
+    if reconcile and result.state == "READY":
+        message = "Revisión terminada sin iniciar efectos nuevos. Queda trabajo pendiente."
+    if result.reason == "pause requested":
+        message = "Pausa confirmada. Continuá con resume --config TOML --authorize."
     report = {"state": result.state, "stage": result.stage, "message": message,
               "translation_states": dict(Counter(u.translation.state for u in result.uncertainties)),
               "observations": len(result.observations), "has_reason": bool(result.reason)}
+    unknown = [u for u in result.uncertainties if u.translation.state == "UNKNOWN"]
+    if unknown:
+        report["unknown_evidence"] = dict(Counter(u.evidence or "UNCLASSIFIED" for u in unknown))
+        report["escalation_due"] = sum(u.escalation_due for u in unknown)
     report["invocation_seconds"] = round(time.monotonic() - started, 3)
     report["stage_seconds"] = {name: round(seconds, 3) for name, seconds in result.stage_seconds}
     if result.progress_failed:
@@ -221,6 +257,7 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if result.reason:
         report["reason"] = {
             **_GUARDS,
+            "pause requested": "PAUSE_REQUESTED",
             "[R5-COV-009] capture inspection failed": "COVERAGE_FAILED",
             "generation RAM guard before Job": "LOW_RAM",
             "generation RAM guard not remediated": "LOW_RAM",
@@ -252,6 +289,8 @@ def _execute(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     " Pausa antes de iniciar la tanda. Cuando haya recursos, continuá con resume.")
             else:
                 report["message"] = _ADVICE[report["reason"]] + " Conservá el expediente. No repitas el trabajo."
+        elif report["reason"] == "UNRESOLVED_TRANSLATION" and args.command == "status" and result.state == "UNKNOWN":
+            report["message"] = "Efectos inciertos. Solo verificá cierres con resume --reconcile-only --config TOML --authorize."
         elif report["reason"] == "MISSING_CONFIRMATION":
             report["message"] = "Etapa sin confirmación. Conservá el expediente. No fuerces la reanudación."
         elif report["reason"] == "MISSING_GLYPH":

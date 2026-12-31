@@ -232,6 +232,27 @@ class TranslationUncertainty:
     first_detected_at: datetime | None
     custody_verified: bool | None
     escalation_due: bool
+    evidence: str | None = None
+
+
+def _unknown_evidence(request: prep.PreparedRequest, mandate: bytes, folder: Path, complete: bool) -> str:
+    """Diagnostic observations only. Even an empty reservation cannot authorize replay."""
+    if not complete:
+        return "INCOMPLETE_RESERVATION"
+    try:
+        entered = effect._exists(folder / "ENTRY.json")
+        started = effect._exists(folder / "STARTED.json")
+        transport = effect._exists(effect.transport_path(folder, request))
+        if not entered:
+            return "INVALID_EVIDENCE" if started or transport else "RESERVED_ONLY"
+        if effect.read_regular(folder / "ENTRY.json") != effect._entered(request, mandate):
+            return "INVALID_EVIDENCE"
+        if not started:
+            return "INVALID_EVIDENCE" if transport else "ENTERED"
+        effect._started(request, mandate, folder)
+        return "TRANSPORT_PRESENT" if transport else "STARTED"
+    except (OSError, ValueError, RuntimeError):
+        return "INVALID_EVIDENCE"
 
 
 def record_native_uncertainties(
@@ -258,6 +279,7 @@ def record_native_uncertainties(
         attempt: Literal["initial", "retake"] = "retake" if predecessor is not None else "initial"
         first: datetime | None = None
         verified: bool | None = None
+        evidence = None
         if row.state in ("UNKNOWN", "RECOVERED"):
             folder = effect._location(request)
             if predecessor is not None:
@@ -273,6 +295,7 @@ def record_native_uncertainties(
                         require(effect.read_regular(path) == expected, "uncertain custody bytes differ")
                 complete = (effect._verify_files(request, mandate, folder)
                             if effect._exists(folder / "attempt.json") else False)
+                evidence = _unknown_evidence(request, mandate, folder, complete)
             else:
                 complete = False  # no new observation to record for a confirmed result
             if effect._exists(record):
@@ -293,7 +316,7 @@ def record_native_uncertainties(
                                                      "custody_verified": verified}))
         due = row.state == "BLOCKED" or (row.state == "UNKNOWN" and first is not None
                                          and (now - first).total_seconds() >= escalate_after_seconds)
-        result.append(TranslationUncertainty(row, attempt, pin, first, verified, due))
+        result.append(TranslationUncertainty(row, attempt, pin, first, verified, due, evidence))
     return tuple(result)
 
 

@@ -301,6 +301,47 @@ class LocalApiTest(TestCase):
                 api.run_pdf(self.file, mode="status", one_batch=True)
             operation.assert_not_called()
 
+    def test_cooperative_interrupt_and_restore(self):
+        import signal
+
+        previous = signal.getsignal(signal.SIGINT)
+
+        def interrupt(*args, pause_requested, **kwargs):
+            self.assertFalse(pause_requested())
+            handler = signal.getsignal(signal.SIGINT)
+            self.assertIsNot(handler, previous)
+            handler(signal.SIGINT, None)
+            handler(signal.SIGINT, None)
+            self.assertTrue(pause_requested())
+            if kwargs["mode"] == "resume":
+                raise OSError("failed after signal")
+            return api.pipeline.DocumentOperationResult("generation", "READY", reason="pause requested")
+
+        with patch.object(api.pipeline, "run_configured_pdf", side_effect=interrupt), patch.object(cli.os, "write") as ack:
+            report = self.invoke("start", "--config", str(self.file), "--authorize")
+            self.assertEqual(report["reason"], "PAUSE_REQUESTED")
+            self.assertIs(signal.getsignal(signal.SIGINT), previous)
+            ack.assert_called_once()
+            failed = self.invoke("resume", "--config", str(self.file), "--authorize")
+            self.assertEqual(failed["exit_code"], 8)
+            self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_reconciliation_scope(self):
+        row = SimpleNamespace(translation=SimpleNamespace(state="UNKNOWN"), evidence="RESERVED_ONLY", escalation_due=True)
+        blocked = api.pipeline.DocumentOperationResult("generation", "BLOCKED", (row,),
+                                                       reason="dossier exists without retained confirmation pin")
+        with patch.object(api.pipeline, "run_configured_pdf", return_value=blocked) as operation:
+            args = ("--config", str(self.file), "--reconcile-only")
+            for command, extra in (("start", ["--authorize"]), ("resume", []), ("status", []),
+                                   ("resume", ["--authorize", "--one-batch"])):
+                self.assertEqual(self.invoke(command, *args, *extra)["exit_code"], 2)
+            operation.assert_not_called()
+            report = self.invoke("resume", *args, "--authorize")
+            self.assertTrue(operation.call_args.kwargs["reconcile_only"])
+            self.assertEqual(report["reason"], "MISSING_CONFIRMATION")
+            self.assertEqual(report["unknown_evidence"], {"RESERVED_ONLY": 1})
+            self.assertEqual(report["escalation_due"], 1)
+
     def test_generation_pause_advice(self):
         for reason, code in (("generation RAM reserve guard", "LOW_RAM"),
                              ("generation commit guard", "LOW_COMMIT"),
@@ -329,6 +370,8 @@ class LocalApiTest(TestCase):
                 flags = [] if mode == "status" else ["--authorize"]
                 report = self.invoke(mode, "--config", str(self.file), *flags)
                 operation.assert_called_once()
+                if mode != "status":
+                    self.assertTrue(callable(operation.call_args.kwargs.pop("pause_requested")))
                 self.assertEqual(expected, operation.call_args)
                 self.assertEqual((report["state"], report["exit_code"]), (state, code))
                 self.assertNotIn("private snippet", str(report))
