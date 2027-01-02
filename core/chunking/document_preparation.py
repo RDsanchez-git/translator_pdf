@@ -12,7 +12,7 @@ from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock,
 
 BlockAction = Literal["translate", "preserve", "group", "unresolved", "continue"]
 _ACTIONS = frozenset(("translate", "preserve", "group", "unresolved", "continue"))
-_LINGUISTIC = frozenset(("text", "document_title", "heading", "header",
+_LINGUISTIC = frozenset(("text", "document_title", "heading",
                          "footer", "aside", "footnote", "caption"))
 _GROUPS = frozenset(("figure", "chart", "table", "code"))
 
@@ -309,7 +309,7 @@ def running_margins(evidence: ExtractionEvidence) -> set[str]:
             repeats.setdefault(key, set()).add(b.page_number)
             candidates[b.locator] = key
     # Repetition does not establish semantic redundancy. Preserve the first
-    # occurrence for translation unless the header is already a real title.
+    # occurrence for display unless the header is already a real title.
     redundant = {key for key in repeats if key[0] == "header" and
                  (key[1] in titles or re.sub(r"^\d+(?:\.\d+)*\.?\s+", "", key[1]) in titles)}
     retained: set[tuple[str, str]] = set()
@@ -557,6 +557,8 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             folio = (block.role == "page_number" and block.literal is None and block.asset_path is None
                      and bool(block.spans) and all(s.kind == "text" and s.link_target is None
                                                    for s in block.spans))
+            header = (block.role == "header" and block.parent is None
+                      and block.literal is None and block.asset_path is None)
             reference = (block.role == "reference" and block.parent is None
                          and block.literal is None and block.asset_path is None
                          and any(s.text.strip() for s in block.spans))
@@ -566,7 +568,7 @@ def prepare_document(evidence: ExtractionEvidence, *, source_sha256: str, native
             code = (listing and not block.spans
                     and block.literal is None and block.bbox is not None
                     and block.asset_path == f"code/{index}.png")
-            require(not descendants and (code if listing else visual or folio or reference
+            require(not descendants and (code if listing else visual or folio or header or reference
                                          or _math_note(block) or block.locator in displays or block.locator in margins),
                     "unsupported preserve disposition")
         elif decision.action in ("translate", "continue"):
@@ -675,7 +677,7 @@ def prepare_observed_document(
     displays = {loc for loc, kind, _, _ in evidence.editorial or () if kind == "display"}
     for index, block in enumerate(evidence.blocks):
         action: BlockAction
-        if block.role == "reference" or block.locator in margins:
+        if block.role in ("reference", "header") or block.locator in margins:
             # Preserve each fragment in place, even across pages. Never infer a join.
             action = "preserve"
         elif index in confirmed and decisions[confirmed[index]].action in ("translate", "continue"):

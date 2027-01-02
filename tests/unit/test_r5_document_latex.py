@@ -172,7 +172,6 @@ def test_canonical_page_and_caption(subject):
 
 
 @pytest.mark.parametrize("role,prefix,suffix", [
-    ("header", r"{\footnotesize\textit{Cabecera de origen: }", r"\par}"),
     ("footer", r"{\footnotesize\textit{Pie de origen: }", r"\par}"),
     ("aside", r"{\footnotesize\textit{Anotación lateral de origen: }", r"\par}"),
     ("footnote", r"{\footnotesize ", r"\par}"),
@@ -297,7 +296,7 @@ def test_protected_heading_stays_visible_without_unsafe_bookmark(subject):
     assert r"\pdfbookmark[" not in tex
 
 
-@pytest.mark.parametrize("role", ["header", "footer", "aside", "footnote"])
+@pytest.mark.parametrize("role", ["footer", "aside", "footnote"])
 def test_auxiliary_block_retains_position_and_small_type(subject, role):
     doc, restored, objectives = subject
     blocks = (replace(doc.evidence.blocks[0], role=role, native_kind=role, reported_level=None), *doc.evidence.blocks[1:])
@@ -1622,15 +1621,15 @@ def test_running_margin_retained_for_chapter_only(subject):
     d = prepare_observed_document(evidence)
     assert decode_document(*encode_document(d)) == d
     units = d.require_complete_units()
-    assert len(units) == 3 and d.blocks[3].decision.action == "preserve"
-    assert d.scientific_problems and d.blocks[4].decision.action == "translate"
+    assert len(units) == 2 and d.blocks[3].decision.action == "preserve"
+    assert d.scientific_problems and d.blocks[4].decision.action == "preserve"
     rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", t),))
-                 for u, t in zip(units, ("Mercados", "Precios", "Información"), strict=True))
+                 for u, t in zip(units, ("Mercados", "Precios"), strict=True))
     tex = render_document(d, rows, tuple(u.digest for u in units), document_class="book")
     assert "17 Mercados" in tex and tex.count(r"\chapter*") == 1
-    assert tex.count("Cabecera de origen") == 1 and "Información" in tex
+    assert tex.count("Cabecera de origen") == 1 and "Unique information" in tex
     legacy = prepare_observed_document(replace(evidence, editorial=None))
-    assert len(decode_document(*encode_document(legacy)).require_complete_units()) == 4
+    assert len(decode_document(*encode_document(legacy)).require_complete_units()) == 2
 
 
 @pytest.mark.parametrize("left", [.31, .42, .54])
@@ -1773,7 +1772,7 @@ def test_repeated_editorial_margin_keeps_unique_content_once(subject):
 
 
 @pytest.mark.parametrize("role", ("header", "footer"))
-def test_repeated_non_title_margin_keeps_one_translated_occurrence(subject, role):
+def test_repeated_non_title_margin_keeps_one_visible_occurrence(subject, role):
     from core.chunking.document_preparation import prepare_observed_document
     ev = subject[0].evidence
     prose = replace(block(0, "text", spans=(span("/p", "text", "Body"),)),
@@ -1788,8 +1787,58 @@ def test_repeated_non_title_margin_keeps_one_translated_occurrence(subject, role
                        pages=(ObservedPage(1, 600, 800), ObservedPage(2, 600, 800)),
                        editorial=())
     doc = prepare_observed_document(evidence)
-    assert [b.decision.action for b in doc.blocks] == ["translate", "translate", "preserve"]
-    assert len(doc.require_complete_units()) == 2
+    first = "preserve" if role == "header" else "translate"
+    assert [b.decision.action for b in doc.blocks] == ["translate", first, "preserve"]
+    units = doc.require_complete_units()
+    assert len(units) == (1 if role == "header" else 2)
+    rows = tuple(RestoredUnit(u.digest, u.digest, (RestoredSpan("text", t),))
+                 for u, t in zip(units, ("Cuerpo", "Datos")[:len(units)], strict=True))
+    tex = render_document(doc, rows, tuple(u.digest for u in units))
+    assert tex.count("Unique editorial data" if role == "header" else "Datos") == 1
+    assert "% running margin " + margin2.locator in tex
+
+
+@pytest.mark.parametrize("editorial", [None, ()])
+@pytest.mark.parametrize("value", [None, "   ", "Research & Development 50%"])
+def test_header_is_evidence_without_objective(subject, editorial, value):
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    spans = () if value is None else (span("/h", "text", value, target=URL),)
+    header = block(0, "header", spans=spans)
+    body = block(1, "text", spans=(span("/p", "text", "Body"),))
+    evidence = replace(subject[0].evidence, blocks=(header, body), assets=(), editorial=editorial)
+    doc = prepare_observed_document(evidence)
+    assert doc.evidence == evidence and decode_document(*encode_document(doc)) == doc
+    assert doc.blocks[0].decision.action == "preserve" and doc.blocks[0].unit is None
+    unit, = doc.require_complete_units()
+    assert unit.block_locator == body.locator
+    validate_render_inputs(doc, 400.)
+    row = RestoredUnit(unit.digest, unit.digest, (RestoredSpan("text", "Cuerpo"),))
+    tex = render_document(doc, (row,), (unit.digest,))
+    assert tex.index(header.locator) < tex.index("Cuerpo") and URL not in tex
+    if value and value.strip():
+        label = r"{\footnotesize\textit{Cabecera de origen: }Research \& Development 50\%\par}"
+        assert tex.count(label) == 1
+        assert tex.index(r"\begin{sourceauxiliary}") < tex.index(label) < tex.index(
+            r"\end{sourceauxiliary}") < tex.index("Cuerpo")
+    else:
+        assert "Cabecera de origen:" not in tex and r"\begin{sourceauxiliary}" not in tex
+    with pytest.raises(ValueError, match="unsupported translate disposition"):
+        prepare(evidence, ("translate", "translate"))
+
+
+def test_empty_prose_still_fails_and_unsafe_header_is_rejected_before_generation(subject):
+    from core.chunking.document_preparation import prepare_observed_document
+    from core.compiler.rendering.document_latex import validate_render_inputs
+    evidence = replace(subject[0].evidence, blocks=(block(0, "text"),), assets=(), editorial=())
+    with pytest.raises(ValueError, match="empty selection"):
+        prepare_observed_document(evidence)
+    header = block(0, "header", spans=(span("/h", "text", "Unsafe\x00"),))
+    body = block(1, "text", spans=(span("/p", "text", "Body"),))
+    doc = prepare_observed_document(replace(evidence, blocks=(header, body)))
+    with pytest.raises(ValueError, match="unsupported control"):
+        validate_render_inputs(doc, 400.)
 
 
 def test_connector_only_between_independent_equalities():
