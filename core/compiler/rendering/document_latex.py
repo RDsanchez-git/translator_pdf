@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from core.chunking import prose_math
-from core.chunking.document_preparation import PreparedDocument, prepare_document, presentation_blocks, note_groups
+from core.chunking.document_preparation import PreparedDocument, prepare_document, presentation_blocks, note_groups, running_margins
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
     PROSE_EXPONENT, STYLE_BOUNDARIES, TEXT_STYLES, validate_style_ranges, validate_visual_references,
@@ -750,7 +750,8 @@ def _reference(block: ObservedBlock) -> str:
     return "".join(parts)
 
 
-def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple[str, str]]:
+def _layout(document: PreparedDocument, body_width_bp: float) -> tuple[
+        dict[str, tuple[str, str]], dict[str, str]]:
     evidence = document.evidence
     # Replay the same decisions before measurement, generation and composition.
     require(document == prepare_document(
@@ -768,6 +769,8 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
                 "asset identity or image envelope mismatch")
         assets[asset.path] = blob.sha256 + suffix
     displays = {loc: (path, width) for loc, kind, width, path in evidence.editorial or () if kind == "display"}
+    margins = running_margins(evidence)
+    headers: dict[str, str] = {}
     visuals: dict[str, tuple[str, str]] = {}
     group: str | None = None
     page = 0
@@ -802,7 +805,11 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
             require(type(level) is int and level in _HEADINGS
                     and (block.role != "document_title" or level == 1), "unsupported heading level")
         if prepared.decision.action == "preserve":
-            if block.role in ("header", "footer"):
+            if block.role == "header":
+                if block.locator not in margins and any(s.text.strip() for s in block.spans):
+                    headers[block.locator] = _reference(block)
+                continue
+            if block.role == "footer":
                 continue
             if block.locator in displays:
                 path, width = displays[block.locator]
@@ -816,7 +823,7 @@ def _layout(document: PreparedDocument, body_width_bp: float) -> dict[str, tuple
                     raise ValueError("missing visual asset")
                 options = _asset_options(block, evidence.pages[block.page_number - 1], body_width_bp)
                 visuals[block.locator] = assets[block.asset_path], options
-    return visuals
+    return visuals, headers
 
 
 def _prose_locators(document: PreparedDocument) -> dict[str, tuple[str, ...]]:
@@ -902,7 +909,7 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         paper, orientation, font_size, margin_mm, navigation, binding_mm, two_sided,
         page_style, page_numbering, caption_alignment, caption_size, document_class)
     evidence = document.evidence
-    assets = _layout(document, body_width_bp)
+    assets, headers = _layout(document, body_width_bp)
     units = document.require_complete_units()
     require(len(units) == len(restored) == len(objectives)
             and len(set(objectives)) == len(objectives), "document objective coverage mismatch")
@@ -946,7 +953,8 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
             lines.append("% source " + block.locator)
             continue
         # Anchor each consecutive run to its source position, never to an output page number.
-        if prepared.decision.action == "preserve" and block.role in ("header", "footer"):
+        if (prepared.decision.action == "preserve" and block.role in ("header", "footer")
+                and block.locator not in headers):
             lines.append("% running margin " + block.locator)
             continue
         note = block.role == "footnote" and block.parent is None and evidence.editorial is not None
@@ -967,6 +975,11 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
         if action == "group":
             group = block.locator
             lines.append(r"\begin{sourcegroup}{" + block.locator + "}")
+        elif block.role in _AUXILIARY_LABELS:
+            body = headers[block.locator] if block.role == "header" else rendered[block.locator]
+            lines.append(r"\begin{sourceauxiliary}")
+            lines.append(r"{\footnotesize\textit{" + _AUXILIARY_LABELS[block.role] + "}" + body + r"\par}")
+            lines.append(r"\end{sourceauxiliary}")
         elif action == "translate":
             body = rendered[block.locator]
             if block.locator in between:
@@ -1046,11 +1059,6 @@ def render_document(document: PreparedDocument, restored: tuple[RestoredUnit, ..
                     lines.append(r"{\footnotesize " + body + r"\par}")
                     if group is None:
                         lines.append(r"\end{sourceauxiliary}")
-                elif block.role in _AUXILIARY_LABELS:
-                    lines.append(r"\begin{sourceauxiliary}")
-                    lines.append(r"{\footnotesize\textit{" + _AUXILIARY_LABELS[block.role]
-                                 + "}" + body + r"\par}")
-                    lines.append(r"\end{sourceauxiliary}")
                 else:
                     lines.append(body + r"\par")
         elif action == "preserve":
