@@ -121,6 +121,7 @@ _REVIEW_CODES = {
     "Revisar discrepancia matemática sin recorte seguro": "MATH_REVIEW",
     "Revisar matemática con glifo sin mapa sin recorte seguro": "MATH_REVIEW",
     "Revisar delimitador matemático sin ancla única": "MATH_ANCHOR",
+    "Revisar índice compuesto": "SCRIPT_REVIEW",
     "Revisar posible llamada dentro de matemática": "NOTE_MARKER",
     "Revisar continuidad conservada por separado": "CONTINUATION_REVIEW",
     "Revisar orden de ecuación y prosa": "READING_ORDER",

@@ -94,8 +94,12 @@ def structured(value: str) -> bool:
 _CITATION = r"\[[1-9][0-9]*+(?: *+(?:,|[-–]) *+[1-9][0-9]*+)*+\]"
 _NAME = (r"(?:[A-Z][A-Za-z0-9]*+(?:-[A-Za-z0-9]++(?:\.[0-9]++)*+"
          r"(?:/[A-Za-z0-9]++)*+)+\+?+|[A-Z][A-Za-z0-9]*+\+{1,2})")
+# A word-internal prime can be editorial punctuation. Require a multi-letter
+# lexical component, never a pair of variables or a trailing derivative mark.
+_LETTERS = r"[A-Za-zÀ-ÖØ-öø-ÿ]"
 _CONTEXT = re.compile(
     rf"(?<!\S)(?:(?P<name>{_NAME})(?: +(?P<ref>{_CITATION}))?+"
+    rf"|(?P<word>{_LETTERS}++′{_LETTERS}++)"
     rf"|(?P<cite>{_CITATION})|[0-9]++(?:\.[0-9]++)?×)"
     r"(?=$| |[.,;:!?](?!\w))")
 # A parenthetical prose label can precede a citation. Exclude calls, indices
@@ -118,6 +122,12 @@ def contextual_literals(text: str) -> Iterator[tuple[int, int]]:
         if (left and _MATH_EDGE.match(text, left - 1)) or _MATH_EDGE.match(text, right):
             continue
         if text.startswith("[", right):
+            continue
+        if token["word"]:
+            parts = token[0].split("′")
+            if (any(len(part) >= 3 and part.istitle() for part in parts)
+                    and not text.startswith("(", right)):
+                yield token.span()
             continue
         if token["name"]:
             name = token["name"]

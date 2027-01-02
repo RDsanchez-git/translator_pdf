@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 from infra.adapters import mineru_host as host
 from core.chunking.document_preparation import (
     RUN_IN, accent_groups, boundary_pin, column_breaks, display_candidate, page_boundaries,
-    raised_word, run_in_candidates,
+    raised_word, run_in_candidates, section_gap,
 )
 from core.extraction.document_evidence import (
     BlockRole, Box, DerivedAsset, EvidenceBlob, ExtractionEvidence,
@@ -1011,6 +1011,19 @@ def _pdf_boundaries(source: bytes, blocks: tuple[ObservedBlock, ...]) -> tuple[s
                     # PDF word-break control between letters, for comparison only.
                     physical = normalized(re.sub(r"(?<=[^\W\d_])\x02(?=[^\W\d_])", "", raw))
                     gap = (x, bottom, right, 1.) if index == j else (x, 0., right, y)
+                    band = section_gap(blocks, j, i) if index == i and columns.get(i) == j else None
+                    if band is not None:
+                        title = blocks[j-1]
+                        expected_title = normalized("".join(s.text for s in title.spans))
+                        if (not title.bbox or not expected_title or normalized(layer.get_text_bounded(
+                                *_physical_box(visible, title.bbox))) != expected_title):
+                            break
+                        prior = blocks[j-2]
+                        prior_text = normalized("".join(s.text for s in prior.spans))
+                        if (not prior.bbox or not prior_text or not normalized(layer.get_text_bounded(
+                                *_physical_box(visible, prior.bbox))).endswith(prior_text[-80:])):
+                            break
+                        gap = (x, band, right, y)
                     excluded = list(margins.get(block.page_number, []))
                     if index == i and columns.get(i) == j:
                         excluded.extend(box for box in floats.get(block.page_number, ()) if box[3] <= y)

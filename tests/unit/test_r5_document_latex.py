@@ -1714,13 +1714,14 @@ def test_physical_inline_asset_and_note_call(subject):
 
 
 @pytest.mark.parametrize("repeat", [False, True])
-def test_note_position_requires_unique_call(subject, repeat):
+@pytest.mark.parametrize("styles", [("superscript",), ("bold", "superscript")])
+def test_note_position_requires_unique_call(subject, repeat, styles):
     from core.chunking.document_preparation import prepare_observed_document
     from core.compiler.rendering.document_latex import _note_order
 
     def call(i):
         return block(i, "text", spans=(span(f"/p{i}", "text", "Reference,"),
-                                      span(f"/m{i}", "text", "2", ("superscript",))))
+                                      span(f"/m{i}", "text", "2", styles)))
     other = call(1) if repeat else block(1, "text", spans=(span("/body", "text", "Other text"),))
     note = replace(block(2, "footnote", spans=(span("/note", "text", "2. Note"),)),
                    bbox=(.2, .85, .8, .9))
@@ -2085,3 +2086,26 @@ def test_math_before_parenthetical_prose_and_signed_integer(subject):
     doc = prepare(replace(subject[0].evidence, blocks=(para,), assets=()), ("translate",))
     assert "Period {v0} (after review), generation {v1}." in prepare_objective(doc.require_complete_units()[0]).user_message
     assert _math(r"x \colon y \: > z?") == r"\(x \colon y \: > z?\)"
+
+
+@pytest.mark.parametrize("parts", [("O′Connor",), ("O", "′", "Con", "nor")])
+def test_lexical_prime_keeps_original_and_source_runs(subject, parts):
+    from infra.adapters.index_translate_unit import prepare_objective, restore_objective
+
+    spans = (span("/p", "text", "By "), *(span(f"/s{i}", "text", part, ("italic",) if part != "′" else ())
+              for i, part in enumerate(parts)), span("/q", "text", ", today."))
+    doc = prepare(replace(subject[0].evidence, blocks=(block(0, "text", spans=spans),), assets=()), ("translate",))
+    unit, = doc.require_complete_units()
+    literals = [p for p in unit.pieces if p.kind == "literal"]
+    assert [(p.raw, p.selection.locator) for p in literals] == [(t, f"/s{i}") for i, t in enumerate(parts)]
+    obj = prepare_objective(unit)
+    reply = "Por " + "".join(f"{{v{p.occurrence}}}" for p in unit.pieces if p.kind != "text") + ", hoy."
+    row = restore_objective(obj, reply, obj.digest)
+    tex = render_document(doc, (row,), (obj.digest,))
+    assert tex.count(r"\tradSymbol{2032}{\(\prime\)}") == 1 and "′" not in tex
+
+
+@pytest.mark.parametrize("value", ["x′y", "x′sin", "A′B", "f′(x)", "x′", "a′Name_1", "a′Name = b", "β′Name"])
+def test_lexical_prime_excludes_math(value):
+    from core.chunking.prose_math import contextual_literals
+    assert not list(contextual_literals(value))

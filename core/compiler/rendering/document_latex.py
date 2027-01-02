@@ -13,7 +13,7 @@ from core.chunking import prose_math
 from core.chunking.document_preparation import PreparedDocument, prepare_document, presentation_blocks, note_groups, running_margins
 from core.chunking.protected_unit import (
     GREEK_VARIABLES, MATH_PATTERN, SUBSCRIPTS, SUPERSCRIPTS, ContinuedUnit, ProtectedUnit, RestoredUnit, require, validate_text,
-    PROSE_EXPONENT, STYLE_BOUNDARIES, TEXT_STYLES, validate_style_ranges, validate_visual_references,
+    PROSE_EXPONENT, STYLE_BOUNDARIES, TEXT_STYLES, split_styles, validate_style_ranges, validate_visual_references,
 )
 from core.compiler.rendering.latex_text import LatexEscaper
 from core.extraction.document_evidence import ObservedBlock, ObservedPage, image_suffix
@@ -543,12 +543,26 @@ def _math_connector(text: str, original: str) -> str:
         return original
 
 
+def _style_commands(styles: frozenset[str]) -> list[str]:
+    return [cmd for name, cmd in (("bold", r"\textbf"), ("italic", r"\textit"),
+                                  ("emphasis", r"\emph"), ("underline", r"\underline"))
+            if name in styles]
+
+
+def _script_text(kind: str, escaped: str, styles: tuple[str, ...]) -> str:
+    position, decorations = split_styles(styles)
+    require(position == kind, "script metadata differs")
+    command = r"\textsubscript" if kind == "subscript" else r"\textsuperscript"
+    result = command + "{" + escaped + "}"
+    for wrapper in reversed(_style_commands(decorations)):
+        result = wrapper + "{" + result + "}"
+    return result
+
+
 def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[str, ...] = ()) -> str:
     if kind in STYLE_BOUNDARIES:
         require(bool(styles) and set(styles) <= TEXT_STYLES and not text, "invalid style metadata")
-        commands = [cmd for name, cmd in (("bold", r"\textbf"), ("italic", r"\textit"),
-                                          ("emphasis", r"\emph"), ("underline", r"\underline"))
-                    if name in styles]
+        commands = _style_commands(frozenset(styles))
         return "".join(cmd + "{" for cmd in commands) if kind == "style_open" else "}" * len(commands)
     if kind == "math":
         # Validate the full protected occurrence before any presentation-only split.
@@ -563,9 +577,11 @@ def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[s
         return LatexEscaper.escape(text)
     validate_text(text, prose=True)
     if kind in ("subscript", "superscript"):
-        command = r"\textsubscript" if kind == "subscript" else r"\textsuperscript"
-        return command + "{" + _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(text)) + "}"
+        escaped = _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(text))
+        return _script_text(kind, escaped, styles)
     if kind == "literal":
+        if "′" in text:
+            return LatexEscaper.escape(text).replace("′", _fragment("math", "′"))
         return LatexEscaper.escape(text).replace("²", r"\({}^{2}\)").replace("³", r"\({}^{3}\)")
     require(kind == "text", "unsupported restored kind")
     return LatexEscaper.escape(text)
@@ -742,10 +758,9 @@ def _reference(block: ObservedBlock) -> str:
         validate_text(span.text, prose=False)
         # Escape source syntax first. The symbol pattern matches no ASCII TeX.
         text = _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(span.text))
-        if "superscript" in span.styles:
-            text = r"\textsuperscript{" + text + "}"
-        elif "subscript" in span.styles:
-            text = r"\textsubscript{" + text + "}"
+        if "superscript" in span.styles or "subscript" in span.styles:
+            kind = "superscript" if "superscript" in span.styles else "subscript"
+            text = _script_text(kind, text, span.styles)
         parts.append(text)
     return "".join(parts)
 
@@ -854,7 +869,7 @@ def _note_order(document: PreparedDocument, rendered: dict[str, str]) -> tuple[l
         if b.role != "text" or b.parent or document.blocks[i].decision.action != "translate":
             continue
         for j, s in enumerate(b.spans):
-            if s.styles == ("superscript",) and s.text.isdecimal() and j:
+            if "superscript" in s.styles and s.text.isdecimal() and j:
                 before = b.spans[j-1]
                 if before.kind == "text" and (before.text.endswith((",", ".", "!", "?", ":", ";"))
                                               or s.locator.endswith("/mark")):

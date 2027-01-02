@@ -608,14 +608,17 @@ def test_native_subscript_occurrence_mixed_with_math(captured):
                      selection=selection)
 
 
-@pytest.mark.parametrize("mutation", ["mixed_style", "link", "math", "blank", "correction", "partial"])
+@pytest.mark.parametrize("mutation", ["conflict", "duplicate", "unknown", "strike", "link", "math", "blank", "correction", "partial"])
 @pytest.mark.parametrize("script", ["subscript", "superscript"])
 def test_unsupported_script(captured, mutation, script):
     document = prepare(captured)
     first = document.evidence.blocks[0]
     span = replace(first.spans[0], text="UV", styles=(script,))
-    if mutation == "mixed_style":
-        span = replace(span, styles=(script, "bold"))
+    if mutation == "conflict":
+        span = replace(span, styles=("bold", "subscript", "superscript"))
+    elif mutation in ("duplicate", "unknown", "strike"):
+        extra = {"duplicate": script, "unknown": "shadow", "strike": "strikethrough"}
+        span = replace(span, styles=(script, extra[mutation]))
     elif mutation == "link":
         span = replace(span, link_target="https://example.org")
     elif mutation == "math":
@@ -3424,3 +3427,37 @@ def test_restart_requires_absent_windows_job(monkeypatch, handle, error):
         kernel.CloseHandle.assert_called_once_with(handle)
     with pytest.raises(RuntimeError):
         sup.require_job_gone("invalid")
+
+
+@pytest.mark.parametrize("script", ["subscript", "superscript"])
+@pytest.mark.parametrize("mask", range(16))
+def test_script_decorations_are_orthogonal(captured, script, mask):
+    from apps.lab.r5_t2_snapshot import decode_document, encode_document
+    from core.compiler.rendering.document_latex import validate_render_inputs, render_document
+
+    evidence = _prepare_observed(captured).evidence
+    first = evidence.blocks[0]
+    base = first.spans[0]
+    commands = (("bold", "textbf"), ("italic", "textit"), ("emphasis", "emph"), ("underline", "underline"))
+    active = [pair for i, pair in enumerate(commands) if mask & (1 << i)]
+    styles = (*(key for key, _ in active), script)
+    a = replace(base, locator=base.locator + "/a", styles=styles, text="t&1")
+    b = replace(a, locator=base.locator + "/b", styles=styles[::-1])
+    first = replace(first, spans=(replace(base, text="Value "), a, b))
+    doc = prepare_observed_document(replace(evidence, blocks=(first,), assets=(), editorial=()))
+    assert decode_document(*encode_document(doc)) == doc
+    assert (f"Revisar índice compuesto en {first.locator}" in doc.scientific_problems) == bool(mask)
+    validate_render_inputs(doc, 400.)
+    obj, = prep.prepare_document_objectives(doc)
+    assert "Value {v0}{v1}" in obj.user_message and "t&1" not in obj.user_message
+    result = restore_objective(obj, "Valor {v0}{v1}", obj.digest)
+    assert [(s.kind, s.text, s.locator) for s in result.spans if s.kind != "text"] == [
+        (script, "t&1", a.locator), (script, "t&1", b.locator)]
+    tex = render_document(doc, (result,), (obj.digest,))
+    expected = r"\text" + script + r"{t\&1}"
+    for _, command in reversed(active):
+        expected = "\\" + command + "{" + expected + "}"
+    assert "Valor " + expected * 2 in tex
+    for bad in ("Valor {v1}{v0}", "Valor {v0}", "Valor {v0}{v0}"):
+        with pytest.raises(ProtectedUnitError):
+            restore_objective(obj, bad, obj.digest)

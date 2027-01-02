@@ -6,7 +6,7 @@ from typing import Literal
 
 from core.chunking.protected_unit import (
     ProtectedUnit, ProtectedUnitError, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
-    VISUAL_REFERENCE, visual_key,
+    SCRIPT_STYLES, VISUAL_REFERENCE, visual_key,
 )
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock, ObservedSpan
 
@@ -96,6 +96,24 @@ def _column_peer(block: ObservedBlock, peers: list[ObservedBlock]) -> bool:
                and abs(p.bbox[0]-x) <= .04 and p.bbox[2] >= right-.04 for p in peers)
 
 
+def section_gap(blocks: tuple[ObservedBlock, ...], j: int, i: int) -> float | None:
+    """Upper edge of the empty band preceding a new two-column section."""
+    if j < 2 or i != j + 1:
+        return None
+    title, head, tail = blocks[j-1], blocks[j], blocks[i]
+    a, b, t = head.bbox, tail.bbox, title.bbox
+    if (not a or not b or not t or not head.page_number == title.page_number == tail.page_number
+            or title.role != "heading" or title.parent or title.reported_continuation
+            or not title.spans or any(s.kind != "text" for s in title.spans)
+            or not (a[0] <= t[0] < t[2] <= a[2] <= b[0] and t[1] <= b[1] < t[3] <= a[1])):
+        return None
+    prior = blocks[j-2]
+    if (prior.page_number != tail.page_number or prior.role != "text" or not prior.bbox
+            or prior.bbox[0] > b[0] or prior.bbox[2] < b[2] or prior.bbox[3] >= t[1]):
+        return None
+    return prior.bbox[3]
+
+
 def column_breaks(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
     """Reported cuts with independently established columns. Never cross other prose."""
     pages: dict[int, list[ObservedBlock]] = {}
@@ -127,7 +145,17 @@ def column_breaks(blocks: tuple[ObservedBlock, ...]) -> dict[int, int]:
         if any(not c.bbox or (c.bbox[0] < a[2] and a[0] < c.bbox[2] and c.bbox[3] > a[3])
                for c in left if c.role not in _MARGIN):
             continue
+        band = section_gap(blocks, j, i)
+        earlier: set[str] = set()
+        if band is not None:
+            for c in right:
+                if c is blocks[j-1]:
+                    break
+                earlier.add(c.locator)
+            if not _column_peer(tail, [c for c in right if c.bbox and c.bbox[1] >= b[3]]):
+                continue
         if any(not c.bbox or (c.bbox[0] < b[2] and b[0] < c.bbox[2] and c.bbox[1] < b[1]
+                                  and (band is None or c.bbox[3] > band or c.locator not in earlier)
                                   and not (same and c.role in ("figure", "chart", "table", "visual_body", "caption")
                                            and c.bbox[3] <= b[1]))
                for c in right if c.role not in _MARGIN and c not in blocks[j+1:i]):
@@ -728,6 +756,11 @@ def prepare_observed_document(
         warnings.extend(f"Verificar elemento marginal sin corroboración en {b.locator}" for b in evidence.blocks
                         if b.role in ("header", "footer") and b.locator not in margins)
         scientific_problems = tuple(dict.fromkeys((*scientific_problems, *warnings)))
+    # Compound scripts may encode a misread formula or raised prose.
+    existing = set(scientific_problems)
+    notices = (f"Revisar índice compuesto en {b.locator}" for b in evidence.blocks
+               if any(len(s.styles) > 1 and SCRIPT_STYLES.intersection(s.styles) for s in b.spans))
+    scientific_problems += tuple(w for w in notices if w not in existing)
     plan = identity({
         **({"editorial": evidence.editorial} if evidence.editorial is not None else {}),
         "contract": "r5.observed-preparation.v1",
