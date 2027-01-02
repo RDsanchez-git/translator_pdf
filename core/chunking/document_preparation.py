@@ -6,7 +6,7 @@ from typing import Literal
 
 from core.chunking.protected_unit import (
     ProtectedUnit, ProtectedUnitError, SelectedPiece, combine_continued_units, identity, prepare_block_unit, protect_variables, require,
-    VISUAL_REFERENCE, visual_key,
+    SCRIPT_STYLES, VISUAL_REFERENCE, visual_key,
 )
 from core.extraction.document_evidence import ExtractionEvidence, ObservedBlock, ObservedSpan
 
@@ -728,6 +728,11 @@ def prepare_observed_document(
         warnings.extend(f"Verificar elemento marginal sin corroboración en {b.locator}" for b in evidence.blocks
                         if b.role in ("header", "footer") and b.locator not in margins)
         scientific_problems = tuple(dict.fromkeys((*scientific_problems, *warnings)))
+    # Compound scripts may encode a misread formula or raised prose.
+    existing = set(scientific_problems)
+    notices = (f"Revisar índice compuesto en {b.locator}" for b in evidence.blocks
+               if any(len(s.styles) > 1 and SCRIPT_STYLES.intersection(s.styles) for s in b.spans))
+    scientific_problems += tuple(w for w in notices if w not in existing)
     plan = identity({
         **({"editorial": evidence.editorial} if evidence.editorial is not None else {}),
         "contract": "r5.observed-preparation.v1",

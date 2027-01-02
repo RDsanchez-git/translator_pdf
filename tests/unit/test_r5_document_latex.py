@@ -1714,13 +1714,14 @@ def test_physical_inline_asset_and_note_call(subject):
 
 
 @pytest.mark.parametrize("repeat", [False, True])
-def test_note_position_requires_unique_call(subject, repeat):
+@pytest.mark.parametrize("styles", [("superscript",), ("bold", "superscript")])
+def test_note_position_requires_unique_call(subject, repeat, styles):
     from core.chunking.document_preparation import prepare_observed_document
     from core.compiler.rendering.document_latex import _note_order
 
     def call(i):
         return block(i, "text", spans=(span(f"/p{i}", "text", "Reference,"),
-                                      span(f"/m{i}", "text", "2", ("superscript",))))
+                                      span(f"/m{i}", "text", "2", styles)))
     other = call(1) if repeat else block(1, "text", spans=(span("/body", "text", "Other text"),))
     note = replace(block(2, "footnote", spans=(span("/note", "text", "2. Note"),)),
                    bbox=(.2, .85, .8, .9))

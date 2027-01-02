@@ -270,6 +270,8 @@ class LocalApiTest(TestCase):
         self.assertNotIn("private", out.getvalue())
 
     def test_review_coordinates(self):
+        self.assertEqual(cli._scientific_view("Revisar índice compuesto en /pages/1/blocks/3"),
+                         {"code": "SCRIPT_REVIEW", "locations": [dict(page=2, block=4, content=[])]})
         for prefix in ("[R5-NUM-VALUE] ", "Revisar leyenda compuesta como prosa en "):
             warning = prefix + "/pages/2/blocks/9/content/1, /pages/3/blocks/0"
             self.assertEqual(cli._scientific_view(warning)["locations"], [

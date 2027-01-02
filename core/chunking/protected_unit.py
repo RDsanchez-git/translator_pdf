@@ -47,6 +47,20 @@ class SelectedPiece:
 PieceKind = Literal["text", "math", "link", "subscript", "superscript", "literal", "style_open", "style_close"]
 TEXT_STYLES = frozenset(("bold", "italic", "emphasis", "underline"))
 STYLE_BOUNDARIES = ("style_open", "style_close")
+SCRIPT_STYLES = frozenset(("subscript", "superscript"))
+
+
+def split_styles(styles: tuple[str, ...]) -> tuple[Literal["subscript", "superscript"] | None, frozenset[str]]:
+    """An optional baseline shift is independent of text decorations."""
+    names = frozenset(styles)
+    decorations = names - SCRIPT_STYLES
+    require(len(names) == len(styles) and not SCRIPT_STYLES <= names and decorations <= TEXT_STYLES,
+            "unsupported style combination")
+    if "subscript" in names:
+        return "subscript", decorations
+    if "superscript" in names:
+        return "superscript", decorations
+    return None, decorations
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,14 +187,13 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         require(previous is None or index == previous + 1, "nonconsecutive selection")
         previous = index
         span = block.spans[index]
-        subscript = (allow_literal_subscripts and span.kind == "text"
-                     and span.styles == ("subscript",) and span.link_target is None)
-        superscript = (allow_inline_styles and span.kind == "text"
-                       and span.styles == ("superscript",) and span.link_target is None)
-        styled = (allow_inline_styles and span.kind == "text" and span.link_target is None
-                  and set(span.styles) <= TEXT_STYLES and bool(span.text.strip()))
-        require((not span.styles or subscript or superscript or styled) and (span.link_target is None or allow_literal_links),
-                "unsupported style or link")
+        script, decorations = split_styles(span.styles)
+        if span.styles:
+            require(span.kind == "text" and span.link_target is None and bool(span.text.strip())
+                    and (script != "subscript" or allow_literal_subscripts)
+                    and (allow_inline_styles or (script == "subscript" and not decorations)),
+                    "unsupported style or link")
+        require(span.link_target is None or allow_literal_links, "unsupported style or link")
         if span.kind not in ("text", "math"):
             raise ProtectedUnitError("[R5-UNIT-001] unsupported span kind")
         require(type(piece.start) is int and type(piece.end) is int
@@ -190,13 +203,13 @@ def prepare_block_unit(block: ObservedBlock, *, source_sha256: str, native_sha25
         raw = span.text[piece.start:piece.end]
         # Only exact documentary prose goes through protect_variables before dispatch.
         strict = span.kind == "text" and not (protect_braces and raw == piece.adjudicated
-                                              and span.link_target is None and not subscript and not superscript)
+                                              and span.link_target is None and script is None)
         validate_text(raw, prose=strict)
         validate_text(piece.adjudicated, prose=strict)
-        if subscript or superscript:
+        if script is not None:
             require(piece.start == 0 and piece.end == len(span.text)
-                    and raw == piece.adjudicated and bool(raw.strip()), f"unsupported literal {span.styles[0]}")
-            pieces.append(UnitPiece(piece, "subscript" if subscript else "superscript", raw, occurrence))
+                    and raw == piece.adjudicated and bool(raw.strip()), f"unsupported literal {script}")
+            pieces.append(UnitPiece(piece, script, raw, occurrence))
             occurrence += 1
         elif span.link_target is not None:
             require(span.kind == "text" and piece.start == 0 and piece.end == len(span.text)
