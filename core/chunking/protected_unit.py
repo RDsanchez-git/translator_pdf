@@ -418,11 +418,16 @@ def protect_variables(unit: ProtectedUnit, styled: frozenset[str] = frozenset())
             occurrence += 1
         start = 0
         while match is not None:
-            pos = match[0] - offset
+            pos = max(0, match[0] - offset)
             if pos >= len(raw):
                 break
             end = match[1] - offset
-            require(end <= len(raw), "ambiguous expression across spans")
+            # A lexical prime may have its own font run. Preserve each source
+            # slice separately without splitting mathematical expressions.
+            crosses = end > len(raw)
+            if crosses:
+                require(match[2] and text.find("′", match[0], match[1]) >= 0, "ambiguous expression across spans")
+                end = len(raw)
             if start < pos:
                 require("^" not in raw[start:pos], "ambiguous mathematical exponent")
                 pieces.append(_slice(piece, start, pos, None))
@@ -430,6 +435,8 @@ def protect_variables(unit: ProtectedUnit, styled: frozenset[str] = frozenset())
             pieces.append(replace(protected, kind="literal") if match[2] else protected)
             occurrence += 1
             start = end
+            if crosses:
+                break
             match = next(matches, None)
         offset += len(raw)
         if start < len(raw):

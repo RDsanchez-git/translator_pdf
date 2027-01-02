@@ -580,6 +580,8 @@ def _fragment(kind: str, text: str, *, prose_math: bool = False, styles: tuple[s
         escaped = _REFERENCE_SYMBOL.sub(lambda m: _fragment("math", m[0]), LatexEscaper.escape(text))
         return _script_text(kind, escaped, styles)
     if kind == "literal":
+        if "′" in text:
+            return LatexEscaper.escape(text).replace("′", _fragment("math", "′"))
         return LatexEscaper.escape(text).replace("²", r"\({}^{2}\)").replace("³", r"\({}^{3}\)")
     require(kind == "text", "unsupported restored kind")
     return LatexEscaper.escape(text)

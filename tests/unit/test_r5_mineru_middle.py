@@ -883,3 +883,43 @@ def test_region_excludes_foreign_ink_and_clipped_strokes():
                     blocked = replace(geometry, locations=(*geometry.locations, other))
                     assert _formula_region(physical, blocked, [char], None) is None
                 physical.close()
+
+
+@pytest.mark.parametrize("fault", ["", "hidden", "heading", "prior", "start", "end", "unreported", "shift"])
+def test_column_section_below_earlier_content(fault):
+    from core.chunking.document_preparation import prepare_observed_document
+    from apps.lab.r5_t2_snapshot import encode_document, decode_document
+
+    _, middle = _fixture()
+    group = middle["pages"][0]["blocks"][1]
+    group.update(index=8, bbox=[.56, .88, .94, .95])
+    group["content"][1]["index"] = 8
+    for child in group["content"]:
+        child["bbox"] = group["bbox"]
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=612, height=792)
+        rows = []
+        for i, (x, y, value) in enumerate([
+            (.08, .1, "Earlier left paragraph."), (.54, .1, "Earlier right paragraph."),
+            (.08, .4, "Section title"), (.08, .5, "We establish a result,"),
+            (.54, .4, "which holds generally."), (.54, .6, "Following paragraph.")]):
+            page.insert_text((612*x+3, 792*y+16), value, fontsize=8)
+            rows.append(dict(type="text", index=i, bbox=[x, y, x+.38, y+.05],
+                             content=[dict(type="text", content=value)]))
+        rows[2].update(type="paragraph_title", level=2)
+        rows[4]["continues_prev"] = fault != "unreported"
+        if fault == "hidden":
+            page.insert_text((340, 210), "Additional line in gap")
+        if fault == "shift":
+            rows[2]["bbox"] = [.08, .31, .46, .36]
+        for key, idx in (("prior", 1), ("heading", 2), ("end", 3), ("start", 4)):
+            if fault == key:
+                rows[idx]["content"][0]["content"] = "Mismatched extracted content"
+        middle["pages"][0]["blocks"] = rows + [group]
+        ev = adapt_mineru_middle(**_kwargs(pdf.tobytes(), middle, image_at=(0, 6, 1)))
+    doc = prepare_observed_document(ev)
+    assert bool(ev.pdf_boundaries) == (not fault)
+    assert doc.blocks[4].decision.action == (
+        "translate" if fault == "unreported" else "unresolved" if fault else "continue")
+    if not fault:
+        assert decode_document(*encode_document(doc)) == doc
